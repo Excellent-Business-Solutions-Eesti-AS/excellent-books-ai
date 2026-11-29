@@ -26,8 +26,7 @@ import re
 import urllib.parse
 from typing import Optional
 
-from . import approval, audit, changes, control, erp, privacy, write_outcome
-from .config import session_connection_id
+from . import approval, audit, changes, control, erp, privacy, unfinished_write, write_outcome
 
 # What a caller may set, and the ERP field each one reaches. A private person's own fields since
 # 2026-10-04 (each set on :4455 and read back that day; BirthDate takes ISO).
@@ -345,7 +344,7 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
         "entries": entries, "before": before, "refused": refused, "already": already,
         "count": len(new_contacts), "timeout": timeout,
         "system_version": getattr(session, "system_version", None),
-        "connection": session_connection_id(session)})
+        **unfinished_write.plan_identity(session)})
     return preview
 
 

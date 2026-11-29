@@ -18,10 +18,9 @@ from ipaddress import IPv6Address, ip_address
 from math import ceil
 from threading import Event, Lock
 from time import monotonic, time
-from typing import Iterator, Optional
+from typing import TYPE_CHECKING, Iterator, Optional
 from urllib.parse import urlsplit
 
-from mcp.server.auth.handlers.authorize import AuthorizationHandler
 from mcp.server.auth.handlers.metadata import MetadataHandler
 from mcp.server.auth.handlers.register import RegistrationHandler
 from mcp.server.auth.handlers.revoke import RevocationHandler
@@ -36,14 +35,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import approval, audit, auth, config, erp, page_texts, privacy, usage
+from . import approval, audit, auth, config, consent, erp, page_texts, privacy, usage
 
-RELEASED = False
+if TYPE_CHECKING:
+    from . import hosted_store, standardid
+
+# Released 2026-11-27 (Kaupo: "make live switch when you think its ready for first customers").
+RELEASED = True
 PKOREA = "pkorea.excellent.ee:4455"
 REGISTRATIONS_PER_HOUR = 10
 MAX_CONNECTIONS = 500
-IDLE_SECONDS = 3600
-MAX_SECONDS = 12 * 3600
 WAIT_TIMEOUT = 60.0
 # Hosted writing (design 2026-11-17, section 11): per connection.
 MAX_PLANS = 10
@@ -123,7 +124,7 @@ def draining_server(app, sessions, *, host: str, port: int):
     """The hosted uvicorn server. uvicorn 0.42's shutdown closes the socket, waits for every open
     request and only THEN runs the lifespan shutdown, where `drain()` was: too late to refuse a
     click that arrives during that wait (opus review of 45f, M1). So the drain starts in the
-    signal handler itself, and uvicorn's wait is bounded. Local and Desktop do not use this."""
+    signal handler itself, and uvicorn's wait is bounded. Used only in hosted mode."""
     import uvicorn
 
     class DrainingServer(uvicorn.Server):
@@ -210,6 +211,26 @@ def _entries(value: str) -> frozenset[str]:
     return frozenset(entry.strip() for entry in value.split(",") if entry.strip())
 
 
+def report_builds(env) -> frozenset[str]:
+    """Books builds enabled for MyStandard reports: exact builds, or a release line with any build
+    number, `8.5.56.*` (Kaupo, 2026-11-27: the 8.5-2026-01-26 line). A malformed entry invalidates
+    the list."""
+    builds = frozenset(entry.strip() for entry in
+                       (env.get("EBMCP_HOSTED_REPORT_BUILDS") or "").split(","))
+    if any(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\.(?:[0-9]+|\*)", build) is None
+           for build in builds):
+        return frozenset()
+    return builds
+
+
+def report_build_allowed(version, builds) -> bool:
+    """True when Books' `systemversion` is listed exactly or its release line is (`x.y.z.*`)."""
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version):
+        return False
+    line = version.rsplit(".", 1)[0] + ".*"
+    return version in builds or line in builds
+
+
 def _default_port(host_port: str) -> str:
     """"host" and "host:443" are one https destination (Kaia's review of PR #4): both become
     "host", the origin a browser writes."""
@@ -233,11 +254,49 @@ def log_servers(env) -> frozenset[str]:
 
 
 def allowed_hosts(env) -> frozenset[str]:
-    """Read exact host[:port] entries; "host" and "host:443" are one entry, kept as "host". A
-    malformed entry invalidates the list."""
+    """Exact host[:port] entries from EBMCP_HOSTED_ALLOWED_HOSTS plus the lines of
+    EBMCP_HOSTED_ALLOWED_HOSTS_FILE (the Excellent cloud Books servers from Cloud Controller,
+    tools/cc_allowed_hosts.py, re-read when the file changes). "host" and "host:443" are one entry,
+    kept as "host". A malformed entry invalidates its own source: the variable or the file."""
+    return (_valid_hosts(_entries(env.get("EBMCP_HOSTED_ALLOWED_HOSTS") or ""))
+            | _file_hosts((env.get("EBMCP_HOSTED_ALLOWED_HOSTS_FILE") or "").strip()))
+
+
+_FILE_CACHE: dict[str, tuple[tuple[int, ...], frozenset[str]]] = {}
+_FILE_LIMIT = 4 * 1024 * 1024        # about 2,000 entries is 60 KB; a bigger file is not ours
+
+
+def _file_hosts(path: str) -> frozenset[str]:
+    """The file's hosts, cached by file identity, time and size. Missing, oversized, not a regular
+    file or malformed: adds nothing (Sol review of b969154)."""
+    if not path:
+        return frozenset()
+    try:
+        if not __import__("stat").S_ISREG(os.stat(path).st_mode):   # never open a FIFO or device
+            return frozenset()
+        with open(path, "rb") as handle:
+            stat = os.fstat(handle.fileno())
+            key = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            cached = _FILE_CACHE.get(path)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            if not __import__("stat").S_ISREG(stat.st_mode) or stat.st_size > _FILE_LIMIT:
+                hosts = frozenset()
+            else:
+                data = handle.read(_FILE_LIMIT + 1)
+                text = data.decode("utf-8") if len(data) <= _FILE_LIMIT else None
+                hosts = frozenset() if text is None else _valid_hosts(frozenset(
+                    line.strip() for line in text.splitlines()
+                    if line.strip() and not line.strip().startswith("#")))
+    except (OSError, UnicodeDecodeError):
+        return frozenset()
+    _FILE_CACHE[path] = (key, hosts)
+    return hosts
+
+
+def _valid_hosts(raw: frozenset[str]) -> frozenset[str]:
     # Lower-cased like the destinations it is compared with: an upper-case entry must not refuse
     # everything without a word (Task 38 review N4).
-    raw = _entries(env.get("EBMCP_HOSTED_ALLOWED_HOSTS") or "")
     if not all(entry.isascii() for entry in raw):
         return frozenset()                  # a lookalike must not fold into a listed name (re-check)
     hosts = frozenset(h.lower() if ":" in h else h.lower() + ":443" for h in raw)
@@ -478,6 +537,15 @@ def _owned(owner, method):
     return call
 
 
+BUSY_QUEUE = ("The Books server is busy with other requests, probably your own sent at the same "
+              "time. Send Books requests one at a time: wait for the others to finish, then send "
+              "this one again once.")
+
+
+BUSY_WAITED = ("The Books server stayed busy with other requests for a minute. Wait for your other "
+               "Books requests to finish, then send this one again once.")
+
+
 class NotAllowed(ValueError):
     """The supplied Books address is not an allowed hosted destination."""
 
@@ -504,6 +572,8 @@ def check_destination(raw: str, env) -> str:
 
 
 def _connection_label(session: erp.HostedSession) -> str:
+    if isinstance(session, erp.MyStandardSession):
+        return config.connection_id(session.cfg, user_code="mystandard:" + session.tokens.key)
     # An unresolved lookup falls back to the case-folded login (Task 39 review S3).
     code = session.usercode if getattr(session, "usercode_resolved", False) else None
     return config.connection_id(session.cfg, user_code=code)
@@ -511,7 +581,7 @@ def _connection_label(session: erp.HostedSession) -> str:
 
 @dataclass
 class BooksConnection:
-    """One OAuth grant's Books session and consent, held in memory."""
+    """One OAuth grant's Books sessions and consent, held in memory."""
 
     grant_id: str
     session: erp.HostedSession
@@ -519,9 +589,10 @@ class BooksConnection:
     hr: bool
     writes: bool = False                    # the writing tick at sign-in (hosted writing, 45a)
     client: str = ""                        # the OAuth client's own name: shown, never compared
-    created: float = field(default_factory=lambda: monotonic())
-    signed_in_at: float = field(default_factory=time, init=False, compare=False)
-    last_used: float = field(init=False)
+    signed_in_at: int = field(default_factory=lambda: int(time()), compare=False)
+    last_used_at: int = field(default_factory=lambda: int(time()), compare=False)
+    approve_in_chat: bool = False
+    language: str = "en"
     origin: str = field(init=False)
     company: int = field(init=False)
     user: str = field(init=False)
@@ -543,7 +614,6 @@ class BooksConnection:
         self.company = cfg.company
         self.user = cfg.user
         self.label = _connection_label(self.session)
-        self.last_used = self.created
         owner = weakref.ref(self)
         self.plans = ConnectionPlans(may_issue=_owned(owner, "issue_refusal"),
                                      issued=_owned(owner, "_plan_issued"))
@@ -557,9 +627,14 @@ class BooksConnection:
         self.session.ended = self.ended
         self.session.grant_id = self.grant_id
 
+    def session_for(self, number: int) -> erp.MyStandardSession:
+        """Use the cached Books session for a company already resolved from the list."""
+        if number == self.company:
+            return self.session
+        return self.session.for_company(number)
+
     def ended(self) -> bool:
-        """Idle for an hour or older than twelve: the same rule as BooksSessions.get."""
-        return BooksSessions._expired(self, monotonic())
+        return BooksSessions._expired(self, time())
 
     def may_plan(self) -> Optional[dict]:
         """None when this connection may prepare one more plan now, else the refusal. Only
@@ -633,7 +708,7 @@ class BooksConnection:
         liveness is read after the fetch, so a revoke during it counts (re-check of a90dac7)."""
         from . import __version__, control
         lease = control.may_write(hosted=True, fetch=fetch)
-        if self.plans.closed or self.session.cookie is None or self.ended():
+        if self.plans.closed or not self.session.alive or self.ended():
             return _signed_out()
         if not self.writes:
             return {"error": "writing_off", "why": WRITING_OFF}
@@ -719,7 +794,9 @@ class ServerGate:
         queue = turns.grants.get(grant_id)
         if (turns.waiting >= self.max_waiting
                 or len(queue or ()) >= self.max_waiting_per_grant):
-            raise Busy("The Books server is busy. Try again later.")
+            # What to do, in the answer itself (naive customer-AI run + Astra A5, 2026-11-28): the
+            # usual cause is the AI's own calls sent at the same time.
+            raise Busy(BUSY_QUEUE)
         ticket = asyncio.get_running_loop().create_future()
         turns.grants.setdefault(grant_id, deque()).append(ticket)
         turns.waiting += 1
@@ -732,7 +809,7 @@ class ServerGate:
             else:
                 turns.remove(grant_id, ticket)
             if isinstance(exc, TimeoutError):
-                raise Busy("The Books server is busy. Try again later.") from None
+                raise Busy(BUSY_WAITED) from None
             raise
 
     def _release(self, origin: str) -> None:
@@ -763,15 +840,59 @@ class Slot:
         self._grant_id: str | None = None
 
 
-class BooksSessions:
-    """Thread-safe in-memory store for hosted Books grants and pending admissions."""
+def _save_rotation(store: hosted_store.HostedOAuthStore, grant_id: str, token: str) -> None:
+    if not store.rotate_refresh(grant_id, token):
+        raise erp.SignInAgain(SIGN_IN_AGAIN)
 
-    def __init__(self) -> None:
+
+def restorer(store: hosted_store.HostedOAuthStore, client: standardid.Client, env
+             ) -> Callable[[str], BooksConnection | None]:
+    from . import standardid
+
+    def restore(grant_id: str) -> BooksConnection | None:
+        saved = store.load_connection(grant_id)
+        if saved is None:
+            return None
+        try:
+            origin = check_destination(saved.origin, env)
+        except NotAllowed:
+            store.delete_grant(grant_id)
+            return None
+        if (saved.gdpr_hash, saved.hr_hash) != consent.hosted_hashes(saved.language):
+            store.delete_grant(grant_id)
+            return None
+        companies = tuple(config.Company(number, name) for number, name in saved.companies)
+        cfg = config.Config(config.compose_api_base(origin, companies[0].number),
+                            erp.MYSTANDARD_USER, "", gdpr_consent=saved.gdpr, companies=companies)
+        keeper = standardid.TokenKeeper(
+            client, saved.key, saved.refresh_token,
+            on_rotate=lambda token: _save_rotation(store, grant_id, token),
+        )
+        session = erp.MyStandardSession.restored(cfg, keeper)
+        if saved.writes_suspended:
+            session.suspend_writes()
+        return BooksConnection(grant_id, session, saved.gdpr, saved.hr, writes=saved.writes,
+                               approve_in_chat=saved.approve_in_chat, language=saved.language,
+                               client=saved.client, signed_in_at=saved.signed_in_at,
+                               last_used_at=saved.last_used)
+
+    return restore
+
+
+class BooksSessions:
+    """Keep process-local Books sessions, restoring sealed grants on demand."""
+
+    def __init__(self, restore: Callable[[str], BooksConnection | None] | None = None,
+                 *, store: hosted_store.HostedOAuthStore | None = None) -> None:
         self._write_drain = _WriteDrain()
-        self._connections: dict[str, BooksConnection] = {}
+        self._connections: OrderedDict[str, BooksConnection] = OrderedDict()
         self._slots: set[Slot] = set()
         self._lock = Lock()
         self._drop_listeners: list[Callable[[str], None]] = []
+        self._restore = restore
+        self._store = store
+        if store is not None:
+            store.on_purge = self._after_purge
 
     def add_drop_listener(self, listener: Callable[[str], None]) -> None:
         """Register an in-memory listener that must not call back into this store."""
@@ -780,28 +901,57 @@ class BooksSessions:
 
     @staticmethod
     def _expired(conn: BooksConnection, now: float) -> bool:
-        return now - conn.last_used >= IDLE_SECONDS or now - conn.created >= MAX_SECONDS
+        from . import hosted_store
 
-    def _drop_locked(self, grant_id: str) -> None:
-        conn = self._connections.pop(grant_id, None)
+        return now - conn.last_used_at >= hosted_store.UNUSED_SECONDS
+
+    def _drop_locked(self, grant_id: str, *, evict: bool = False) -> None:
+        conn = self._connections.get(grant_id)
         if conn is not None:
-            conn.session.cookie = None
+            if evict and isinstance(conn.session, erp.MyStandardSession):
+                try:
+                    conn.session.end(evict=True)
+                except erp.SignInAgain:
+                    conn.session.end()  # The rotation could no longer find a sealed row.
+                if not conn.session.tokens.evicted and self._store is not None:
+                    self._store.delete_grant(grant_id)  # The keeper had already ended.
+            else:
+                conn.session.end()
+            del self._connections[grant_id]
             conn.plans.close()      # a call still holding the store issues nothing into it
             for listener in self._drop_listeners:
                 listener(grant_id)
 
+    def _end_locked(self, grant_id: str) -> None:
+        if self._store is not None:
+            self._store.delete_grant(grant_id)
+        self._drop_locked(grant_id)
+
     def _expire_locked(self) -> None:
-        now = monotonic()
+        now = time()
         expired = [key for key, conn in self._connections.items() if self._expired(conn, now)]
         for key in expired:
-            self._drop_locked(key)
+            self._end_locked(key)
+
+    def _after_purge(self) -> None:
+        with self._lock:
+            now = time()
+            candidates = [key for key, conn in self._connections.items()
+                          if now - conn.signed_in_at >= auth._PENDING_TTL]
+            if candidates:
+                existing = self._store.existing_connections(candidates)
+                for key in set(candidates) - existing:
+                    self._drop_locked(key)
 
     def reserve(self) -> Slot:
+        if self._store is not None and self._restore is not None:
+            self._store.purge_expired()
         with self._lock:
             self._expire_locked()
-            for grant_id in [g for g, c in self._connections.items() if c.session.cookie is None]:
-                self._drop_locked(grant_id)  # its Books session ended: it holds no slot (re-check)
-            if len(self._connections) + len(self._slots) >= MAX_CONNECTIONS:
+            for grant_id in [g for g, c in self._connections.items() if not c.session.alive]:
+                self._end_locked(grant_id)
+            occupied = len(self._connections) if self._restore is None else 0
+            if occupied + len(self._slots) >= MAX_CONNECTIONS:
                 raise Full("The hosted connector is busy. Try again later.")
             slot = Slot()
             self._slots.add(slot)
@@ -812,37 +962,35 @@ class BooksSessions:
             self._slots.discard(slot)
 
     @contextmanager
-    def sign_in(self, cfg: config.Config, timeout: float = 20.0
-                ) -> Iterator[tuple[erp.HostedSession, Slot]]:
+    def sign_in(self, cfg: config.Config, tokens, timeout: float = 20.0
+                ) -> Iterator[tuple[erp.MyStandardSession, Slot]]:
         """Reserve before login. The caller publishes the connection by putting it in the slot."""
         try:
             slot = self.reserve()
         except BaseException:
-            cfg = None                      # Full: this frame stays in the traceback (re-check)
+            cfg = tokens = None             # Full: this frame stays in the traceback (re-check)
             raise
         session = None
         published = False
         try:
             try:
-                session = erp.HostedSession.sign_in(cfg, timeout)
+                session = erp.MyStandardSession.open(cfg, tokens, timeout)
             except BaseException as exc:
-                cfg = None                  # this frame stays in the traceback (Task 39 review)
+                cfg = tokens = None
                 erp.scrub_traceback(exc)
                 raise
-            cfg = None
+            cfg = tokens = None
             yield session, slot
             published = slot._grant_id is not None
         finally:
             try:
                 if session is not None and not published:
-                    try:
-                        session.logout()
-                    finally:
-                        with self._lock:
-                            conn = self._connections.get(slot._grant_id)
-                            if conn is not None and conn.session is session:
-                                self._drop_locked(conn.grant_id)
-                            session.cookie = None
+                    with self._lock:
+                        conn = self._connections.get(slot._grant_id)
+                        if conn is not None and conn.session is session:
+                            self._drop_locked(conn.grant_id)
+                        else:
+                            session.end()
             finally:
                 self.release(slot)
 
@@ -851,14 +999,22 @@ class BooksSessions:
             if slot not in self._slots:
                 raise ValueError("The Books connection slot is no longer reserved.")
             old = self._connections.get(conn.grant_id)
-            if old is not None and old.session.cookie is not None:
+            if old is not None and old.session.alive:
                 raise ValueError("A Books connection already holds this grant.")
             if old is not None:                 # its Books session ended (SignInAgain): replace it
                 self._drop_locked(conn.grant_id)
-            conn.plans._write_drain = self._write_drain
-            self._connections[conn.grant_id] = conn
+            if len(self._connections) >= MAX_CONNECTIONS:
+                self._drop_locked(next(iter(self._connections)), evict=True)
+            self._remember_locked(conn)
             slot._grant_id = conn.grant_id
             self._slots.remove(slot)
+
+    def _remember_locked(self, conn: BooksConnection) -> None:
+        conn.plans._write_drain = self._write_drain
+        store, grant_id = self._store, conn.grant_id
+        if store is not None and isinstance(conn.session, erp.MyStandardSession):
+            conn.session.on_suspend_writes = lambda: store.suspend_writes(grant_id)
+        self._connections[grant_id] = conn
 
     def get(self, grant_id: str) -> BooksConnection | None:
         return self._live(grant_id, touch=True)
@@ -881,38 +1037,72 @@ class BooksSessions:
             return self._live_locked(grant_id, touch)
 
     def _live_locked(self, grant_id: str, touch: bool) -> BooksConnection | None:
+        from . import hosted_store
+
         conn = self._connections.get(grant_id)
+        if conn is None and self._restore is not None:
+            conn = self._restore(grant_id)
+            if conn is not None:
+                if len(self._connections) >= MAX_CONNECTIONS:
+                    self._drop_locked(next(iter(self._connections)), evict=True)
+                self._remember_locked(conn)
         if conn is None:
             return None
-        now = monotonic()
-        if self._expired(conn, now) or conn.session.cookie is None:
-            self._drop_locked(grant_id)  # expired, or its Books session ended (re-check)
+        now = int(time())
+        if self._expired(conn, now) or not conn.session.alive:
+            self._end_locked(grant_id)
             return None
         if touch:
-            conn.last_used = now
+            if self._store is None:
+                conn.last_used_at = now
+            elif now - conn.last_used_at >= hosted_store.TOUCH_SECONDS:
+                last_used = self._store.touch(grant_id, now)
+                if last_used is None:
+                    self._drop_locked(grant_id)  # The row was pruned before the touch acquired SQLite.
+                    return None
+                conn.last_used_at = last_used
+            self._connections.move_to_end(grant_id)
         return conn
 
     @contextmanager
     def hold_connection(self, conn: BooksConnection) -> Iterator[bool]:
         """Keep a revoke from racing a plan decision. Only in-memory work belongs here."""
         with self._lock:
-            yield self._live_locked(conn.grant_id, touch=False) is conn
+            yield (self._connections.get(conn.grant_id) is conn and conn.session.alive
+                   and not self._expired(conn, time()))
 
     def drop(self, grant_id: str) -> None:
         with self._lock:
-            self._drop_locked(grant_id)
+            self._end_locked(grant_id)
+
+    def sign_out(self, grant_id: str) -> None:
+        """Remove the calling grant and close its Books sessions and approver grants."""
+        with self._lock:
+            if self._store is not None:
+                self._store.delete_grant(grant_id)
+            conn = self._connections.get(grant_id)
+            try:
+                if conn is not None:
+                    conn.session.logout_companies()
+            finally:
+                self._drop_locked(grant_id)
 
     def drop_all_grants(self) -> None:
         with self._lock:
+            if self._store is not None:
+                self._store.drop_all_grants()
             for grant_id in list(self._connections):
                 self._drop_locked(grant_id)
 
     def holds(self, grant_id: str) -> bool:
         """Whether a live connection holds this grant, without counting as a use."""
-        with self._lock:
-            conn = self._connections.get(grant_id)
-            return (conn is not None and conn.session.cookie is not None
-                    and not self._expired(conn, monotonic()))
+        return self.peek(grant_id) is not None
+
+    def existing_grants(self, grants: list[str]) -> set[str]:
+        """Check MCP session owners without restoring them or disturbing the cache order."""
+        if self._store is not None:
+            return self._store.existing_connections(grants)
+        return {grant for grant in grants if self.holds(grant)}
 
     def __len__(self) -> int:
         with self._lock:
@@ -960,8 +1150,8 @@ def current(sessions: BooksSessions | None) -> BooksConnection:
 
     Raises erp.SignInAgain when the call carries no hosted token, or its grant has no live
     connection (never made, expired, revoked, or its Books session ended: `get` has dropped it).
-    The caller ends the grant in the OAuth database (server._sign_in_again); the next token load
-    would also delete it (auth.HostedProvider._valid_session)."""
+    The caller ends the grant in the OAuth database (server._sign_in_again). Token validation
+    can restore an evicted grant from its sealed row and deletes grants without a live connection."""
     grant_id = caller_grant_id()
     if sessions is None or grant_id is None:
         raise erp.SignInAgain(SIGN_IN_AGAIN)
@@ -1001,8 +1191,9 @@ class McpSessionOwners:
 
     def _bind(self, session_id: str, grant_id: str) -> None:
         with self._lock:
+            live = self.sessions.existing_grants(list(self._owners.values()))
             for sid, owner in list(self._owners.items()):
-                if not self.sessions.holds(owner):
+                if owner not in live:
                     del self._owners[sid]
             self._owners[session_id] = grant_id
 
@@ -1092,6 +1283,8 @@ def _issuer(env) -> str:
 
 
 def check_start(env) -> None:
+    from . import hosted_store
+
     if config._said_yes(env.get(config.WRITES_KEY)):
         sys.stderr.write("ERROR: Hosted mode is read-only. Disable EBMCP_WRITES.\n")
         raise SystemExit(2)
@@ -1107,6 +1300,15 @@ def check_start(env) -> None:
     if Path(hosted_db).resolve() == Path(o365_db).resolve():
         sys.stderr.write("ERROR: EBMCP_HOSTED_OAUTH_DB must not be the O365 door's OAuth database.\n")
         raise SystemExit(2)
+    try:
+        hosted_store.read_key(env)
+    except hosted_store.BadKey as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        raise SystemExit(2) from None
+    if not all((env.get(key) or "").strip()
+               for key in ("STANDARDID_CLIENT_ID", "STANDARDID_CLIENT_SECRET")):
+        sys.stderr.write("ERROR: Hosted mode needs STANDARDID_CLIENT_ID and STANDARDID_CLIENT_SECRET.\n")
+        raise SystemExit(2)
     # The catalogue and the control file come from https only: a file: source could point at a
     # checkout's .env (Sol re-check of 42c9120).
     if (env.get("EBMCP_CATALOG_LOCAL") or "").strip().lower() in ("1", "true", "yes"):
@@ -1117,6 +1319,11 @@ def check_start(env) -> None:
         if value and not value.lower().startswith("https://"):
             sys.stderr.write(f"ERROR: Hosted mode needs an https {key}.\n")
             raise SystemExit(2)
+    listed = (env.get("EBMCP_HOSTED_ALLOWED_HOSTS_FILE") or "").strip()
+    if listed and not _file_hosts(listed):
+        # Not fatal: the variable's servers still work and the next refresh can repair the file.
+        sys.stderr.write("WARNING: EBMCP_HOSTED_ALLOWED_HOSTS_FILE adds no servers (missing, "
+                         "too big or malformed); only EBMCP_HOSTED_ALLOWED_HOSTS applies.\n")
     if not allowed_hosts(env):
         # Empty or malformed: never start, released or not (Task 37 review N4).
         sys.stderr.write("ERROR: EBMCP_HOSTED_ALLOWED_HOSTS must list exact host:port entries.\n")
@@ -1158,6 +1365,8 @@ def _redirect_url(uri: str, env) -> AnyHttpUrl | None:
 
 
 def allowed_redirect(uri: str, env) -> bool:
+    if auth.loopback_redirect(uri):
+        return True
     return uri in _redirect_entries(env) and _redirect_url(uri, env) is not None
 
 
@@ -1234,9 +1443,9 @@ _stream_error_type = ContextVar("stream_error_type", default=None)
 
 
 def _keep_protocol_log(record: logging.LogRecord) -> bool:
-    # Desktop and the plugin too: their stderr lands in the AI client's log files (Astra review
+    # In plugin mode stderr lands in the AI client's log files (Astra review
     # of slice 2, MUST 5).
-    if os.environ.get("EBMCP_MODE") not in ("hosted", "desktop", "plugin"):
+    if os.environ.get("EBMCP_MODE") not in ("hosted", "plugin"):
         return True
     # mcp.shared.session calls the root logger directly in mcp 1.26.
     if record.name == "root" and record.pathname != mcp_session.__file__:
@@ -1294,19 +1503,24 @@ def _protect_protocol_logs(server) -> None:
 
 def configure_http(mcp_server, env) -> auth.HostedProvider:
     """Set up the hosted OAuth endpoints and protect the MCP resource."""
+    from . import hosted_signin, hosted_store, standardid
+
     _protect_protocol_logs(mcp_server._mcp_server)
-    # Hosted has its OWN database: OAUTH_DB_PATH belongs to the live O365 door, and the
-    # drop_all_grants() below would wipe every colleague's sign-in there (Task 41 review S2).
+    # The live O365 door keeps using OAUTH_DB_PATH. This database holds hosted grants.
     db_path = (env.get("EBMCP_HOSTED_OAUTH_DB") or "").strip()   # check_start made it required
-    store = auth.OAuthStore(db_path)
-    store.drop_all_grants()  # The store's write transaction also prunes stale pending logins.
+    try:
+        store = hosted_store.HostedOAuthStore(db_path, hosted_store.read_key(env), clock=time)
+    except hosted_store.BadKey as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        raise SystemExit(2) from None
     issuer = AnyHttpUrl(_issuer(env))
     issuer_base = str(issuer).rstrip("/")
     resource = AnyHttpUrl(issuer_base + mcp_server.settings.streamable_http_path)
     redirects = frozenset(str(url) for uri in _redirect_entries(env)
                           if (url := _redirect_url(uri, env)) is not None)
     cfg = auth.HostedAuthConfig.from_env(env, issuer_base, str(resource), redirects)
-    provider = auth.HostedProvider(cfg, store, BooksSessions())
+    restore = restorer(store, standardid.client_from_env(env, issuer_base), env)
+    provider = auth.HostedProvider(cfg, store, BooksSessions(restore, store=store))
 
     registration = ClientRegistrationOptions(enabled=False, valid_scopes=auth.DEFAULT_SCOPES,
                                               default_scopes=auth.DEFAULT_SCOPES)
@@ -1337,7 +1551,8 @@ def configure_http(mcp_server, env) -> auth.HostedProvider:
         Route("/.well-known/oauth-authorization-server",
               cors_middleware(MetadataHandler(metadata).handle, ["GET", "OPTIONS"]),
               methods=["GET", "OPTIONS"]),
-        Route("/authorize", AuthorizationHandler(provider).handle, methods=["GET", "POST"]),
+        Route("/authorize", hosted_signin.authorization_handler(provider, env),
+              methods=["GET", "POST"]),
         Route("/token", cors_middleware(exchange, ["POST", "OPTIONS"]),
               methods=["POST", "OPTIONS"]),
         Route("/revoke", cors_middleware(RevocationHandler(provider, client_auth).handle,

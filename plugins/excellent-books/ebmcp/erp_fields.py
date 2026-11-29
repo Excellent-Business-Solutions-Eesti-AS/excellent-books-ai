@@ -7,9 +7,9 @@ run_report also sends the client's window defaults on its own, so a field nobody
 restart a customer's server (project review 2026-10-04, its biggest risk).
 
 Kaupo, 2026-10-04: fetch the customer's own `getreportfilters` the first time a Books version is
-seen, keep it on disk, and send only the fields that window declares there. The endpoint reads
-only productwindows.hal (correction 16), so the windows the catalogue filled from the Books
-source (`spec_source: books-window`) are not in it: their fields were probed on the demo's build,
+seen, keep it on disk, and send only the fields that window declares there. The endpoint covers
+only part of the Books windows (correction 16), so the windows the catalogue filled from its own
+research (`spec_source: books-window`) are not in it: their fields were probed on the demo's build,
 and they are allowed on that build only (Kaupo, 04.10: the Intrastat Declaration's Inside EU box
 is one of them).
 
@@ -72,8 +72,8 @@ def _memory_for(session, local_memory, hosted_memory):
 
 
 def _shared_key(session, version) -> tuple[str, str] | None:
-    origin = getattr(getattr(session, "cfg", None), "origin", None)
-    return (origin, version) if origin and version else None
+    api_base = getattr(getattr(session, "cfg", None), "api_base", None)
+    return (api_base, version) if api_base and version else None
 
 
 def windows_from(payload) -> dict:
@@ -128,7 +128,8 @@ def _raise_a_stop(exc: Exception) -> None:
     # The REST-API-off login refusal is answered as itself too (Task 22 gate round 2, Sol SHOULD),
     # and so is a hosted session that ended: "sign in again", never a list that could not be read
     # (Task 42).
-    if isinstance(exc, (control.Stopped, erp.RestApiNotAllowed, erp.SignInAgain)):
+    if isinstance(exc, (control.Stopped, erp.RestApiNotAllowed, erp.SignInAgain,
+                        erp.CompanyAccessError)):
         raise exc
 
 

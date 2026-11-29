@@ -49,8 +49,8 @@ import weakref
 from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 
-from . import approval, audit, changes, contacts, control, dates, erp, privacy, write_outcome
-from .config import session_connection_id
+from . import (approval, audit, changes, contacts, control, dates, erp, privacy, unfinished_write,
+               write_outcome)
 from .erp import FORM_CONTENT_TYPE, reply_problems
 
 # A spreadsheet longer than this is a bulk import, not a conversation. Refused, never truncated:
@@ -576,7 +576,7 @@ def plan_items(session, store: approval.PlanStore, items: list, *, max_writes: i
             needs_ack=False)  # Creating item cards neither posts to the ledger nor moves stock.
         out["plan_id"] = store.issue(envelope, {"items": previews, "refused": refused,
             "system_version": getattr(session, "system_version", None),
-            "connection": session_connection_id(session)})
+            **unfinished_write.plan_identity(session)})
     return out
 
 
@@ -949,7 +949,9 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
                 "confirm": ("Nothing was planned and nothing was written. These lines name "
                             "products this company has no item for. Show the proposals to the "
                             "person, let them correct the code, name, unit and especially the "
-                            "GROUP, then call plan_items with what they settle on: it only "
+                            "GROUP (it decides the cost account: if they have not named one, ask "
+                            "them rather than guessing), then call plan_items with what they "
+                            "settle on: it only "
                             "plans the items. Then call apply_approved; the person approves them "
                             "themselves, and only then are they created. Run plan_goods_receipt again once "
                             "the items exist.")}
@@ -978,6 +980,8 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
         try:
             already = _already_received(session, vendor_match["code"], supplier_invoice_nr,
                                         trans_date)
+        except erp.CompanyAccessError:
+            raise
         except Exception:
             warnings.append(
                 "This connector could not check Excellent Books for an earlier goods receipt "
@@ -1028,7 +1032,7 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
                "already_received": tuple(a["document"] for a in already or ()),
                "expected": tuple(sorted(expected.items())), "lines": resolved,
                "system_version": getattr(session, "system_version", None),
-               "connection": session_connection_id(session)}
+               **unfinished_write.plan_identity(session)}
     path = urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/") + "/PUVc"
     envelope = approval.Envelope(
         kind="goods_receipt", server=session.cfg.origin, company=session.cfg.company,
@@ -1178,7 +1182,7 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
     before = _measure_stock(session, expected)
     method, path, body = envelope.writes[0]
     mode = _mode()
-    stdio = mode in ("desktop", "plugin")      # the plugin keeps Desktop's structured replies
+    stdio = mode == "plugin"
     unverified_note = DESKTOP_UNVERIFIED_NOTE if stdio else UNVERIFIED_NOTE
     reply, reason = b"", None
     try:

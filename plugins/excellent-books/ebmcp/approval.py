@@ -13,9 +13,12 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from . import unfinished_write
+
+if TYPE_CHECKING:
+    from .consent import ConsentKey
 
 
 MAX_WRITES = 50
@@ -41,7 +44,7 @@ _WAIT_SLICE_SECONDS = 0.05
 KINDS = frozenset({"record_change", "goods_receipt", "items", "contacts"})
 OPERATIONS = frozenset({"create", "update", "approve", "batch"})
 
-# A preview's note on how it is approved. Local and Desktop: apply_approved opens the window on
+# A preview's note on how it is approved. Local and plugin: apply_approved opens the window on
 # the person's computer. Hosted (server._plan swaps them by HOSTED_NOTES): the person opens the
 # preview's approve_url and presses Approve there (Task 51 review MUST 1).
 APPLY_NOTE = ("Nothing is written yet. Show this preview to the person and call apply_approved "
@@ -208,7 +211,7 @@ class PlanStore:
         self._plans: dict[str, Plan] = {}
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
-        # Desktop, the plugin and local (server.py): `plan -> bool`, does the plan belong to the
+        # Plugin and local mode (server.py): `plan -> bool`, does the plan belong to the
         # connection saved now; None from it: the settings could not be read. None: every plan
         # does (hosted stores are per connection).
         self.owner_check = None
@@ -488,7 +491,7 @@ class PlanStore:
 
 
 class LocalPlanStore(PlanStore):
-    """The Desktop and ZIP store. Hosted plans keep their own write audit."""
+    """The plugin and ZIP store. Hosted plans keep their own write audit."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -604,30 +607,31 @@ class Approvals:
         # Insertion order is the dispatch queue; failed launches do not reserve a window.
         self._requests = {}
         self._last_launch = None
-        self._consent_launches = {}     # (kind, connection_id) -> clock of the last window
+        self._consent_launches = {}     # (kind, consent key) -> clock of the last window
         self._settings_launch = None    # clock of the last settings window (plugin)
 
-    def ask_consent(self, kind: str, connection_id: str, explicit: bool = False) -> str:
-        """Open the local consent window without returning its address to the caller.
+    def ask_consent(self, kind: str, decision: "ConsentKey | str", explicit: bool = False, *,
+                    companies=()) -> str:
+        """Open the local HR consent window without returning its address to the caller.
 
         `explicit`: the person asked for the window (HR switch-off, Task 27 M1 road b). It opens
         at once even while an earlier page is still loaded (a closed tab looks loaded for up to
         CONSENT_PAGE_SECONDS), keeping only the short launch gap against a calling loop."""
         with self._lock:
             now = self._clock()
-            # Per kind and connection. Inside the ten minutes a new window waits only while the
+            # Per kind and consent key. Inside the ten minutes a new window waits only while the
             # last one can still be used (its link alive or its page loaded); a window that never
             # loaded or has expired is reopened after the short launch gap (Task 27 review S2).
-            last = self._consent_launches.get((kind, connection_id))
+            last = self._consent_launches.get((kind, decision))
             if last is not None and (now - last < LAUNCH_GAP_SECONDS or (
                     not explicit and now - last < CONSENT_GAP_SECONDS
-                    and self.page.consent_waiting(kind, connection_id))):
+                    and self.page.consent_waiting(kind, decision))):
                 return "recently_asked"
             url = None
             try:
-                url = self.page.consent_bootstrap_url(kind, connection_id)
+                url = self.page.consent_bootstrap_url(kind, decision, companies=companies)
                 if self._launch(url):
-                    self._consent_launches[(kind, connection_id)] = max(now, self._clock())
+                    self._consent_launches[(kind, decision)] = max(now, self._clock())
                     return "opened"
             except Exception:
                 # The launcher may put the secret URL in an exception.

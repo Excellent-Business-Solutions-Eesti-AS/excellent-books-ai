@@ -1,6 +1,6 @@
 """A report date goes out in the form the ERP reads for that FIELD.
 
-The report action (`ExcellentAPI.hal`, `ParseReportSpecValues`) decides by the spec field's
+The report endpoint decides by the spec field's
 NAME: one ending in "Date" (`sStartDate`, `sEndDate`, `RegDate`) is parsed as YYYY-MM-DD, a
 format hard-coded there, so ISO is right on every customer's ERP. Every other field (`d1`, `d2`)
 is handed over as text and read in the system date format, `SysFormatBlock`, which the customer

@@ -19,9 +19,10 @@ You need the Codex app for Windows and an internet connection.
 1. Start a new chat and ask a Books question, for example "How much do our customers owe us right now?"
 2. The first start takes a minute or two: it downloads the tools it needs, once.
 3. A **Connect Excellent Books** page opens in your browser. Fill in your Books server address,
-   company number, Books user and password, read the personal-data text and tick the box. Press
-   **Test connection and save**. Your consultant can give you the server address and the company
-   number.
+   the companies you want to connect, and your Books user and password. You can connect several
+   companies on the same server with the same Books user and password. We strongly recommend a
+   global user. Your consultant can give you the server and company details. Read the personal-data
+   text, tick the box and press **Test connection and save**.
 4. When the page says **Connected**, go back to Codex and type `continue` (in Estonian: `jätka`).
    Nothing is saved in Books unless you switch writing on and approve each change.
 

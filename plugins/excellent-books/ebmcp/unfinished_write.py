@@ -1,6 +1,6 @@
 """Local recovery evidence for a plan that may have reached Books."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import errno
 from hashlib import sha256
@@ -28,6 +28,25 @@ class Marker:
 
 class WriteInProgress(OSError):
     """The connection lock is held by another writer."""
+
+
+def company_key(cfg) -> str:
+    """Use the selected company's single-company ID, even if the settings list changes."""
+    if len(getattr(cfg, "companies", ())) > 1:
+        cfg = replace(cfg, companies=())
+    return config.connection_id(cfg)
+
+
+def plan_identity(session) -> dict:
+    connection = config.session_connection_id(session)
+    if len(getattr(session.cfg, "companies", ())) > 1:
+        return {"connection": company_key(session.cfg), "settings_connection": connection}
+    return {"connection": connection}
+
+
+def settings_connection(plan) -> str | None:
+    """The configured connection (server, login and company set) the preview was made for."""
+    return plan.payload.get("settings_connection", plan.payload.get("connection"))
 
 
 def _path(connection: str) -> Path:
@@ -146,9 +165,9 @@ def begin(plan, cfg):
     """Persist before dispatch and hold the connection lock through the plan's read-back."""
     from .erp import WritePolicyRefused, rest_register
 
-    connection = plan.payload["connection"]
-    if cfg is None or config.connection_id(cfg) != connection:
+    if cfg is None or config.connection_id(cfg) != settings_connection(plan):
         raise WritePolicyRefused("The Books connection changed before dispatch. Nothing was sent.")
+    connection = plan.payload["connection"]
     path = _path(connection)
     lock = _lock(path)
     try:

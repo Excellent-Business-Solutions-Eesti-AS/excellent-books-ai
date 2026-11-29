@@ -22,8 +22,8 @@ import re
 
 from . import claims
 
-# The hosted GDPR text (gdpr_text("hosted")) is a draft until Kaupo signs it off in Task 48.
-HOSTED_TEXT_SIGNED_OFF = False
+# Plain wording signed off by Kaupo 2026-11-27 (three texts, one by one, in the chat).
+HOSTED_TEXT_SIGNED_OFF = True
 
 # The user registers.
 #
@@ -90,15 +90,27 @@ TOKEN_REFUSAL = (
     "permissions error, so retrying will not help. Manage tokens in Excellent Books itself."
 )
 
+# Shared with the write gate. The API pattern is case-sensitive so APInstallVc stays open.
+SECRET_REGISTER_PATTERNS = (
+    re.compile(r"token|passw|pwd|cert|key|oauth|secret|credential|2fa", re.I),
+    re.compile(r"API(?![a-z])"),
+)
+
 _CREDENTIAL_BLOCKED = {name.casefold() for name in USER_REGISTERS}
 _SECRET_BLOCKS = {name.casefold() for name in CREDENTIAL_BLOCKS}
 _TOKEN_BLOCKED = {name.casefold() for name in TOKEN_REGISTERS}
 _BLOCKED = _CREDENTIAL_BLOCKED | _SECRET_BLOCKS | _TOKEN_BLOCKED
 
 
+def is_explicitly_blocked(register) -> bool:
+    """True for the named exceptions with their own refusal wording on writes."""
+    return _normalise(register) in _BLOCKED
+
+
 def is_blocked(register) -> bool:
     """True for a register this MCP refuses to read at all."""
-    return _normalise(register) in _BLOCKED
+    name = str(register or "").strip()
+    return name.casefold() in _BLOCKED or any(p.search(name) for p in SECRET_REGISTER_PATTERNS)
 
 
 def refusal(register) -> dict:
@@ -106,7 +118,7 @@ def refusal(register) -> dict:
     register's own reason: a refusal that gives the wrong one sends somebody to the wrong fix."""
     name = _normalise(register)
     why = (CREDENTIAL_REFUSAL if name in _CREDENTIAL_BLOCKED
-           else TOKEN_REFUSAL if name in _TOKEN_BLOCKED else BLOCK_REFUSAL)
+           else BLOCK_REFUSAL if name in _SECRET_BLOCKS else TOKEN_REFUSAL)
     return {"error": "register_not_available",
             "register": str(register or ""),
             "why": why}
@@ -140,9 +152,8 @@ SECRET_REPORT_REFUSAL = (
 # They decide at install (`python -m ebmcp.setup`), nothing is read before they have, and a
 # result that names people says so (server._finish, `names_people` below).
 #
-# One text per package (Task 50; spec 2026-11-16 sections 2.5 and 6): the developer ZIP
-# (`local`, setup), Claude Desktop (`desktop`, the dialog tick and the consent page) and the hosted
-# connector (`hosted`, the sign-in page). Each holds `claims.what_leaves(mode)` as a paragraph of
+# The developer ZIP, the two Connect page apps and the hosted connector each have a consent text.
+# Each holds the corresponding disclosure from claims.py as a paragraph of
 # its own, word for word (tests/test_claims.py). No text says Excellent "does not see" the data:
 # Excellent hosts many customers' Books servers, and hosted answers pass through its server.
 # Changing a wording asks everyone who accepted it again (config.consent_text_id, consent.py).
@@ -153,7 +164,7 @@ _PERSONAL_DATA = (
 _DECISION = (
     "You, as the controller of that data, decide whether %s may receive it under the GDPR and "
     "your own agreements with it; Excellent cannot take that decision for you.")
-# Kaupo 2026-11-16: the log reader stays open in local and Desktop use, with this disclosure
+# Kaupo 2026-11-16: the log reader stays open in local and plugin mode, with this disclosure
 # (server_log.LOGINS_NOTICE says the same on every answer from the log). Sol review of 849e1ca,
 # SHOULD 5: not "every connected user". Books rights decide who may run the report; the connector
 # adds only the stops of the catalogue and the control file (reports.py, control.py).
@@ -166,17 +177,19 @@ _SERVER_LOG = (
 # What Excellent's Knowledge server keeps is said in claims.what_leaves (its citation is there).
 # Hosted design 2026-11-17 sections 10, 12 and 16, as the code does it (Sol review of 849e1ca,
 # MUST-FIX 3): the plan tools return the preview to the AI (changes.py, `return preview`) and the
-# approval page shows it (hosted_approve.py); plans live on the in-memory BooksConnection, and a
-# restart ends every grant (tests/test_hosted_provider.py). server.py apply_approved: a required
+# approval page shows it (hosted_approve.py). A restart clears plans and approver sessions.
+# Hosted grants survive in the sealed store (tests/test_hosted_durable.py). apply_approved: a required
 # begin line (audit.require) and a best-effort end line (audit.record) with the same facts plus the
 # end line's own; audit.record keeps a document number only when it is all digits. audit.prune at
 # start and every _AUDIT_PRUNE_SECONDS (hosted.py) drops lines older than RETENTION_DAYS; size
 # rotation (MAX_BYTES, BACKUP_COUNT) can drop them sooner. tests/test_gdpr_consent.py ties each
 # audit field to its words.
 _HOSTED_HELD = (
+    "The connector keeps your Books connection details with the encrypted MyStandard sign-in "
+    "token so you stay signed in after a restart. "
     "A change the AI prepares is shown to you on the approval page, and its preview is also "
     "returned to the AI. The hosted connector keeps each change waiting for approval only in its "
-    "memory, until it is approved, declined or expires. A restart of the service ends every sign-in and clears the changes still "
+    "memory, until it is approved, declined or expires. A restart of the service clears the changes still "
     "waiting for approval; it never undoes a write already saved in Excellent Books. When an "
     "approved change is carried out (one record, or a batch of several), Excellent's audit trail "
     "gets a begin line, which must be written before anything is sent, and an end line, written "
@@ -191,7 +204,7 @@ _HOSTED_HELD = (
     "own user. ")
 # Sol review of 849e1ca, SHOULD 4: usage.py (FIELDS; `actor` is the connection label, hosted only),
 # auth.py (the OAuth store: registered clients, and hashed codes and tokens with the connection
-# label, deleted at expiry and by a restart), deploy/booksmcp.conf (Apache's combined access log).
+# label, and sealed Books connections), deploy/booksmcp.conf (Apache's combined access log).
 # Usage retention, Kaupo 2026-11-19 (45f review N5): hosted usage lines are kept 90 days like the
 # write trail; usage.prune (usage.RETENTION_DAYS) runs in the same start and daily job as
 # audit.prune (hosted.py), and the size rotation of usage.py can remove lines sooner. The text
@@ -207,13 +220,13 @@ _HOSTED_RECORDS = (
     "about every 24 hours; the log's size limit can remove lines sooner. To keep you signed "
     "in, it stores the AI apps registered with it (their names and return addresses) and, for each "
     "sign-in, the sign-in time, the connection label and fingerprints of its authorization codes "
-    "and its access and refresh tokens, not the codes or tokens themselves. Sign-in records are "
-    "deleted when the service restarts, and expired ones as new records are written; the "
-    "registered apps are kept across restarts; when the list is full, apps without a live sign-in "
+    "and the AI app's access and refresh tokens. Expired authorization codes and AI app token "
+    "records are deleted as new records are written. The registered apps are kept across restarts. When the "
+    "list is full, apps without a live sign-in "
     "can be removed. "
     "Excellent's web server logs each request to the hosted connector with its time, network "
     "address and the address requested, and for most requests the browser or app name; for the "
-    "one-time approval hand-off it logs the path only. ")
+    "MyStandard callback, the sign-in page and the one-time approval hand-off it logs the path only. ")
 # Hosted reads the server log only on a Books server Excellent listed (EBMCP_HOSTED_LOG_SERVERS,
 # hosted.log_servers, empty by default; reports.log_refusal refuses every other server).
 _HOSTED_SERVER_LOG = (
@@ -231,43 +244,23 @@ def _gdpr_texts() -> dict:
             claims.what_leaves("local"),
             _SERVER_LOG,
             claims.CHAT_APPROVAL)),
-        "desktop": "\n\n".join((
-            _PERSONAL_DATA + "They are sent to Claude, the AI service of Anthropic, through the "
-            "Claude Desktop app on this computer. " + _DECISION % "Anthropic",
-            claims.what_leaves("desktop"),
-            _SERVER_LOG,
-            claims.CHAT_APPROVAL)),
-        # The ChatGPT/Codex plugin (design 2026-11-23, Review change 6): the Desktop text with
-        # OpenAI as the recipient and the decision party. Recorded per connection with its hash.
-        "plugin": "\n\n".join((
-            _PERSONAL_DATA + "They are sent to OpenAI's Codex / ChatGPT, through the Codex app on "
-            "this computer. " + _DECISION % "OpenAI",
-            claims.what_leaves("plugin"),
-            _SERVER_LOG,
-            claims.CHAT_APPROVAL)),
-        # DRAFT until Task 48: the hosted gate refuses a release while HOSTED_TEXT_SIGNED_OFF is
-        # False (hosted.py). Kaupo signs the wording off there, not here.
+        # The hosted gate refuses a release while HOSTED_TEXT_SIGNED_OFF is False.
         "hosted": "\n\n".join((
             _PERSONAL_DATA + "They are sent to your connected AI provider. "
             + _DECISION % "that provider",
             claims.what_leaves("hosted"),
             _HOSTED_HELD + _HOSTED_RECORDS + _HOSTED_SERVER_LOG,
-            "The hosted connector always uses browser approval. The ZIP and Desktop connectors "
-            "also offer chat approval. " + claims.CHAT_APPROVAL)),
+            claims.HOSTED_APPROVAL + " "
+            + claims.CHAT_APPROVAL)),
     }
 
 
-# Task 53: the Desktop text in Estonian for the Estonian consent page, paragraph for paragraph
-# the English "desktop" text above: the same data, the controller sentence, what leaves the
-# computer (claims.what_leaves("desktop", "et")), the server-log disclosure and chat approval.
-# A yes on that page
-# records the hash of THIS text (consent.current_hashes covers every page language). Kaupo reads it
-# before release; changing it asks everyone who accepted it again.
+# The Connect page records the hash of the wording it shows in each app and language.
 _PERSONAL_DATA_ET = (
     "Selle ühenduse vastustes võib olla isikuandmeid Teie Excellent Booksist: nimed, "
     "isikukoodid, e-posti aadressid, telefoninumbrid, töötasud, puudumised (need võivad olla "
     "terviseandmed) ja sõnumid. ")
-_DESKTOP_DECISION_ET = (
+_CLAUDE_DECISION_ET = (
     "Need saadetakse selles arvutis oleva Claude Desktopi rakenduse kaudu Claude'ile, mis on "
     "Anthropicu tehisintellekti teenus. Nende andmete vastutav töötleja olete Teie. Teie "
     "otsustate, kas Anthropic tohib neid saada isikuandmete kaitse üldmääruse ning Teie ja "
@@ -279,24 +272,96 @@ _SERVER_LOG_ET = (
     "aruande kasutamise peatanud; muud kontrolli see omalt poolt ei lisa. Logis on näha teiste "
     "kasutajate sisselogimised (nimed ning e-posti ja IP-aadressid nii, nagu Books need kirja "
     "paneb) ja osa kasutusstatistikast.")
-_GDPR_DESKTOP_ET = "\n\n".join((
-    _PERSONAL_DATA_ET + _DESKTOP_DECISION_ET,
-    claims.what_leaves("desktop", "et"),
-    _SERVER_LOG_ET,
-    claims.CHAT_APPROVAL_ET))
-# The ChatGPT/Codex plugin in Estonian (slice 3): the Desktop Estonian text with OpenAI's Codex as
-# the recipient and the decision party. Approved by Kaupo 2026-11-24 (Claude's draft of 2026-11-23,
-# spell-checked); a yes on the settings page records the hash of THIS text.
-_PLUGIN_DECISION_ET = (
+# Approved by Kaupo 2026-11-24.
+_CODEX_DECISION_ET = (
     "Need saadetakse selles arvutis oleva Codexi rakenduse kaudu OpenAI tehisintellekti "
     "teenusele. Nende andmete vastutav töötleja olete Teie. Teie otsustate, kas OpenAI tohib "
     "neid saada isikuandmete kaitse üldmääruse ning Teie ja OpenAI vaheliste lepingute alusel. "
     "Excellent ei saa seda otsust Teie eest teha.")
-_GDPR_PLUGIN_ET = "\n\n".join((
-    _PERSONAL_DATA_ET + _PLUGIN_DECISION_ET,
-    claims.what_leaves("plugin", "et"),
-    _SERVER_LOG_ET,
-    claims.CHAT_APPROVAL_ET))
+
+_APP_DECISIONS = {
+    "claude-desktop": (
+        "They are sent to Claude, the AI service of Anthropic, through the "
+        "Claude Desktop app on this computer. " + _DECISION % "Anthropic",
+        _CLAUDE_DECISION_ET,
+    ),
+    "codex": (
+        "They are sent to OpenAI's Codex / ChatGPT, through the Codex app on "
+        "this computer. " + _DECISION % "OpenAI",
+        _CODEX_DECISION_ET,
+    ),
+}
+_GDPR_BY_APP = {
+    app: {
+        "en": "\n\n".join((_PERSONAL_DATA + en, claims._DISCLOSURE_BY_APP[app]["en"],
+                           _SERVER_LOG, claims.CHAT_APPROVAL)),
+        "et": "\n\n".join((_PERSONAL_DATA_ET + et, claims._DISCLOSURE_BY_APP[app]["et"],
+                           _SERVER_LOG_ET, claims.CHAT_APPROVAL_ET)),
+    }
+    for app, (en, et) in _APP_DECISIONS.items()
+}
+
+# The hosted text in Estonian, shown at sign-in and on /privacy/. Its sign-out wording is from
+# the 2026-11-26 draft checked with the Estonian language MCP.
+_HOSTED_ET = "\n\n".join((
+    _PERSONAL_DATA_ET + (
+        'Need saadetakse Teie ühendatud tehisintellekti teenusepakkujale. Nende andmete vastutav '
+        'töötleja olete Teie. Teie otsustate, kas see teenusepakkuja tohib neid saada '
+        'isikuandmete kaitse üldmääruse ning Teie ja tema vaheliste lepingute alusel. Excellent '
+        'ei saa seda otsust Teie eest teha.'),
+    (
+        'Te logite sisse MyStandardiga. Excellent ei näe kunagi Teie Booksi parooli. Te jääte '
+        'sisse logituks, kuni logite välja. Väljalogimiseks kirjutage oma tehisintellektile: '
+        '\u201eLogi mind Excellent Booksist välja.\u201c Kui eemaldate ühenduse ainult oma '
+        'tehisintellekti rakendusest, jääte endiselt sisse logituks. Kui Te ühendust 30 päeva ei '
+        'kasuta, logitakse Teid automaatselt välja. Tööriistapäringud Teie ühendatud '
+        'tehisintellekti teenusepakkujalt ja vastused Teie Excellent Booksist liiguvad läbi '
+        "majutatud ühenduse. Ühendust on testitud Claude'iga (claude.ai). Kui lisate ka Excellent"
+        " Knowledge'i ühenduse, võib Teie tehisintellekt saata sellele otsingusõnu või kogu Teie "
+        'küsimuse. Küsimuses võib olla Teie Excellent Booksi andmeid. Otsingusõnad ja küsimus '
+        'jõuavad Excellentini. Selle teadmistebaasi otsing hoiab kasutusstatistika jaoks mälus '
+        'viimast 1000 otsingufraasi koos aja ja võrguaadressiga, kust need tulid; selle serveri '
+        'taaskäivitamisel need kaovad. Selle aruannete otsing ei säilita küsimusest midagi. Selle'
+        ' veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu.'),
+    (
+        'Ühendus hoiab Teie Booksi ühenduse andmeid koos krüptitud MyStandardi '
+        'sisselogimistõendiga, et Te püsiksite sisse logitud ka pärast taaskäivitust. '
+        'Tehisintellekti ettevalmistatud muudatust näidatakse Teile kinnitamise lehel ning selle '
+        'eelvaade tagastatakse ka tehisintellektile. Majutatud ühendus hoiab kinnitamist ootavat '
+        'muudatust ainult mälus, kuni see kinnitatakse, lükatakse tagasi või aegub. Teenuse '
+        'taaskäivitamisel kaovad veel kinnitamata muudatused; see ei võta kunagi tagasi '
+        'kirjutist, mis on juba Excellent Booksi salvestatud. Kui kinnitatud muudatust hakatakse '
+        'salvestama (üks kirje või mitu korraga), kirjutatakse Excellenti auditijälge alguserida.'
+        ' See peab olema kirjas enne, kui midagi saadetakse. Lõpurida kirjutatakse võimaluse '
+        'korral. Kinnitus, mis aegub enne salvestamist, jätab kasutuslogisse ainult arvu. Mõlemas'
+        ' reas on aeg, ühenduse silt, register, toiming, lühike kinnitusviide, kui kaua kinnitust'
+        ' oodati ja kuidas kinnitaja sisse logis. Lõpureal võib lisaks olla tulemus, lühike '
+        'põhjuskood, kirjete ja ridade arv, kirjutamise kestus ja see, kas laoseis muutus. Kui '
+        'Excellent Books kinnitas numbrilise dokumendinumbri, on lõpureal ka see. Ridades ei ole '
+        'väljade väärtusi, nimesid ega eelvaateid. Üle 90 päeva vanused read kustutatakse teenuse'
+        ' käivitamisel ja kord päevas; kui jälg jõuab suuruse piirini, võib vanemaid ridu '
+        'eemaldada varem. Excellent Books salvestab kirjutise Teie enda kasutaja all. Excellenti '
+        'server hoiab ka iga tööriistakutse kohta kasutusrida: aeg, tööriist, tulemus, kui kaua '
+        'see kestis, ühenduse versioon, tehisintellekti rakenduse liik ja ühenduse silt. Lisaks '
+        'tekib rida ilma ühenduse andmeteta, kui muudatus valmistatakse ette, kinnitatakse, '
+        'lükatakse tagasi või see aegub. Üle 90 päeva vanuste kasutusridade puhastus käib teenuse'
+        ' käivitamisel ja umbes iga 24 tunni järel; logi suuruse piir võib ridu eemaldada varem. '
+        'Et Te püsiksite sisse logitud, salvestab ühendus sellega registreeritud tehisintellekti '
+        'rakendused (nende nimed ja tagasipöördumisaadressid). Iga sisselogimise kohta salvestab '
+        'see sisselogimise aja, ühenduse sildi ning autoriseerimiskoodide ja tehisintellekti '
+        'rakenduse juurdepääsu- ja uuendustõendite sõrmejäljed. Aegunud autoriseerimiskoodid ja '
+        'tehisintellekti rakenduse tõendite kirjed kustutatakse uute kirjete kirjutamisel. '
+        'Registreeritud rakendused säilivad taaskäivitustel. Kui nimekiri on täis, võidakse '
+        'eemaldada rakendused, millel pole aktiivset sisselogimist. Excellenti veebiserver logib '
+        'iga majutatud ühendusele tehtud päringu aja, võrguaadressi ja küsitud aadressi ning '
+        'enamiku päringute puhul ka brauseri või rakenduse nime. MyStandardi tagasikutse, '
+        'sisselogimislehe ja ühekordse kinnituse üleandmise puhul logib see ainult aadressi ilma '
+        'päringuparameetriteta. Booksi serveri enda logi saab selle ühenduse kaudu lugeda ainult '
+        'siis, kui Excellent on Teie Booksi serveri lisanud serveri logi lugeja nimekirja. Ka '
+        'siis saavad seda teha ainult kasutajad, kelle Booksi kasutajakontol on õigus serveri '
+        'logi aruannet käivitada. Logis on näha teiste kasutajate sisselogimised (nimed ning '
+        'e-posti ja IP-aadressid nii, nagu Books need kirja paneb) ja osa kasutusstatistikast.'),
+    claims.HOSTED_APPROVAL_ET + " " + claims.CHAT_APPROVAL_ET))
 
 _gdpr_by_mode = _gdpr_texts()
 GDPR_TEXT = _gdpr_by_mode["local"]       # the developer ZIP's text; setup and the .env text id
@@ -311,14 +376,19 @@ NOTICE = ("May contain personal data. The user accepted GDPR responsibility for 
           "this AI; say so once per conversation, in the language of the question.")
 
 
+def hosted_gdpr_text(language: str) -> str:
+    """The hosted GDPR text shown at sign-in in this page language; English where none exists."""
+    return _HOSTED_ET if language == "et" else _gdpr_by_mode["hosted"]
+
+
 def gdpr_text(mode: str, language: str = "en") -> str:
-    """The GDPR text of one package: "local" (developer ZIP), "desktop" or "hosted" (a draft
-    until Task 48, see HOSTED_TEXT_SIGNED_OFF). Estonian exists for "desktop" (Task 53) and
-    "plugin" (slice 3, approved by Kaupo 2026-11-24)."""
-    if language == "et" and mode == "desktop":
-        return _GDPR_DESKTOP_ET
-    if language == "et" and mode == "plugin":
-        return _GDPR_PLUGIN_ET
+    """The GDPR text for the mode. Plugin mode uses the selected app's Connect page wording."""
+    if mode == "plugin" and language in ("en", "et"):
+        from . import apps
+
+        return apps.text("gdpr", language)
+    if mode == "hosted" and language == "et":
+        return _HOSTED_ET
     if language != "en":
         raise ValueError(f"no {language!r} GDPR text for connector mode {mode!r}")
     try:
@@ -340,12 +410,12 @@ HOSTED_CONSENT_REQUIRED = (
 # The plugin's consent is given on its settings page, never in a terminal or a file (Review change 6).
 PLUGIN_CONSENT_REQUIRED = (
     "Personal data are not switched on for this Excellent Books connection: the person reads the "
-    "personal data text on the Connect Excellent Books page and chooses there; call open_settings "
+    "personal data text on the {connect_page} and chooses there; call open_settings "
     "to open it in their browser. Accepting is their own decision and you cannot make it. Tell "
     "the user this in their language; do not retry the call until they have done it.")
 PLUGIN_CONSENT_STALE = (
     "The personal data text changed since the person agreed, so personal data are off for this "
-    "connection: the person reads the updated text on the Connect Excellent Books page and "
+    "connection: the person reads the updated text on the {connect_page} and "
     "chooses there; call open_settings to open it in their browser. Accepting is their own "
     "decision and you cannot make it. Tell the user this in their language.")
 
@@ -354,13 +424,9 @@ def consent_required(mode: str, *, stale: bool = False) -> str:
     if mode == "hosted":
         return HOSTED_CONSENT_REQUIRED
     if mode == "plugin":
-        return PLUGIN_CONSENT_STALE if stale else PLUGIN_CONSENT_REQUIRED
-    if mode == "desktop":
-        return (
-            "Open Claude Desktop > Settings > Extensions > Excellent Books and tick the "
-            "personal data box. Accepting is your own decision. The AI cannot do this for "
-            "you. Restart Claude Desktop after changing the setting."
-        )
+        from . import apps
+
+        return apps.format_text(PLUGIN_CONSENT_STALE if stale else PLUGIN_CONSENT_REQUIRED)
     if stale:
         return ("The personal data text changed since you agreed. Ask the person who installed "
                 "the connector to run `python -m ebmcp.setup --consent` in their own terminal "
@@ -375,8 +441,8 @@ def consent_required(mode: str, *, stale: bool = False) -> str:
 # Over-noticing is the cheap direction: a sentence too many costs a second; none at all on a
 # payroll answer misleads the person who accepted the responsibility.
 #
-# Registers about people, whatever fields were asked: contacts, Estonian payroll (from
-# PayRollDataEn.hal), Human Resources, activities, employees, and people's communications (mail,
+# Registers about people, whatever fields were asked: contacts, Estonian payroll,
+# Human Resources, activities, employees, and people's communications (mail,
 # chat, calls; the release review of 10-05, I2, from the demo's own listing).
 PEOPLE_REGISTERS = frozenset({
     "CUVc", "ActVc",
@@ -521,7 +587,7 @@ _HR_POINTS = " ".join("%d. %s: %s" % (n, head, body)
 HR_WARNING = ("HR and payroll data - read before using this answer. " + _HR_POINTS +
               " Pass these four points on to the user in their language, briefly, before the "
               "data itself, every time HR or payroll data is shown.")
-# Desktop only (Task 27 review M1, road b, Kaupo 2026-11-19): every HR answer says how to switch
+# Plugin mode (Task 27 review M1, road b, Kaupo 2026-11-19): every HR answer says how to switch
 # HR off again, so withdrawing is as easy as giving consent.
 HR_SWITCH_OFF = ('The user can switch HR and payroll data off at any time by saying "Switch HR data '
                  'off": then call hr_data_consent, and they click Switch off in the window it opens. '
@@ -546,25 +612,24 @@ HOSTED_HR_CONSENT_REQUIRED = (
     "answered from Excellent Knowledge. Tell the user this in their language.")
 
 
-# Desktop's HR road is the hr_data_consent tool (Kaupo 2026-11-19): no setup, file or terminal.
-# The live Desktop gate (server._hr_gate) answers with these too (Task 51 review MUST 3).
-_DESKTOP_HR_ROAD = (
+# The plugin's HR consent is managed through the hr_data_consent tool.
+_PLUGIN_HR_ROAD = (
     " " + _HR_POINTS + " If the person wants to review the warnings and choose, call "
     "hr_data_consent. They make the choice in their browser, in a window on their own computer; "
     "only their click there switches HR on, and it is their own decision. Questions about how "
     "the HR module works can still be answered from Excellent Knowledge. Tell the user this in "
     "their language.")
-DESKTOP_HR_CONSENT_REQUIRED = ("HR and payroll data are off in this connector: nobody has said yes "
-                               "to them." + _DESKTOP_HR_ROAD)
-DESKTOP_HR_CONSENT_STALE = ("HR and payroll data are off in this connector: the warnings changed "
-                            "since the person agreed." + _DESKTOP_HR_ROAD)
+PLUGIN_HR_CONSENT_REQUIRED = ("HR and payroll data are off in this connector: nobody has said yes "
+                              "to them." + _PLUGIN_HR_ROAD)
+PLUGIN_HR_CONSENT_STALE = ("HR and payroll data are off in this connector: the warnings changed "
+                           "since the person agreed." + _PLUGIN_HR_ROAD)
 # consent.status "off": switched off on the consent page, or a saved choice that cannot be read.
-DESKTOP_HR_CONSENT_OFF = ("HR and payroll data are off in this connector: they were switched off, "
-                          "or the saved choice could not be read." + _DESKTOP_HR_ROAD)
+PLUGIN_HR_CONSENT_OFF = ("HR and payroll data are off in this connector: they were switched off, "
+                         "or the saved choice could not be read." + _PLUGIN_HR_ROAD)
 
 
 def hr_refusal(mode: str | None = None, *, stale: bool = False, off: bool = False) -> dict:
-    """The HR refusal of the run mode (`mode` None: the process's own, Task 51). `off` (Desktop):
+    """The HR refusal of the run mode (`mode` None: the process's own, Task 51). `off` (plugin):
     the choice was withdrawn or cannot be read, not never made."""
     if mode is None:
         from . import config
@@ -574,9 +639,9 @@ def hr_refusal(mode: str | None = None, *, stale: bool = False, off: bool = Fals
             mode = "local"
     if mode == "hosted":
         return {"error": "hr_not_enabled", "why": HOSTED_HR_CONSENT_REQUIRED}
-    if mode in ("desktop", "plugin"):      # the plugin lists hr_data_consent too
-        why = (DESKTOP_HR_CONSENT_STALE if stale else
-               DESKTOP_HR_CONSENT_OFF if off else DESKTOP_HR_CONSENT_REQUIRED)
+    if mode == "plugin":
+        why = (PLUGIN_HR_CONSENT_STALE if stale else
+               PLUGIN_HR_CONSENT_OFF if off else PLUGIN_HR_CONSENT_REQUIRED)
         return {"error": "hr_not_enabled", "why": why}
     if stale:
         return {"error": "hr_not_enabled", "why": (

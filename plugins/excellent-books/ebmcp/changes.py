@@ -9,10 +9,10 @@ adds is what no ERP right covers:
   API registers, timed jobs and server control (a PATCH there can restart the server), job
   queues, logins and licences, histories, prepayments, and the registers Books keeps itself from
   the documents (`CLOSED` by name, `CLOSED_PATTERNS` by name pattern, `closed_reason`); nor a
-  register that holds credentials (`privacy.is_blocked`);
+  register that holds credentials (`privacy.is_explicitly_blocked`, shared secret patterns);
 - a posting or state tick other than the register's approval (SentOKFlag, FinnishedFlag,
   UpdStockFlag, ClosedFlag, PrelBook...: `POSTING_TICK`) is refused in any value until measured;
-- field names are checked against the customer's own field listing (`register_fields`), because
+- field names are checked against the session's field listing (`register_fields`), because
   Books silently ignores a name it does not know. No listing, no plan. Secret-named fields,
   system fields (UUID, ServerSequence, SyncFlags), packed matrices and the record's own key on
   an update are refused;
@@ -60,8 +60,7 @@ import urllib.parse
 from decimal import Decimal
 from typing import Optional
 
-from . import approval, audit, control, dates, erp, privacy, register_fields, report_html, write_outcome
-from .config import session_connection_id
+from . import approval, audit, config, control, dates, erp, privacy, register_fields, report_html, unfinished_write, write_outcome
 
 MAX_ROWS = 200
 # Header lengths from the register definition, refused at plan time on every path that writes
@@ -153,10 +152,11 @@ KEY_FIELDS = ("sernr", "code")
 # the field on an existing record is refused.
 TEXT_DATES = {"QTVc": "ValidUntilDate"}
 FALLBACK_ERROR = "1142"
-DEFAULT_SHOWN = "Use Books' default"     # the preview's value when the field is left out
+# What the person reads, one line per field (Kaupo, 2026-11-28: the old set_by + fallback lines
+# named error 1142 and the steps; the steps themselves are unchanged, see fallback_note).
+DEFAULT_SHOWN = ("Books' own default (if Books refuses it, the quotation is saved with this date "
+                 "blank)")                # the field is left out: Books fills its quotation default
 BLANK_SHOWN = "Leave blank"              # ... and when the person gave it empty
-DEFAULT_NOTE = ("left out: Excellent Books fills its own default from the quotation settings "
-                "(Kehtiv kuni vaikimisi)")
 BLANK_RESULT = ("The quotation was saved with a blank valid-until date: Excellent Books refused "
                 "the date in every form this connector may send. Set the valid-until date in "
                 "Excellent Books itself.")
@@ -165,22 +165,15 @@ BLANK_NOT_STORED = ("The last step sent the valid-until date blank, and Excellen
                     "%r there (as read back). Check the valid-until date in Excellent Books.")
 
 
-def fallback_steps(values, company=None) -> str:
-    """What the preview says about the bound variants, made from the variants themselves (Sol
-    review 2026-11-18, SHOULD): None = left out, "" = blank, else the date as sent."""
-    def step(value):
-        if value is None:
-            return "with the valid-until date left out, so Excellent Books fills its own default"
-        if value == "":
-            return "with the valid-until date blank"
-        return "with the date as %s%s" % (value, " (the company's own way of writing dates)"
-                                          if value == company else "")
-    words = [step(v) for v in values]
-    text = "Sent first %s." % words[0]
-    for word in words[1:]:
-        text += (" If Excellent Books refuses that (its error %s, which saves nothing), then %s."
-                 % (FALLBACK_ERROR, word))
-    return text
+def fallback_note(date: str, forms: list) -> str:
+    """The one line the person reads for a given date: the date, then what follows a refusal.
+    `forms` are the bound variants' values (the last is always the blank one)."""
+    if len(forms) > 2:
+        return ("%s (if Books refuses this date, it is tried once more in another date form, "
+                "then saved blank)" % date)
+    return "%s (if Books refuses this date, the quotation is saved with this date blank)" % date
+
+
 UPDATE_REFUSED = ("%s of an existing %s is not changed through this connector: Excellent Books "
                   "refuses that change through its API in every date form (measured 2026-11-18). "
                   "Set it in Excellent Books itself. Nothing was planned.")
@@ -265,8 +258,7 @@ CLOSED_PATTERNS = (
     (re.compile(r"licen[cs]", re.I), _LOGIN),
     (re.compile(r"hist", re.I), _HISTORY),
     # Credentials (Task 22 gate round 2, Kaupo 2026-11-18): tokens, passwords, certificates,
-    # keys, OAuth, secrets, credentials, two-factor, and API registers. `API(?![a-z])` is
-    # case-sensitive so APInstallVc (purchase-ledger installments) stays a business register.
+    # keys, OAuth, secrets, credentials, two-factor, and API registers. Shared with reads.
     # On pkorea 1370 these close (all unmeasured, none a write recipe's register):
     # token: ExcTokenVc OAuthAccessTokenVc OAuthRefreshTokenVc SingleTokenVc; passw/pwd:
     # PartnerPasswdSettingsVc PassWordVc; cert: AvalaraCertificateVc CertificateVc
@@ -275,8 +267,7 @@ CLOSED_PATTERNS = (
     # LAPITransPackageRelVc LogisticsAPITransVc LogisticsAPIVc; oauth: + OAuthClientContextVc
     # OAuthCodeVc; credential: CredentialRequestV1Vc CredentialVc CredentialsCacheV2Vc
     # CredentialsCacheVc DevCredentialVc; 2fa: Code2FAVc Congifure2FAVc Method2FAVc.
-    (re.compile(r"token|passw|pwd|cert|key|oauth|secret|credential|2fa", re.I), _SECRET),
-    (re.compile(r"API(?![a-z])"), _SECRET),
+    *((pattern, _SECRET) for pattern in privacy.SECRET_REGISTER_PATTERNS),
     # Users and access rights (Task 22 gate round 3; the owner's W1 decision 2026-11-11 closes
     # access/user/API). `User` is case-sensitive so the customer-service registers (CUService*,
     # "USer" only by case) stay open. On 1370 this closes 31 *User* and 6 *Access* registers.
@@ -354,7 +345,7 @@ class VivcBuildUnverified(ChangeError):
     code = "vivc_build_unverified"
 
 
-VIVC_VERIFIED_BUILDS = ("8.5.56.1370",)
+VIVC_VERIFIED_BUILDS = ("8.5.56.1370", "8.5.56.1377")  # 1377: live VIVc gates on pkorea 2026-11-27
 
 
 def vivc_build_reason(register: Optional[str], build: Optional[str]) -> Optional[str]:
@@ -439,6 +430,8 @@ def _listing(session, register: str):
         return register, entry
     try:
         every = register_fields.customer_registers(session) or {}
+    except erp.CompanyAccessError:
+        raise
     except Exception:
         every = {}
     for name in every:
@@ -451,7 +444,7 @@ def _register(register) -> str:
     name = str(register or "").strip()
     if not _NAME.match(name):
         raise ChangeError("%r is not a register name." % name)
-    if privacy.is_blocked(name):
+    if privacy.is_explicitly_blocked(name):
         raise ChangeError(privacy.refusal(name)["why"])
     reason = closed_reason(name)
     if reason:
@@ -493,7 +486,7 @@ def _lines(rows, update: bool) -> list:
     return out
 
 
-def _check_names(entry, register: str, header: dict, lines: list) -> tuple:
+def _check_names(session, entry, register: str, header: dict, lines: list) -> tuple:
     """Refuses what is not written here. Returns (header, lines) in Books' own spelling."""
     names = list(header) + [k for line in lines for k in line if k != "line"]
     for name in names:
@@ -505,6 +498,12 @@ def _check_names(entry, register: str, header: dict, lines: list) -> tuple:
                           "does not write it. Change it in Excellent Books itself."
                           % ", ".join(secret))
     if not entry:
+        if isinstance(session, erp.MyStandardSession) and config.mode() == "hosted":
+            raise ChangeError("The fields for %s are unavailable on this MyStandard connection. "
+                              "Nothing was planned. You can still plan new contacts, new items "
+                              "and goods receipts here. Make this change in the Excellent Books "
+                              "connector on your computer (the Claude Desktop extension or "
+                              "the Codex plugin)." % register)
         raise ChangeError("This Excellent Books did not list the fields of %s, so the field "
                           "names cannot be checked, and Books ignores a name it does not know. "
                           "Nothing was planned. Make the change in Excellent Books itself."
@@ -515,9 +514,12 @@ def _check_names(entry, register: str, header: dict, lines: list) -> tuple:
     unknown += [n for line in lines for n in line if n != "line" and n.casefold() not in rows]
     if unknown:
         near = register_fields.closest(unknown, entry)
-        raise ChangeError("%s has no field %s.%s" % (
+        raise ChangeError("%s has no field %s.%s%s" % (
             register, ", ".join(sorted(set(unknown))),
-            " Nearest names: %s." % ", ".join(near) if near else ""))
+            " Nearest names: %s." % ", ".join(near) if near else "",
+            " This connection checks the standard fields of this Excellent Books version: a field "
+            "the company added itself is changed in Excellent Books or in the Books connector on "
+            "the person's computer." if register_fields._standard_only(session) else ""))
     header = {heads[k.casefold()]: v for k, v in header.items()}
     lines = [{(k if k == "line" else rows[k.casefold()]): v for k, v in line.items()}
              for line in lines]
@@ -851,7 +853,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     _check_hints(register, header)
     _check_reserved(register, header, lines)
     _check_posting_ticks(register, header, lines)
-    header, lines = _check_names(entry, register, header, lines)
+    header, lines = _check_names(session, entry, register, header, lines)
     _check_payment_fields(register, header, lines)
     _check_lengths(register, header)
     if not record_id:
@@ -933,7 +935,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         "system_version": build,
         "date_format": date_format,
         "date_checks": date_checks,
-        "connection": session_connection_id(session)}
+        **unfinished_write.plan_identity(session)}
     path = urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/") + "/" + register
     if record_id:
         path += "/" + urllib.parse.quote(record_id, safe="")
@@ -979,7 +981,7 @@ def _delivery_type(session) -> Optional[str]:
     block = "PlanDeliveryBlock"
     try:
         response = session.rest_get("/" + block, fields="FieldType", timeout=20)
-    except erp.SignInAgain:
+    except (erp.CompanyAccessError, erp.SignInAgain):
         raise
     except (OSError, erp.HTTPException, erp.ErpError):
         return None
@@ -1084,7 +1086,7 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
         try:
             return dates.to_wire(name, value, fmt, local=local, date_only=date_only)
         except (OSError, erp.HTTPException, erp.ErpError) as exc:
-            if not date_only or isinstance(exc, erp.SignInAgain):
+            if not date_only or isinstance(exc, (erp.CompanyAccessError, erp.SignInAgain)):
                 raise
             raise ChangeError("%s: the company's date format could not be read. "
                               "Write it as YYYY-MM-DD." % name) from None
@@ -1148,8 +1150,7 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
         given = header.get(text_field)
         if given is None:
             variants = [dict(header), dict(header, **{text_field: ""})]
-            shown[text_field] = {"value": DEFAULT_SHOWN, "set_by": DEFAULT_NOTE,
-                                 "fallback": fallback_steps([None, ""])}
+            shown[text_field] = {"value": DEFAULT_SHOWN}
         elif str(given).strip():
             company = convert(text_field, given, True)
             header[text_field] = convert(text_field, given, False)     # ISO: what is shown
@@ -1158,8 +1159,7 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
                 if value not in forms:
                     forms.append(value)
             variants = [dict(header, **{text_field: value}) for value in forms]
-            shown[text_field] = {"fallback": fallback_steps(
-                forms, company if company != header[text_field] else None)}
+            shown[text_field] = {"value": fallback_note(header[text_field], forms)}
         else:
             header[text_field] = ""
             variants = [header]

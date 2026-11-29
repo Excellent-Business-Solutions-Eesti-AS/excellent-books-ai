@@ -14,6 +14,7 @@ import re
 import stat
 import sys
 import threading
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -32,35 +33,37 @@ class ConfigError(ValueError):
     """Configuration was provided but cannot be used safely."""
 
 
-MODES = ("local", "desktop", "hosted", "plugin")
+MODES = ("local", "hosted", "plugin")
 
 
-def mode() -> str:
-    value = os.environ.get("EBMCP_MODE", "local")
+def mode(env: Mapping[str, str] | None = None) -> str:
+    value = (os.environ if env is None else env).get("EBMCP_MODE", "local")
     if value not in MODES:
-        raise ConfigError("EBMCP_MODE must be local, desktop, hosted or plugin.")
+        raise ConfigError("EBMCP_MODE must be local, hosted or plugin.")
     return value
 
 
 def stdio_mode() -> bool:
-    """Desktop and the ChatGPT/Codex plugin: one person's connector over stdio, its state in a
-    per-user data folder, its consent and approval pages in that person's browser."""
-    return mode() in ("desktop", "plugin")
+    """Whether this connector serves stdio and uses browser pages for settings and approval."""
+    return mode() == "plugin"
 
 
-# The ChatGPT/Codex plugin (design 2026-11-23, Review changes 5 and 6): its own data folder, so a
-# Desktop install and a plugin install never share settings or consent, and its settings only in
-# <data>/settings.env, written by the settings page (save_plugin_settings), never the environment.
-PLUGIN_FOLDER = "ExcellentBooksMCP-Plugin"
+# Plugin mode reads its settings only from the app's settings.env, written by the Connect page.
 PLUGIN_SETTINGS_NAME = "settings.env"
 PLUGIN_REQUIRED = ("EBMCP_SERVER_URL", "EBMCP_COMPANY", "EBMCP_USER", "EBMCP_PASSWORD")
-PLUGIN_KEYS = PLUGIN_REQUIRED + ("EBMCP_WRITES", "EBMCP_APPROVE_IN")
+# EBMCP_COMPANIES: the companies as the person typed them (multi-company design 2026-11-24);
+# EBMCP_COMPANY stays the first number, for readers that know only one company.
+COMPANIES_KEY = "EBMCP_COMPANIES"
+PLUGIN_KEYS = PLUGIN_REQUIRED + (COMPANIES_KEY, "EBMCP_WRITES", "EBMCP_APPROVE_IN")
 
 
 def data_dir() -> Path:
     """The runtime data folder. Keep the existing ZIP and container roots."""
     run_mode = mode()
-    folder = PLUGIN_FOLDER if run_mode == "plugin" else "ExcellentBooksMCP"
+    if run_mode == "plugin":
+        from . import apps
+
+        folder = apps.FOLDER[apps.current()]
     override = os.environ.get("EBMCP_DATA_DIR")
     if override:
         try:
@@ -70,7 +73,7 @@ def data_dir() -> Path:
         if not path.is_absolute():
             # Relative to whatever folder the host started us in: no stable place for state.
             raise ConfigError("EBMCP_DATA_DIR must be an absolute folder path.")
-    elif run_mode not in ("desktop", "plugin"):
+    elif run_mode != "plugin":
         return PROJECT_ROOT
     elif sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA")
@@ -169,11 +172,11 @@ def plugin_api_base(values: dict) -> str:
     if re.search(r"/api/[0-9]+$", _validated_url(raw).path.rstrip("/")):
         raise ConfigError("The saved server address ends in /api/<number>: save the connection "
                           "again on the settings page.")
-    return "%s/api/%d" % (plugin_server_root(raw), _company_number(values["EBMCP_COMPANY"]))
+    return "%s/api/%d" % (plugin_server_root(raw), _plugin_companies(values)[0].number)
 
 
 def _company_number(company) -> int:
-    # "2.0" is accepted: Claude Desktop may hand its number setting over that way (P5 row 15).
+    # Accept an integral number written with a decimal point.
     match = re.fullmatch(r"([0-9]+)(?:\.0+)?", str(company))
     if not match or isinstance(company, bool) or int(match.group(1)) < 1:
         raise ConfigError("EBMCP_COMPANY must be a positive integer.")
@@ -182,6 +185,63 @@ def _company_number(company) -> int:
 
 def compose_api_base(server_url: str, company) -> str:
     return "%s/api/%s" % (clean_server_url(server_url), _company_number(company))
+
+
+@dataclass(frozen=True)
+class Company:
+    """One company of the Books server: its number in the REST path and the name the person
+    typed beside it ("" when none was typed)."""
+    number: int
+    name: str
+
+
+# Fixed texts: a refusal never repeats what was typed.
+BAD_COMPANY = ("Companies: each entry is a company number of 1 or more, then an optional name "
+               "(for example: 1 Excellent AS, 3 Subsidiary OU). A name cannot contain a comma or "
+               "semicolon: they separate the companies.")
+REPEATED_COMPANY = "Companies: the same company number is listed twice."
+
+
+def parse_companies(text: str) -> list:
+    """The companies typed as "number then optional name", one per line or separated by commas
+    or semicolons. A bad number, a repeated number or no company at all raises ConfigError (a
+    ValueError) with a fixed message."""
+    companies, seen = [], set()
+    for entry in re.split(r"[\n,;]", str(text or "")):
+        entry = entry.strip()
+        if not entry:
+            continue
+        # "2.0" as _company_number accepts it.
+        match = re.fullmatch(r"([0-9]+)(?:\.0+)?(?:\s+(.*))?", entry, re.S)
+        if not match or int(match.group(1)) < 1:
+            raise ConfigError(BAD_COMPANY)
+        number = int(match.group(1))
+        if number in seen:
+            raise ConfigError(REPEATED_COMPANY)
+        seen.add(number)
+        companies.append(Company(number, (match.group(2) or "").strip()))
+    if not companies:
+        raise ConfigError(BAD_COMPANY)
+    return companies
+
+
+def format_companies(companies) -> str:
+    """The companies as one line, "1 Excellent AS; 3 Subsidiary OU": what the plugin settings
+    file stores (a setting cannot hold a line break), and parse_companies reads it back."""
+    return "; ".join(("%d %s" % (company.number, company.name)).strip()
+                     for company in companies)
+
+
+def _settings_companies(company, text) -> tuple:
+    """The companies the settings name: EBMCP_COMPANIES when typed (it wins; its first company is
+    the default), else EBMCP_COMPANY alone (1 when blank)."""
+    if not str(text or "").strip():
+        return (Company(_company_number(company or "1"), ""),)
+    return tuple(parse_companies(text))
+
+
+def _plugin_companies(values: dict) -> tuple:
+    return _settings_companies(values["EBMCP_COMPANY"], values.get(COMPANIES_KEY, ""))
 
 
 def read_env_file(path: Path = ENV_FILE) -> dict:
@@ -194,7 +254,7 @@ def read_env_file(path: Path = ENV_FILE) -> dict:
     run_mode = mode()
     if run_mode == "plugin":
         return read_plugin_settings()
-    if run_mode == "desktop" or not path.exists():
+    if not path.exists():
         return {}
     values = {}
     for raw in path.read_text(encoding="utf-8-sig").splitlines():
@@ -516,7 +576,7 @@ def save_plugin_settings(values: dict, *, expected_version: str) -> None:
             raise ConfigError("That is not a plugin setting.")
         if not isinstance(value, str):
             raise ConfigError("A plugin setting must be text.")
-        if any(char in value for char in "\r\n\x00"):
+        if key != COMPANIES_KEY and any(char in value for char in "\r\n\x00"):
             raise ConfigError("A setting cannot contain a line break or a NUL character.")
         clean[key] = value
     with plugin_settings_locked():
@@ -524,6 +584,17 @@ def save_plugin_settings(values: dict, *, expected_version: str) -> None:
         if _version_of(old, exists) != expected_version:
             raise StaleSettings("The settings changed since this page was loaded, so nothing "
                                 "was saved. Load the page again and repeat the change.")
+        typed = clean.get(COMPANIES_KEY)
+        if typed is not None and typed != old.get(COMPANIES_KEY) and typed.strip():
+            # Only a changed list is checked: an Options save (switching writes or chat off)
+            # carries the stored text through unchanged, so switching off always works. Typed
+            # one per line, it is stored as one line; EBMCP_COMPANY follows its first number for
+            # one-company readers.
+            companies = parse_companies(typed)
+            clean[COMPANIES_KEY] = format_companies(companies)
+            clean["EBMCP_COMPANY"] = str(companies[0].number)
+        if any(char in clean.get(COMPANIES_KEY, "") for char in "\r\n\x00"):
+            raise ConfigError("A setting cannot contain a line break or a NUL character.")
         revision = _next_revision(old, exists)
         before = _revision(old, exists)
         for kind in _switches_on(clean):
@@ -628,7 +699,8 @@ def _plugin_connection(values: dict | None = None) -> Optional[str]:
     values = read_plugin_settings() if values is None else values
     try:
         return connection_id(Config(api_base=plugin_api_base(values),
-                                    user=values["EBMCP_USER"], password=""))
+                                    user=values["EBMCP_USER"], password="",
+                                    companies=_plugin_companies(values)))
     except (KeyError, ConfigError):
         return None
 
@@ -648,8 +720,7 @@ def _approve_in_key():
 
 
 def approve_in(env_file: Path | None = None, *, snapshot: "Snapshot | None" = None) -> str:
-    """The local approval setting. Desktop's manifest boolean arrives as a string; the plugin's
-    settings page may write the same. Plugin mode reads only its settings file. `snapshot`: the
+    """The local approval setting. Plugin mode reads only its settings file. `snapshot`: the
     plugin's word and connection from that one read instead of another (Astra recheck of
     3485c9a, MUST 3); a snapshot that failed or names no connection means browser."""
     run_mode = mode()
@@ -687,7 +758,7 @@ def approve_in(env_file: Path | None = None, *, snapshot: "Snapshot | None" = No
 
 
 def _is_chat(word: str, run_mode: str) -> bool:
-    return word == "chat" or (run_mode in ("desktop", "plugin") and word == "true")
+    return word == "chat" or (run_mode == "plugin" and word == "true")
 
 
 GDPR_KEY = "EBMCP_GDPR_CONSENT"
@@ -726,7 +797,7 @@ def local_hr_consent_state(env_file: Path | None = None) -> str:
 
 
 def hr_enabled(env_file: Path | None = None, *, connection: str | None = None) -> bool:
-    """Read the user's HR decision on every call. Desktop records it per Books connection."""
+    """Read the user's HR decision on every call. Plugin mode records it per Books connection."""
     if mode() == "hosted":
         # Never the process's settings (Task 41 review M1): the person's own tick at sign-in,
         # read from their connection by server._hr_gate (Task 42).
@@ -736,7 +807,7 @@ def hr_enabled(env_file: Path | None = None, *, connection: str | None = None) -
 
         try:
             if connection is None:
-                connection = connection_id(Config.from_env(None))
+                connection = consent.key(Config.from_env(None))
             return consent.given("hr", connection)
         except (ConfigError, KeyError):
             return False
@@ -754,8 +825,8 @@ DEFAULT_CONTROL_URL = "https://knowledge.excellent.ee/books/control.json"
 
 
 def _setting(key: str, env_file: Path | None) -> str:
-    # Plugin as Desktop: these developer settings come from the environment, never a file.
-    if mode() in ("desktop", "hosted", "plugin"):
+    # In hosted and plugin mode these developer settings come from the environment.
+    if mode() in ("hosted", "plugin"):
         return os.environ.get(key, "").strip()
     path = ENV_FILE if env_file is None else env_file
     return (os.environ.get(key) or read_env_file(path).get(key, "")).strip()
@@ -763,6 +834,17 @@ def _setting(key: str, env_file: Path | None) -> str:
 
 def catalog_url(env_file: Path | None = None) -> str:
     return _setting(CATALOG_URL_KEY, env_file) or DEFAULT_CATALOG_URL
+
+
+def register_fields_url(build: str) -> str:
+    """The signed register listing alongside the catalogue, for an exact Books build."""
+    if not isinstance(build, str) or re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", build) is None:
+        raise ValueError("invalid Books build")
+    address = urlsplit(catalog_url())
+    if address.scheme != "https" and not (address.scheme == "file" and catalog_local_allowed()):
+        raise ValueError("the register field listing needs https or an enabled local catalogue")
+    base = address.path.rpartition("/")[0]
+    return urlunsplit((address.scheme, address.netloc, f"{base}/register-fields/{build}.json", "", ""))
 
 
 def control_url(env_file: Path | None = None) -> str:
@@ -783,9 +865,29 @@ class Config:
     # override that lookup; leaving it empty is the normal case.
     usercode: str = ""
     # The customer's GDPR decision (Kaupo, 2026-10-04): personal data reaches their AI only
-    # after they accepted the current wording, or ticked the box in Desktop settings.
+    # after they accepted the current wording.
     gdpr_consent: bool = False
     gdpr_consent_stale: bool = False
+    # Every company this connection may use; the first is the default (EBMCP_COMPANY). Never
+    # empty, and api_base's company is always one of them.
+    companies: tuple = ()
+
+    def __post_init__(self):
+        # `company` refuses an api_base without /api/<n>, as it always did, now when the Config is
+        # built. A list that does not hold api_base's company (left empty, or carried over by
+        # replace(cfg, api_base=...) to an unlisted company) becomes that company alone: the
+        # one-company connection id, as before multi-company.
+        number = self.company
+        companies = tuple(self.companies)
+        if not any(company.number == number for company in companies):
+            companies = (Company(number, ""),)
+        object.__setattr__(self, "companies", companies)
+
+    def for_company(self, number: int) -> "Config":
+        """The same server root and login, with api_base for company `number`. A listed number
+        keeps the companies (and so the connection id); an unlisted one gives a Config for that
+        company alone (__post_init__), which the tools refuse before they get here."""
+        return replace(self, api_base="%s/api/%d" % (self.server_root, _company_number(number)))
 
     @property
     def company(self) -> int:
@@ -807,14 +909,13 @@ class Config:
     @classmethod
     def from_env(cls, env_file: Path | None = ENV_FILE, *,
                  file_values: dict | None = None) -> "Config":
-        # Desktop and hosted read the process environment only: a hosted run must never pick up
+        # Hosted reads the process environment only: a hosted run must never pick up
         # a checkout's .env login (Task 41 review M1). `file_values`: one read of `env_file`
         # already made (read_snapshot), used instead of reading it again.
         run_mode = mode()
         if run_mode == "plugin":
             return cls._from_plugin_settings()
-        desktop = run_mode in ("desktop", "hosted")
-        if not env_file or desktop:
+        if not env_file or run_mode == "hosted":
             from_file = {}
         else:
             from_file = read_env_file(env_file) if file_values is None else file_values
@@ -825,22 +926,31 @@ class Config:
         values = {name: setting(name) for name in REQUIRED[1:]}
         # Whitespace only is missing too: a blank login would fail much later, inside a plan.
         missing = [name for name, value in values.items() if not value.strip()]
-        api_base = "" if run_mode == "desktop" else setting("EBMCP_API_BASE")
+        api_base = setting("EBMCP_API_BASE")
         server_url = setting("EBMCP_SERVER_URL")
         if not api_base and not server_url:
-            missing.insert(0, "EBMCP_SERVER_URL" if run_mode == "desktop" else REQUIRED[0])
+            missing.insert(0, REQUIRED[0])
         if missing:
             raise KeyError("missing configuration: %s (looked in the environment and %s)"
                            % (", ".join(missing), env_file))
+        companies_text = setting(COMPANIES_KEY)
         if api_base:
             try:
                 api_base = _validated_url(api_base).geturl().rstrip("/")
             except ConfigError as exc:
                 raise ConfigError("EBMCP_API_BASE: %s" % exc) from None
+            companies = ()
+            if companies_text.strip():
+                # The list wins: the base keeps its host and root, /api/<n> follows the list's
+                # first company.
+                companies = tuple(parse_companies(companies_text))
+                api_base = "%s/api/%d" % (re.sub(r"/api/[0-9]+$", "", api_base),
+                                          companies[0].number)
         else:
-            api_base = compose_api_base(server_url, setting("EBMCP_COMPANY") or "1")
+            companies = _settings_companies(setting("EBMCP_COMPANY"), companies_text)
+            api_base = compose_api_base(server_url, companies[0].number)
         optional = setting("EBMCP_USERCODE")
-        if desktop:
+        if run_mode == "hosted":
             gdpr_consent = _said_yes(setting(GDPR_KEY))
             gdpr_consent_stale = False
         else:
@@ -850,7 +960,8 @@ class Config:
         return cls(api_base=api_base,
                    user=values["EBMCP_USER"], password=values["EBMCP_PASSWORD"],
                    usercode=optional.strip(),
-                   gdpr_consent=gdpr_consent, gdpr_consent_stale=gdpr_consent_stale)
+                   gdpr_consent=gdpr_consent, gdpr_consent_stale=gdpr_consent_stale,
+                   companies=companies)
 
     @classmethod
     def _from_plugin_settings(cls, values: dict | None = None) -> "Config":
@@ -866,10 +977,11 @@ class Config:
         if _validated_url(values["EBMCP_SERVER_URL"]).scheme != "https":
             raise ConfigError("Server address must use https:// in the Excellent Books plugin.")
         cfg = cls(api_base=plugin_api_base(values),
-                  user=values["EBMCP_USER"], password=values["EBMCP_PASSWORD"])
+                  user=values["EBMCP_USER"], password=values["EBMCP_PASSWORD"],
+                  companies=_plugin_companies(values))
         from . import consent
 
-        state = consent.status("gdpr", connection_id(cfg))
+        state = consent.status("gdpr", consent.key(cfg))
         return replace(cfg, gdpr_consent=state == "given", gdpr_consent_stale=state == "stale")
 
 
@@ -894,9 +1006,8 @@ class Snapshot:
 
 def read_snapshot() -> Snapshot:
     """One read of the settings. The plugin: its file once, for the login, the consent record,
-    the write switch and the approval word. Desktop and local: `.env` once for the switch and
-    Config.from_env (Desktop's values come from the process, local's from `.env`; Astra recheck
-    of 3485c9a, MUST 2). Hosted: as before."""
+    the write switch and the approval word. Local mode reads `.env` once for the switch and
+    Config.from_env. Hosted mode reads the process environment."""
     # Every reader refuses on a kept failure: never a second read. The switch is kept apart from
     # an incomplete connection, so "writing is off" still answers first where it did before.
     try:
@@ -915,8 +1026,7 @@ def read_snapshot() -> Snapshot:
         else:
             values = read_env_file(ENV_FILE)
             writes = _said_yes(os.environ.get(WRITES_KEY) or values.get(WRITES_KEY, ""))
-            if run_mode == "local":
-                hr_state = local_consent_state("hr", values)
+            hr_state = local_consent_state("hr", values)
     except Exception as exc:
         return Snapshot(None, False, exc, writes_known=False)
     word = values.get(APPROVE_IN_KEY, "") if plugin else ""
@@ -940,8 +1050,20 @@ def connection_id(cfg: Config, user_code: Optional[str] = None) -> str:
     # also what a configuration object without a server root (a test stand-in) is hashed by.
     # A JSON list, not a joined string: a "|" inside a path prefix or a login cannot move the
     # field boundaries and make two connections hash alike (Sol re-check of a63f0d4).
-    identity = json.dumps([getattr(cfg, "server_root", cfg.origin), cfg.company, user],
+    # Several companies use their sorted numbers. One company keeps the original bare number.
+    numbers = sorted(company.number for company in getattr(cfg, "companies", ()) or ())
+    identity = json.dumps([getattr(cfg, "server_root", cfg.origin),
+                           numbers if len(numbers) > 1 else cfg.company, user],
                           ensure_ascii=False, separators=(",", ":"))
+    return sha256(identity.encode("utf-8")).hexdigest()[:16]
+
+
+def consent_id(cfg: Config) -> str:
+    """Identify the Books server and login for personal data and HR consent."""
+    user = cfg.user.casefold()
+    if not user.strip():
+        raise ConfigError("A connection needs a Books user; none was given.")
+    identity = json.dumps([cfg.server_root, user], ensure_ascii=False, separators=(",", ":"))
     return sha256(identity.encode("utf-8")).hexdigest()[:16]
 
 

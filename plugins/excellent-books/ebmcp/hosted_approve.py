@@ -7,11 +7,11 @@ import re
 import secrets
 import time
 from collections import deque
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 from threading import Lock
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from pydantic import AnyHttpUrl
@@ -20,7 +20,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from . import approval, approval_page, config, control, erp, hosted, page_texts, usage
+from . import approval, approval_page, control, erp, hosted, hosted_store, page_texts, standardid, usage
 
 MAX_APPROVERS = 2000
 STRIKES = 10
@@ -28,8 +28,8 @@ STRIKE_SECONDS = 900
 HANDOFF_SECONDS = 60
 NONCE_SECONDS = 900
 REFRESH_SECONDS = 3
-STEPUPS_PER_HOUR = 6
 _ATTACH = "/approve/attach"
+_PRIVATE_PATHS = (_ATTACH, "/auth/books", standardid.CALLBACK_PATH)
 _HEADERS = approval_page.HEADERS
 
 
@@ -69,7 +69,7 @@ def binding_cookie_name(env) -> str:
 
 def set_approver_cookies(response: Response, cookies: ApproverCookies, env) -> None:
     secure = "" if _loopback_http(env) else "; Secure"
-    attributes = f"HttpOnly{secure}; SameSite=Lax; Max-Age={hosted.MAX_SECONDS}"
+    attributes = f"HttpOnly{secure}; SameSite=Lax; Max-Age={hosted_store.UNUSED_SECONDS}"
     response.headers.append("set-cookie", f"{cookie_name(env)}={cookies.session}; "
                             f"{attributes}; Path={base_path(env)}/approve")
     response.headers.append("set-cookie", f"{binding_cookie_name(env)}={cookies.binding}; "
@@ -130,26 +130,28 @@ def _decoded(text: str) -> str:
     return text.casefold()
 
 
-def _mentions_attach(text: str) -> bool:
-    return _ATTACH in _decoded(text)
+def _mentions_private_path(text: str) -> bool:
+    decoded = _decoded(text)
+    return any(path in decoded for path in _PRIVATE_PATHS)
 
 
 def _withheld_target(target: str) -> str:
     path, query_mark, _ = target.partition("?")
-    if _decoded(path).rstrip("/").endswith(_ATTACH) and not _mentions_attach(path[:-1]):
+    decoded = _decoded(path).rstrip("/")
+    if any(decoded in (route, "/test" + route) for route in _PRIVATE_PATHS):
         return path + ("?[withheld]" if query_mark else "")
     return "[target withheld]"
 
 
 class AccessLogFilter(logging.Filter):
-    """Keeps the one-time hand-off token out of the app's access log.
+    """Keeps the hand-off token and browser sign-in parameters out of access logs.
 
     Uvicorn 0.42 logs (client, method, target, http version, status) and its AccessFormatter
     unpacks exactly those five, so that shape is kept and only the target is changed. The token
-    only ever travels in the target. A target that is the attach path keeps its path and loses
-    its whole query; any other target that mentions the attach path, at any depth of percent
+    only ever travels in the target. A private route keeps its path and loses
+    its whole query; any other target that mentions a private route, at any depth of percent
     encoding, is withheld whole. Nothing is decoded into the line. Any other record shape that
-    mentions the attach path, and any error here, drops the line: the filter fails closed
+    mentions a private route, and any error here, drops the line: the filter fails closed
     (Sol re-checks of 5c3bbcd and 65d0463).
     """
 
@@ -157,10 +159,10 @@ class AccessLogFilter(logging.Filter):
         try:
             args = record.args
             if isinstance(args, tuple) and len(args) == 5 and type(args[2]) is str:
-                if _mentions_attach(args[2]):
+                if _mentions_private_path(args[2]):
                     record.args = (*args[:2], _withheld_target(args[2]), *args[3:])
                 return True
-            return not _mentions_attach(f"{record.msg} {args!r}")
+            return not _mentions_private_path(f"{record.msg} {args!r}")
         except Exception:
             return False
 
@@ -178,12 +180,14 @@ class _ApproverSession:
     strikes: deque[float] = field(default_factory=deque)
 
 
-@dataclass(repr=False, frozen=True)
+@dataclass(repr=False)
 class _Handoff:
     grant_id: str
     redirect: str
     nonce_hash: bytes
     expires: float
+    redeemed: bool = False
+    cookies: ApproverCookies | None = None
 
 
 class Approvers:
@@ -197,24 +201,32 @@ class Approvers:
         # while holding the approver lock.
         sessions.add_drop_listener(self.forget)
 
-    def handoff(self, grant_id: str, redirect: str, nonce: str) -> str:
+    def handoff(self, grant_id: str, redirect: str, *, nonce_hash: bytes) -> str:
         token = secrets.token_urlsafe(32)
         with self._lock:
             now = self._clock()
             for key, pending in list(self._handoffs.items()):
                 if pending.expires <= now:
                     del self._handoffs[key]
-            self._handoffs[_hash(token)] = _Handoff(grant_id, redirect, _hash(nonce),
+            self._handoffs[_hash(token)] = _Handoff(grant_id, redirect, nonce_hash,
                                                     now + HANDOFF_SECONDS)
         return token
 
-    def redeem(self, token: str, nonce: Optional[str]) -> Optional[tuple]:
+    def redeem(self, token: str, nonce: Optional[str]) -> _Handoff | None:
+        key = _hash(token)
         with self._lock:
-            pending = self._handoffs.pop(_hash(token), None)
-            if (pending is None or pending.expires <= self._clock() or nonce is None
-                    or not hmac.compare_digest(pending.nonce_hash, _hash(nonce))):
+            pending = self._handoffs.get(key)
+            if pending is None:
                 return None
-        return pending.grant_id, pending.redirect
+            if pending.expires <= self._clock():
+                del self._handoffs[key]
+                return None
+            if nonce is None or not hmac.compare_digest(pending.nonce_hash, _hash(nonce)):
+                if not pending.redeemed:
+                    del self._handoffs[key]
+                return None
+            pending.redeemed = True
+            return pending
 
     def _bound_entry(self, key: bytes, binding: str) -> _ApproverSession | None:
         """Look up a cookie pair with the approver lock held."""
@@ -226,7 +238,7 @@ class Approvers:
     def pick(self, candidates: list[ApproverCookies]) -> ApproverCookies | None:
         """One approver value is passed on as it is; of several, the one whose entry this binding
         opens. Bindings are random per entry, so at most one matches, and a planted value never
-        does: duplicates then cost nothing. None match: as no cookie (the sign-in form)."""
+        does. When none match, treat the request as having no approver cookie."""
         if len(candidates) == 1:
             return candidates[0]
         with self._lock:
@@ -234,10 +246,14 @@ class Approvers:
                      if self._bound_entry(_hash(pair.session), pair.binding) is not None]
         return found[0] if len(found) == 1 else None
 
-    def attach(self, cookies: ApproverCookies | None, grant_id: str, via: str) -> ApproverCookies:
-        fresh = ApproverCookies(secrets.token_urlsafe(32), secrets.token_urlsafe(32))
-        csrf_key = secrets.token_bytes(32)
+    def attach(self, cookies: ApproverCookies | None, grant_id: str,
+               via: Literal["signin"], *, handoff: _Handoff | None = None) -> ApproverCookies:
         with self._lock:
+            if handoff is not None and handoff.cookies is not None:
+                # Either response can win when the refresh and Continue requests overlap.
+                return handoff.cookies
+            fresh = ApproverCookies(secrets.token_urlsafe(32), secrets.token_urlsafe(32))
+            csrf_key = secrets.token_bytes(32)
             old = None
             if cookies is not None:
                 key = _hash(cookies.session)
@@ -255,6 +271,8 @@ class Approvers:
                 # (Sol re-check of 7fd4980)
                 entry.strikes = deque(old.strikes)
             self._approvers[_hash(fresh.session)] = entry
+            if handoff is not None:
+                handoff.cookies = fresh
         # A drop can occur between proving the grant and publishing this entry.
         if not self._sessions.holds(grant_id):
             self.forget(grant_id)
@@ -355,8 +373,7 @@ def add_attach_route(mcp_server, sessions: hosted.BooksSessions, approvers: Appr
     @mcp_server.custom_route(_ATTACH, methods=["GET"])
     async def attach(request: Request) -> Response:
         token = request.query_params.get("t", "")
-        # The first attempt burns the token whatever its outcome (plan Step 3; opus review of
-        # 45b, NIT 4): every refusal below redeems it first.
+        # An invalid first attempt burns the token (plan Step 3; opus review of 45b, NIT 4).
         def burned():
             approvers.redeem(token, None)
             return refused()
@@ -372,12 +389,11 @@ def add_attach_route(mcp_server, sessions: hosted.BooksSessions, approvers: Appr
         handoff = approvers.redeem(token, read_nonce_cookie(request.headers, env))
         if handoff is None:
             return refused()
-        grant_id, redirect = handoff
-        if not sessions.holds(grant_id):
+        if not sessions.holds(handoff.grant_id):
             return refused()
-        fresh = approvers.attach(read_approver_cookies(request.headers, env, approvers), grant_id,
-                                 "signin")
-        response = RedirectResponse(redirect, status_code=303, headers=_HEADERS)
+        fresh = approvers.attach(read_approver_cookies(request.headers, env, approvers),
+                                 handoff.grant_id, "signin", handoff=handoff)
+        response = RedirectResponse(handoff.redirect, status_code=303, headers=_HEADERS)
         set_approver_cookies(response, fresh, env)
         response.headers.append("set-cookie", _nonce_cookie("", env, 0))
         return response
@@ -385,14 +401,7 @@ def add_attach_route(mcp_server, sessions: hosted.BooksSessions, approvers: Appr
 
 _APPROVE = "/approve"
 _DECLINE_ALL = "decline-all"
-_SIGN_IN = "sign-in"
 _FORM_LIMIT = 4096
-_SIGN_IN_FIELDS = (
-    ("server", "signin_address", "text", "off"),
-    ("company", "company", "text", "off"),
-    ("user", "books_user", "text", "username"),
-    ("password", "signin_password", "password", "current-password"),
-)
 
 
 def _inbox_url(env) -> str:
@@ -422,8 +431,8 @@ def _write_refusal(conn, plan):
     refusal = conn.issue_refusal(fetch=False)
     if refusal:
         return refusal
-    registers = {erp.rest_register(path, conn.session.cfg.api_base)
-                 for _, path, _ in plan.envelope.writes}
+    plan_cfg = conn.session.cfg.for_company(plan.envelope.company)
+    registers = {erp.rest_register(path, plan_cfg.api_base) for _, path, _ in plan.envelope.writes}
     for register in sorted(registers - {None}):
         refusal = control.register_refusal(register, write=True)
         if refusal:
@@ -441,7 +450,7 @@ def _blocked(stopped, copy):
     return stopped["why"]
 
 
-async def _read_approval_form(request: Request, *, max_fields=3) -> tuple[int, dict[str, str]]:
+async def _read_approval_form(request: Request) -> tuple[int, dict[str, str]]:
     lengths = request.headers.getlist("content-length")
     if lengths:
         if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
@@ -460,7 +469,7 @@ async def _read_approval_form(request: Request, *, max_fields=3) -> tuple[int, d
                 != "application/x-www-form-urlencoded"):
             return 400, {}
         pairs = parse_qsl(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True,
-                          errors="strict", max_num_fields=max_fields)
+                          errors="strict", max_num_fields=3)
     except (ValueError, ClientDisconnect):
         return 400, {}
     form = dict(pairs)
@@ -488,103 +497,6 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
     origin = f"{parts.scheme}://{parts.netloc}"
     allow_unforwarded = hosted._dev(env)
     decline_all_url = inbox + "/" + _DECLINE_ALL
-    sign_in_url = inbox + "/" + _SIGN_IN
-    forms = hosted_signin._browser_forms(mcp_server)
-
-    def show_sign_in(request, plan_id, language, copy, key="hosted_signin", status=200,
-                     extra_headers=None):
-        browser = hosted_signin._approval_browser(request, env)
-        fresh = not hosted_signin._TOKEN.fullmatch(browser)
-        if fresh:
-            browser = secrets.token_urlsafe(32)
-        body = approval_page.render_message(
-            key, language=language, copy=copy, sign_in=sign_in_url,
-            fields=_SIGN_IN_FIELDS, plan_id=plan_id, csrf=forms.approval_csrf(plan_id, browser),
-        )
-        response = HTMLResponse(body, status_code=status,
-                                headers={**_HEADERS, **(extra_headers or {})})
-        if fresh or status == 200:
-            # a failure sets no cookie at all: the form's browser cookie is still the one it checked
-            response.set_cookie(hosted_signin._approval_cookie_name(env), browser, path="/",
-                                max_age=NONCE_SECONDS, secure=not _loopback_http(env),
-                                httponly=True, samesite="strict")
-        return response
-
-    async def sign_in(request, cookies, language, copy):
-        request.state.books_forms = forms
-        request.state.approval_signin = True
-        refusal = await hosted_signin.check_form(request, env)
-        if refusal is not None:
-            return refusal
-        data = request.state.books_form
-        password = data.pop("password", "")
-        plan_id = data.get("plan", "")
-
-        attached = []
-
-        def failed():
-            # One page for every failure after check_form, with the form again (45d review S3).
-            response = show_sign_in(request, plan_id, language, copy, "hosted_signin_failed", 404)
-            if attached:
-                # attach already moved this browser's grants to the fresh pair and killed the old
-                # one: a drop right after it must not cost the other connections (8e83038 N3)
-                set_approver_cookies(response, attached[-1], env)
-            return response
-
-        try:
-            # A browser that already approves for other connections may add this one: attach
-            # merges its grants (45d review S2, design section 4).
-            books_origin = hosted.check_destination(data.get("server", ""), env)
-            user = data.get("user", "")
-            api_base = config.compose_api_base(books_origin, data.get("company", ""))
-            if not password or not user.strip():
-                return failed()
-            cfg = config.Config(api_base, user, "")
-            # Admission uses the typed Books identity. It must give the same answer for
-            # any plan id, including after successful logins made for unknown plans.
-            login_key = config.connection_id(cfg)
-            attempt = hosted_signin._LoginAttempt(forms.limit, user, stepup=login_key)
-            address = request.client.host if request.client else ""
-            if not attempt.reserve(address, urlsplit(books_origin).netloc):
-                return show_sign_in(request, plan_id, language, copy, "hosted_signin_busy", 429,
-                                    {"Retry-After": str(attempt.retry)})
-
-            def prove():
-                try:
-                    try:
-                        proof = erp.HostedSession.sign_in(replace(cfg, password=password))
-                    except (OSError, erp.ErpError) as exc:
-                        if hosted_signin._credentials_refused(exc):
-                            attempt.outcome = False
-                        return None
-                    attempt.outcome = True
-                    try:
-                        return hosted._connection_label(proof)
-                    finally:
-                        try:
-                            proof.logout()
-                        finally:
-                            proof.cookie = None
-                finally:
-                    usage.record("approval_proof_login")
-
-            label = await hosted.SERVER_GATE.run(books_origin, "signin:" + login_key, prove,
-                                                 on_finished=attempt.finish)
-            if label is not None:
-                for conn in sessions.matching(label):
-                    if conn.plans.get(plan_id) is not None:
-                        fresh = approvers.attach(cookies, conn.grant_id, "password")
-                        attached.append(fresh)
-                        if approvers.find(fresh, plan_id) is not None:
-                            response = RedirectResponse(url(plan_id, env), status_code=303,
-                                                        headers=_HEADERS)
-                            set_approver_cookies(response, fresh, env)
-                            return response
-                        break
-        except Exception:
-            # Exception text can contain submitted data. Every refusal uses the same page.
-            pass
-        return failed()
 
     def pending(connections):
         return [(conn, plan) for conn in connections for plan in conn.plans.pending()]
@@ -592,7 +504,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
     def queued(connections, copy, current=None):
         # Two plans with one target must not be two identical links (opus review of 45c, S2):
         # each entry names the operation and until when its preview is valid, and, when this
-        # browser approves for more than one connection, whose Books user and company it is.
+        # browser can approve for several connections or companies, whose user and company it is.
         several = len(connections) > 1
         entries = []
         for conn, plan in pending(connections):
@@ -602,9 +514,9 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             # the plan id's tail separates two plans issued in the same second (Sol re-check)
             label = (f"{plan.envelope.target} ({plan.envelope.operation}, "
                      f"{copy[key].lower()} {until}, #{plan.plan_id[-6:]})")
-            if several:
+            if several or len(conn.session.cfg.companies) > 1:
                 label = (f"{copy['books_user']} {conn.user}, {copy['company'].lower()} "
-                         f"{conn.company}: {label}")
+                         f"{plan.envelope.company}: {label}")
             entries.append((label, url(plan.plan_id, env)))
         return entries
 
@@ -644,6 +556,10 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             return HTMLResponse(approval_page.render_message(key, language=language, copy=copy),
                                 status_code=status, headers={**_HEADERS, **(extra_headers or {})})
 
+        def reconnect():
+            return HTMLResponse(approval_page.render_open_where_connected(language, copy),
+                                headers={**_HEADERS, "Content-Security-Policy": approval_page._LOCAL_CSP})
+
         if request.path_params.get("path", "") == _ATTACH.rsplit("/", 1)[1]:
             # Starlette gives a method other than GET/HEAD on the attach route to this catch-all.
             # The first attempt still burns the hand-off token (opus review of 45c, S1).
@@ -661,8 +577,6 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
         plan_id, slash, action = path.partition("/")
         if path == _DECLINE_ALL:
             action, allowed = _DECLINE_ALL, "POST"
-        elif path == _SIGN_IN:
-            action, allowed = _SIGN_IN, "POST"
         elif not slash:
             allowed = "GET"
         elif plan_id and action in ("approve", "decline"):
@@ -683,11 +597,11 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
 
         if allowed == "GET":
             if cookies is None:
-                return show_sign_in(request, plan_id, language, copy)
+                return reconnect()
             if not plan_id:
                 connections = approvers.connections(cookies)
                 if not connections:
-                    return message("gone", 404)
+                    return reconnect()
                 waiting = queued(connections, copy)
                 return HTMLResponse(approval_page.render_list(
                     waiting, language=language, copy=copy,
@@ -695,9 +609,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
                 ), headers=_HEADERS)
             found = approvers.find(cookies, plan_id)
             if found is None:
-                # A stale cookie, or one for other connections: the form, as without a cookie
-                # (45d review S2). Known and unknown plan ids draw the same page.
-                return show_sign_in(request, plan_id, language, copy)
+                return reconnect()
             conn, plan, _ = found
             # 45c review N6; in a worker thread: the control lock may wait on a file lock, and an
             # approved page asks again on every refresh (Sol re-check of 1c932f4)
@@ -711,11 +623,6 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             # eadb7c1, B2): a GET cancelled or failed before drawing starts no click phase.
             conn.opened.setdefault(plan_id, time.monotonic())
             return page
-
-        if action == _SIGN_IN:
-            # Duplicate approver cookies are no reason to refuse: the read above took the pair
-            # this binding opens, or none (opus review of 8e83038, S1).
-            return await sign_in(request, cookies, language, copy)
 
         if headers.getlist("origin") != [origin]:
             return refused(403)

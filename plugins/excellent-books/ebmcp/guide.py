@@ -10,19 +10,39 @@ import html as _html
 import re
 from pathlib import Path
 
+from . import apps
+
 
 SOURCE = Path(__file__).with_name("guide.md")
+# The Estonian guide (Kaupo, 2026-11-28): the web page follows the browser, with a link to the other.
+SOURCES = {"en": SOURCE, "et": Path(__file__).with_name("guide.et.md")}
+TITLES = {"en": "Excellent Books MCP guide", "et": "Excellent Books MCP kasutusjuhend"}
+OTHER = {"en": ("et", "Eesti keeles"), "et": ("en", "In English")}
 URI = "guide://excellent-books-mcp"
 WEB_URL = "https://booksmcp.excellent.ee/guide"
 TITLE = "Excellent Books MCP guide"
 
 
-def text(mode: str | None = None) -> str:
-    """The guide. `mode` "plugin": the ChatGPT/Codex plugin's own text (PLUGIN_TEXT), which names
-    no other AI vendor (Astra recheck of the slice 2 fix); every other mode reads `guide.md`."""
-    if mode == "plugin":
+def text(mode: str | None = None, language: str = "en") -> str:
+    """Read the customer guide for the mode and, in plugin mode, the selected app."""
+    if mode == "plugin" and apps.current() == "codex":
         return PLUGIN_TEXT
-    return SOURCE.read_text(encoding="utf-8")
+    source = SOURCES.get(language, SOURCE).read_text(encoding="utf-8")
+    if mode == "plugin":
+        return _without_codex(source)
+    return source
+
+
+def _without_codex(source: str) -> str:
+    """The guide inside Claude Desktop: texts follow the app that runs them (2026-11-25), so the
+    ChatGPT line of the opening list and the Codex section are left out."""
+    kept, skipping = [], False
+    for line in source.splitlines(keepends=True):
+        if line.startswith("## "):
+            skipping = line.startswith("## ChatGPT")
+        if not skipping and not line.startswith("- **ChatGPT"):
+            kept.append(line)
+    return "".join(kept).replace("There are three ways to connect", "There are two ways to connect")
 
 
 # The plugin's guide: the same rules as guide.md, in the plugin's own words. Kept here, not in a
@@ -123,7 +143,8 @@ The connector reads your login from its own settings, saved on the Connect Excel
 
 
 # No quote, apostrophe or angle bracket in a URL: it goes into an href attribute.
-_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s\"'<>]+)\)|(https?://[^\s<>\"')]+)")
+# A bare link never ends in sentence punctuation: "…/start:" linked to a page that does not exist.
+_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s\"'<>]+)\)|(https?://[^\s<>\"')]*[^\s<>\"').,:;!?])")
 
 
 def _inline(raw: str) -> str:
@@ -210,5 +231,20 @@ a { color: var(--link); overflow-wrap: anywhere; }
 """
 
 
-def html() -> str:
-    return _PAGE % {"title": _html.escape(TITLE), "body": render(text())}
+def page_language(query_lang: str | None, accept_language: str | None) -> str:
+    """The link's ?lang= first, else the browser's language; English for anything else."""
+    if query_lang in SOURCES:
+        return query_lang
+    from . import page_texts
+    language = page_texts.language_from_header(accept_language or "")
+    return language if language in SOURCES else "en"
+
+
+def html(language: str = "en") -> str:
+    language = language if language in SOURCES else "en"
+    other, label = OTHER[language]
+    switch = (f'<p class="lang"><a href="?lang={other}" hreflang="{other}" lang="{other}">'
+              f'{_html.escape(label)}</a></p>' + "\n")
+    page = _PAGE % {"title": _html.escape(TITLES[language]),
+                    "body": switch + render(text(language=language))}
+    return page.replace('<html lang="en">', f'<html lang="{language}">', 1)

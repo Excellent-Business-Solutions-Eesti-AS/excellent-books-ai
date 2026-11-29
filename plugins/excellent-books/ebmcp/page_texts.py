@@ -5,6 +5,7 @@ Customer words only: no protocol, program or field names (review 2026-11-17). Th
 Teie (Task 53; buttons stay one-word commands); Kaupo reads it before release.
 """
 
+from . import apps as _apps
 from . import claims as _claims
 from . import privacy as _privacy
 
@@ -20,16 +21,23 @@ _HOSTED_EN = {
     ),
     "hosted_inbox": "Changes waiting for your review",
     "hosted_empty": "No previews are waiting for your approval.",
-    "hosted_signin": "Sign in to Excellent Books to review changes in this browser.",
-    # One answer for every sign-in failure (opus review of 45d, S3): it never says which part
-    # was wrong, and it never claims the change is gone.
-    "hosted_signin_failed": (
-        "The sign-in did not open this change. Check the server, company, Books user and "
-        "password, and try again. If it still does not open, the change has ended: it expired, "
-        "was declined, or was lost when the service restarted. If you pressed Approve just "
-        "before, look in Excellent Books first; otherwise ask the assistant to prepare it again."
+    "hosted_open_where_connected_title": "Open the link where you connected",
+    "hosted_open_where_connected": (
+        "Open this link in the browser where you connected Excellent Books. It works there until the "
+        "service restarts. If the service restarted or you want to approve in a different browser, "
+        "disconnect the connector in your AI service and connect it again. If you already pressed "
+        "Approve, check Excellent Books first. The change may already be saved. After reconnecting, "
+        "ask the assistant to prepare the change again. If you turned on chat approval, it keeps "
+        "working after a restart."
     ),
-    "hosted_signin_busy": "Too many sign-in attempts. Try again in a few minutes.",
+    "signin_personal_data": "Personal data",
+    "signin_done_signout": "To sign out, tell your AI: “Sign me out of Excellent Books.”",
+    "signout_title": "How to sign out",
+    "signout_help": (
+        "Tell your AI: \u201cSign me out of Excellent Books.\u201d You are signed out at once. "
+        "Removing the connector from your AI app alone does not sign you out. You can also "
+        "withdraw access in MyStandard; that takes effect within an hour."
+    ),
     "hosted_client": "AI app (as the app names itself)",
     "hosted_client_unknown": "No app name given",
     "hosted_signin_time": "Signed in at",
@@ -58,15 +66,26 @@ _HOSTED_ET = {
     ),
     "hosted_inbox": "Teie kinnitust ootavad muudatused",
     "hosted_empty": "Ühtegi eelvaadet ei oota Teie kinnitust.",
-    "hosted_signin": "Muudatuste ülevaatamiseks selles brauseris logige Excellent Booksi sisse.",
-    "hosted_signin_failed": (
-        "Sisselogimine ei avanud seda muudatust. Kontrollige serverit, ettevõtet, Booksi "
-        "kasutajat ja parooli ning proovige uuesti. Kui muudatus ikka ei avane, on see lõppenud: "
-        "see aegus, sellest keelduti või see kadus teenuse taaskäivitamisel. Kui vajutasite "
-        "vahetult enne Kinnita, vaadake kõigepealt Excellent Booksist järele; muul juhul paluge "
-        "tehisintellektil see uuesti ette valmistada."
+    "hosted_open_where_connected_title": "Avage link seal, kus ühenduse lõite",
+    "hosted_open_where_connected": (
+        "Avage link brauseris, kus ühendasite Excellent Booksi. Link töötab seal kuni teenuse "
+        "taaskäivitamiseni. Kui teenus on taaskäivitunud või soovite kinnitada teises brauseris, "
+        "eemaldage oma tehisintellekti rakendusest Excellent Booksi ühendus ja looge see uuesti. "
+        "Kui vajutasite juba nupule Kinnita, kontrollige kõigepealt Excellent Booksist, kas "
+        "muudatus on salvestatud. Pärast ühenduse taastamist paluge tehisintellektil muudatus "
+        "uuesti ette valmistada. Kui lülitasite vestluses kinnitamise sisse, töötab see ka pärast "
+        "taaskäivitust."
     ),
-    "hosted_signin_busy": "Sisselogimiskatseid on liiga palju. Proovige mõne minuti pärast uuesti.",
+    "signin_personal_data": "Isikuandmed",
+    "signin_done_signout": ("Väljalogimiseks kirjutage oma tehisintellektile: "
+                            "„Logi mind Excellent Booksist välja.“"),
+    "signout_title": "Kuidas välja logida",
+    "signout_help": (
+        "Kirjutage oma tehisintellektile: \u201eLogi mind Excellent Booksist välja.\u201c Teid "
+        "logitakse kohe välja. Kui eemaldate ühenduse ainult oma tehisintellekti rakendusest, "
+        "jääte endiselt sisse logituks. Juurdepääsu saate tühistada ka MyStandardis. "
+        "See jõustub tunni jooksul."
+    ),
     "hosted_client": "Tehisintellekti rakendus (rakenduse enda antud nimi)",
     "hosted_client_unknown": "Rakendus ei andnud oma nime",
     "hosted_signin_time": "Sisse logitud",
@@ -162,16 +181,43 @@ TEXTS = {
         ),
         "signin_title": "Sign in to Excellent Books",
         "signin_address": "Excellent Books server address",
-        "signin_password": "Password",
+        "signin_address_hint": ("For example https://yourcompany.excellent.ee:1234 — ask your Books "
+                                "administrator if you are unsure."),
+        "signin_company_hint": "The same MyStandard sign-in is used for every company.",
+        "signin_company_add": "+ Add company",
+        "signin_company_remove": "Remove company",
+        "signin_intro": ("Connect your AI service to your Excellent Books. You sign in with "
+                         "MyStandard; this page never asks for a Books password."),
+        "signin_client": "Sign-in requested by {client}.",
+        "signin_client_unnamed": "an AI app",
         "signin_gdpr_tick": "I agree to share personal data with my AI service",
         "signin_hr_tick": "I also agree to share HR and payroll data with my AI service",
-        "signin_writes_tick": ("The AI may prepare changes; each one waits for my approval on "
-                               "this site"),
-        "signin_submit": "Sign in",
+        "signin_writes_tick": "The AI may prepare changes. Each change waits for my approval",
+        "signin_chat_tick": "Approve changes in the chat",
+        "signin_chat_help": _claims.CHAT_APPROVAL,
+        "signin_submit": "Sign in with MyStandard",
+        # Sentences Kaupo approved 2026-11-27 (Sol review of 4fd2ddc: this still said disconnect).
+        "signin_stay": ("You stay signed in until you sign out. To sign out, tell your AI: "
+                        "“Sign me out of Excellent Books.”"),
         "signin_invalid": "Please start the sign-in again from your AI service.",
-        "signin_address_refused": "This server address is not on the list.",
+        "signin_address_refused": ("This server address is not on the list of Excellent Books "
+                                   "servers. Check the address and the port, or ask your "
+                                   "Excellent consultant."),
+        "signin_company_from_address": ("The address you pasted names another company than the "
+                                        "form did. The company number below is now the one "
+                                        "from the address: check it and sign in again."),
         "signin_unreachable": "We cannot reach the Excellent Books server.",
-        "signin_credentials_refused": "Excellent Books refused the user or password.",
+        "signin_mystandard_cancelled": "The MyStandard sign-in was not finished. Try again.",
+        "signin_mystandard_unavailable": "MyStandard did not answer. Try again in a minute.",
+        "signin_mystandard_refused": ("Excellent Books did not accept this MyStandard sign-in. "
+                                     "Your Books user needs your MyStandard e-mail as its login "
+                                     "e-mail; ask your Books administrator."),
+        "signin_company_named": ("Company {company} did not open with this sign-in. Remove it from "
+                                 "the list, or ask your Books administrator for access."),
+        "signin_done_title": "You are signed in",
+        "signin_done_companies": "Connected companies: {companies}.",
+        "signin_done_back": "Taking you back to your AI service.",
+        "signin_done_continue": "Continue",
         "signin_gdpr_required": "Please tick the personal data box.",
         "signin_company_invalid": "Enter a company number greater than zero.",
         "signin_limited": "There have been too many sign-in attempts. Please try again later.",
@@ -180,14 +226,8 @@ TEXTS = {
         "signin_unavailable": "Sign-in is unavailable right now. Please try again later.",
         # The consent page (Task 27). The four HR points come from privacy.HR_POINTS below.
         "consent_title_hr": "HR and payroll data",
-        "consent_title_gdpr": "Personal data",
         "consent_hr_intro": ("This AI connection reads HR and payroll data only if you say yes "
                              "here. Read these four points first."),
-        # Only Claude Desktop opens this page for GDPR: it shows the Desktop text of privacy.py
-        # (Task 50; spec 2026-11-16 section 6.2: the page renders the privacy constants), and the
-        # hash of what it shows is what consent.record keeps.
-        "consent_gdpr_text": _privacy.gdpr_text("desktop"),
-        "consent_gdpr_lang": "en",       # the language consent_gdpr_text is in
         "consent_on": "Consent is on.",
         "consent_off": "Consent is off.",
         "consent_switch_on": "Switch on",
@@ -272,17 +312,45 @@ TEXTS = {
         ),
         "signin_title": "Logige Excellent Booksi sisse",
         "signin_address": "Excellent Booksi serveri aadress",
-        "signin_password": "Parool",
+        "signin_address_hint": ("Näiteks https://teieettevote.excellent.ee:1234 — kui Te pole kindel, "
+                                "küsige oma Booksi administraatorilt."),
+        "signin_company_hint": "Üks MyStandardi konto avab kõik loendis olevad ettevõtted.",
+        "signin_company_add": "+ Lisa ettevõte",
+        "signin_company_remove": "Eemalda ettevõte",
+        "signin_intro": ("Ühendage oma tehisintellekti teenus Excellent Booksiga. Logige sisse "
+                         "MyStandardiga. Sellel lehel ei küsita Teie Booksi parooli."),
+        "signin_client": "Sisselogimise algatas {client}.",
+        "signin_client_unnamed": "tehisintellekti rakendus",
         "signin_gdpr_tick": "Nõustun isikuandmete jagamisega oma tehisintellekti teenusega",
         "signin_hr_tick": "Nõustun ka personali- ja palgaandmete jagamisega oma "
                           "tehisintellekti teenusega",
-        "signin_writes_tick": ("Luban tehisintellekti teenusel muudatusi ette valmistada; iga "
-                               "muudatus ootab minu kinnitust sellel veebilehel"),
-        "signin_submit": "Logige sisse",
+        "signin_writes_tick": ("Luban tehisintellekti teenusel muudatusi ette valmistada. "
+                               "Iga muudatus ootab minu kinnitust"),
+        "signin_chat_tick": "Luban muudatusi vestluses kinnitada",
+        "signin_chat_help": _claims.CHAT_APPROVAL_ET,
+        "signin_submit": "Logi sisse MyStandardiga",
+        "signin_stay": ("Te jääte sisse logituks, kuni logite välja. Väljalogimiseks kirjutage "
+                        "oma tehisintellektile: „Logi mind Excellent Booksist välja.“"),
         "signin_invalid": "Palun alustage sisselogimist uuesti oma tehisintellekti teenusest.",
-        "signin_address_refused": "Seda serveri aadressi ei ole lubatud aadresside loendis.",
+        "signin_address_refused": ("Seda serveri aadressi ei ole Excellent Booksi serverite "
+                                   "loendis. Kontrollige aadressi ja porti või küsige oma "
+                                   "Excellenti konsultandilt."),
+        "signin_company_from_address": ("Kleebitud aadressis on teine ettevõte kui vormil. "
+                                        "Allpool on nüüd aadressis olev ettevõtte number: "
+                                        "kontrollige seda ja logige uuesti sisse."),
         "signin_unreachable": "Excellent Booksi serveriga ei õnnestu ühendust saada.",
-        "signin_credentials_refused": "Excellent Books ei aktsepteerinud kasutajat või parooli.",
+        "signin_mystandard_cancelled": "MyStandardiga sisselogimine jäi pooleli. Proovige uuesti.",
+        "signin_mystandard_unavailable": "MyStandard ei vastanud. Proovige minuti pärast uuesti.",
+        "signin_mystandard_refused": ("Excellent Books ei lubanud MyStandardiga sisse logida. "
+                                     "Teie Booksi kasutaja sisselogimise e-posti aadress peab olema "
+                                     "sama mis MyStandardis. Pöörduge oma Booksi administraatori poole."),
+        "signin_company_named": ("Ettevõtet {company} ei õnnestunud selle kontoga avada. "
+                                 "Eemaldage see loendist või küsige juurdepääsu oma Booksi "
+                                 "administraatorilt."),
+        "signin_done_title": "Olete sisse logitud",
+        "signin_done_companies": "Ühendatud ettevõtted: {companies}.",
+        "signin_done_back": "Suuname Teid tagasi Teie tehisintellekti teenusesse.",
+        "signin_done_continue": "Jätka",
         "signin_gdpr_required": "Palun märkige isikuandmete märkeruut.",
         "signin_company_invalid": "Sisestage nullist suurem ettevõtte number.",
         "signin_limited": "Sisselogimiskatseid on olnud liiga palju. Palun proovige hiljem uuesti.",
@@ -292,7 +360,6 @@ TEXTS = {
         # Checked with the Estonian NLP spell-checker 2026-11-18 (only the product name flagged);
         # Kaupo reviews it in Task 53.
         "consent_title_hr": "Personali- ja palgaandmed",
-        "consent_title_gdpr": "Isikuandmed",
         "consent_hr_intro": ("See tehisintellekti ühendus loeb personali- ja palgaandmeid ainult "
                              "siis, kui Te siin nõustute. Palun lugege enne läbi need neli punkti."),
         "consent_hr_1_head": "Andmekaitse",
@@ -319,12 +386,6 @@ TEXTS = {
         "consent_hr_4_head": "Täpsus",
         "consent_hr_4_body": ("tehisintellekt võib eksida. Kontrollige andmed Excellent Booksis "
                               "üle enne, kui nende põhjal midagi otsustate."),
-        # Sol review of 849e1ca, MUST-FIX 1: the Estonian wording from before Task 50 said
-        # Excellent does not see the data; it is not current. Task 53: the page shows the Estonian
-        # Desktop text of privacy.py, and a yes here records ITS hash (consent.current_hashes
-        # covers every page language; the English stopgap stays current on the English page).
-        "consent_gdpr_text": _privacy.gdpr_text("desktop", "et"),
-        "consent_gdpr_lang": "et",
         "consent_on": "Nõusolek on antud.",
         "consent_off": "Nõusolekut ei ole antud.",
         "consent_switch_on": "Lülita sisse",
@@ -343,24 +404,32 @@ for _n, (_head, _body) in enumerate(_privacy.HR_POINTS, 1):
 del _n, _head, _body
 
 
-# The ChatGPT/Codex plugin's Connect Excellent Books page (slice 3). The Estonian strings were
+# The Connect Excellent Books page in plugin mode (slice 3). The Estonian strings were
 # approved by Kaupo 2026-11-24 (spell and officialese checked); the product facts in the consultant request come from Excellent
 # Knowledge (Rest API setup KKK: the web port; the Companies register; access group action Rest API).
-SETTINGS_TEXTS = {
+_SETTINGS_TEMPLATES = {
     "en": {
         "title": "Connect Excellent Books",
-        "intro": "Connect Codex to your Excellent Books. These details stay on this computer.",
+        "intro": "Connect {assistant} to your Excellent Books. These details stay on this computer.",
         "server": "Server address",
         "server_hint": "For example a123.excellent.ee:1502",
-        "company": "Company number in Books",
+        "company": "Companies in Books",
+        "company_number_heading": "Number",
+        "company_name_heading": "Name (optional)",
+        "company_number": "Company number",
+        "company_name": "Company name (optional)",
+        "company_add": "+ Add company",
+        "company_remove": "Remove company",
+        "company_hint": ("The same Books user and password are used for every company. "
+                         "For several companies we strongly recommend a global user."),
         "user": "Books user",
         "password": "Password",
-        "password_keep": ("Leave empty to keep the saved password. If you change the server, "
-                          "company or user, type the password again."),
+        "password_keep": ("Leave empty to keep the saved password. If you change the server or "
+                          "user, type the password again."),
         "destination": "Test connection and save signs in to:",
         "consent_heading": "Personal data",
         "consent_yes": ("I have read this text and agree that personal data from my Excellent "
-                        "Books may be sent to OpenAI as described."),
+                        "Books may be sent to {ai_company} as described."),
         "save": "Test connection and save",
         "dont_know": "I don't know these details",
         "dont_know_help": ("Copy this request and send it to your Excellent consultant or Books "
@@ -368,7 +437,7 @@ SETTINGS_TEXTS = {
         "copy_request": "Copy the request",
         "copied": "Copied.",
         "request_text": (
-            "Hello,\n\nI am connecting Excellent Books to Codex (the Excellent Books plugin). "
+            "Hello,\n\nI am connecting Excellent Books to {assistant} ({request_install}). "
             "Please send me these details:\n"
             "1. The Excellent Books server address with its web port, for example "
             "a123.excellent.ee:1502. A Books administrator sets the web port in the Technics "
@@ -376,11 +445,16 @@ SETTINGS_TEXTS = {
             "2. Our company number in Books (its number in the Companies register).\n"
             "3. My Books user name, and that my access group allows the action Rest API.\n\n"
             "I will type my password myself.\n\nThank you."),
-        "connected": "Connected - go back to Codex and type continue.",
+        "connected": "Connected - {back_to} and type continue.",
         "credentials": "Excellent Books refused the user or password. Nothing was saved.",
         "unreachable": ("The Excellent Books server could not be reached. Check the server "
                         "address and try again. Nothing was saved."),
-        "company_missing": "This company number does not exist on that Books server. Nothing was saved.",
+        "company_missing": "Company {company} does not exist on that Books server. Nothing was saved.",
+        "company_access": ("Could not reach company {company}. Use a global user with access to "
+                           "every listed company. Nothing was saved."),
+        "company_timeout": "Sign-in timed out at company {company}. Nothing was saved.",
+        "company_timeout_after_sign_in": ("Sign-in timed out at company {company}. "
+                                          "Earlier companies signed in. Nothing was saved."),
         "not_books": ("That address does not answer like an Excellent Books server. Check the "
                       "server address. Nothing was saved."),
         "rest_off": ("This Books user may not use the Rest API. A Books administrator can allow "
@@ -397,9 +471,10 @@ SETTINGS_TEXTS = {
                             "a123.excellent.ee:1502."),
         "https_only": ("This connection uses https only. Enter the address without http://, for "
                        "example a123.excellent.ee:1502."),
-        "company_invalid": "The company number must be a whole number greater than zero.",
+        "company_invalid": ("Enter a unique whole number greater than zero for each company. "
+                            "Company names cannot contain commas or semicolons."),
         "user_invalid": "The Books user cannot contain a colon.",
-        "password_needed": ("Type the password: the server, company or user is new, so the saved "
+        "password_needed": ("Type the password: the server or user is new, so the saved "
                             "password is not used. Nothing was sent."),
         "password_invalid": "The password cannot contain a line break.",
         "gdpr_required": "Tick the personal data box to connect. Nothing was sent.",
@@ -413,7 +488,7 @@ SETTINGS_TEXTS = {
         "save_failed": "The settings could not be saved. Nothing was changed. Try again.",
         "forget_failed": ("The saved login could not be removed. Nothing was changed: the personal "
                           "data consent is still in force. Press Remove saved login again."),
-        "forget_consent_failed": ("The saved login was removed, so Codex can no longer read your "
+        "forget_consent_failed": ("The saved login was removed, so {assistant} can no longer read your "
                                   "Books, but withdrawing the personal data consent could not be "
                                   "recorded. Contact Excellent support."),
         "consent_kept": ("The settings could not be saved, and the personal data consent just "
@@ -421,6 +496,7 @@ SETTINGS_TEXTS = {
                          "login for this connection, it is in use again. Try again, or use "
                          "Remove saved login."),
         "connected_to": "Connected to {host}, company {company}, user {user}.",
+        "connected_to_companies": "Connected to {host}, companies {company}, user {user}.",
         "consent_given": "Personal data consent given.",
         "consent_show": "Show the personal data text",
         "unreadable": "The saved settings could not be read just now. Reload this page in a moment.",
@@ -431,11 +507,11 @@ SETTINGS_TEXTS = {
         "writes_help": _claims.ONE_SWITCH,
         "chat": "Approve in chat",
         "chat_help": _claims.CHAT_APPROVAL,
-        "restart_note": ("Turning saving changes or chat approval on takes effect after Codex "
-                         "restarts the connector: close the Codex app and open it again. Turning "
+        "restart_note": ("Turning saving changes or chat approval on takes effect after {assistant} "
+                         "restarts the connector: {restart}. Turning "
                          "them off takes effect at once."),
         "options_save": "Save these choices",
-        "options_saved": ("Saved. Anything you turned on takes effect after the Codex app "
+        "options_saved": ("Saved. Anything you turned on takes effect after {app_name} "
                           "restarts; anything you turned off is off now."),
         "forget_heading": "Remove saved login",
         "forget_help": ("Removes the saved server, company, user and password from this computer "
@@ -454,18 +530,26 @@ SETTINGS_TEXTS = {
     },
     "et": {
         "title": "Excellent Booksi ühendamine",
-        "intro": "Ühendage Codex oma Excellent Booksiga. Need andmed jäävad sellesse arvutisse.",
+        "intro": "Ühendage {assistant} oma Excellent Booksiga. Need andmed jäävad sellesse arvutisse.",
         "server": "Serveri aadress",
         "server_hint": "Näiteks a123.excellent.ee:1502",
-        "company": "Ettevõtte number Booksis",
+        "company": "Ettevõtted Booksis",
+        "company_number_heading": "Number",
+        "company_name_heading": "Nimi (soovi korral)",
+        "company_number": "Ettevõtte number",
+        "company_name": "Ettevõtte nimi (soovi korral)",
+        "company_add": "+ Lisa ettevõte",
+        "company_remove": "Eemalda ettevõte",
+        "company_hint": ("Kõigi ettevõtete jaoks kasutatakse sama Booksi kasutajat ja parooli. "
+                         "Mitme ettevõtte puhul soovitame tungivalt kasutada globaalset kasutajat."),
         "user": "Booksi kasutaja",
         "password": "Parool",
-        "password_keep": ("Jätke tühjaks, et salvestatud parool alles jääks. Kui muudate serverit, "
-                          "ettevõtet või kasutajat, sisestage parool uuesti."),
+        "password_keep": ("Jätke tühjaks, et salvestatud parool alles jääks. Kui muudate serverit "
+                          "või kasutajat, sisestage parool uuesti."),
         "destination": "Ühenduse kontroll logib sisse serverisse:",
         "consent_heading": "Isikuandmed",
         "consent_yes": ("Olen selle teksti läbi lugenud ja nõustun, et minu Excellent Booksi "
-                        "isikuandmeid võib saata OpenAI-le nii, nagu siin on kirjeldatud."),
+                        "isikuandmeid võib saata {ai_company_to} nii, nagu siin on kirjeldatud."),
         "save": "Kontrolli ühendust ja salvesta",
         "dont_know": "Ma ei tea neid andmeid",
         "dont_know_help": ("Kopeerige see palve ja saatke see oma Excellenti konsultandile või "
@@ -473,7 +557,7 @@ SETTINGS_TEXTS = {
         "copy_request": "Kopeeri palve",
         "copied": "Kopeeritud.",
         "request_text": (
-            "Tere!\n\nÜhendan Excellent Booksi Codexiga (Excellent Booksi plugin). Palun saatke "
+            "Tere!\n\nÜhendan Excellent Booksi {request_app} ({request_install}). Palun saatke "
             "mulle need andmed:\n"
             "1. Excellent Booksi serveri aadress koos veebipordiga, näiteks "
             "a123.excellent.ee:1502. Veebipordi määrab Booksi administraator Tehnika moodulis "
@@ -482,12 +566,17 @@ SETTINGS_TEXTS = {
             "3. Minu Booksi kasutajanimi ja kinnitus, et minu ligipääsugrupis on lubatud tegevus "
             "Rest API.\n\n"
             "Parooli sisestan ise.\n\nAitäh!"),
-        "connected": "Ühendatud. Minge tagasi Codexisse ja kirjutage „jätka“.",
+        "connected": "Ühendatud. {back_to} ja kirjutage „jätka“.",
         "credentials": "Excellent Books ei aktsepteerinud kasutajat või parooli. Midagi ei salvestatud.",
         "unreachable": ("Excellent Booksi serveriga ei saadud ühendust. Kontrollige serveri "
                         "aadressi ja proovige uuesti. Midagi ei salvestatud."),
-        "company_missing": ("Selle numbriga ettevõtet selles Booksi serveris ei ole. Midagi ei "
-                            "salvestatud."),
+        "company_missing": "Ettevõtet {company} selles Booksi serveris ei ole. Midagi ei salvestatud.",
+        "company_access": ("Ettevõttele {company} puudub ligipääs. Kasutage globaalset kasutajat, "
+                           "kellel on ligipääs kõigile loetletud ettevõtetele. Midagi ei salvestatud."),
+        "company_timeout": "Ettevõtte {company} sisselogimine aegus. Midagi ei salvestatud.",
+        "company_timeout_after_sign_in": ("Ettevõtte {company} sisselogimine aegus. "
+                                          "Eelmistesse ettevõtetesse õnnestus sisse logida. "
+                                          "Midagi ei salvestatud."),
         "not_books": ("Sellel aadressil ei vasta Excellent Booksi server. Kontrollige serveri "
                       "aadressi. Midagi ei salvestatud."),
         "rest_off": ("Sellel Booksi kasutajal ei ole lubatud Rest API-t kasutada. Booksi "
@@ -505,9 +594,10 @@ SETTINGS_TEXTS = {
                             "a123.excellent.ee:1502."),
         "https_only": ("See ühendus kasutab ainult https-i. Sisestage aadress ilma http:// osata, "
                        "näiteks a123.excellent.ee:1502."),
-        "company_invalid": "Ettevõtte number peab olema nullist suurem täisarv.",
+        "company_invalid": ("Sisestage iga ettevõtte jaoks erinev nullist suurem täisarv. "
+                            "Ettevõtte nimes ei tohi olla koma ega semikoolonit."),
         "user_invalid": "Booksi kasutaja nimes ei tohi olla koolonit.",
-        "password_needed": ("Sisestage parool: server, ettevõte või kasutaja on uus, seega "
+        "password_needed": ("Sisestage parool: server või kasutaja on uus, seega "
                             "salvestatud parooli ei kasutata. Midagi ei saadetud."),
         "password_invalid": "Paroolis ei tohi olla reavahetust.",
         "gdpr_required": "Ühendamiseks märkige isikuandmete ruut. Midagi ei saadetud.",
@@ -522,7 +612,7 @@ SETTINGS_TEXTS = {
         "forget_failed": ("Salvestatud sisselogimist ei õnnestunud eemaldada. Midagi ei muudetud: "
                           "isikuandmete nõusolek kehtib endiselt. Vajutage uuesti nuppu Eemalda "
                           "salvestatud sisselogimine."),
-        "forget_consent_failed": ("Salvestatud sisselogimine eemaldati, seega Codex ei saa enam "
+        "forget_consent_failed": ("Salvestatud sisselogimine eemaldati, seega {assistant} ei saa enam "
                                   "Teie Booksi andmeid lugeda, kuid isikuandmete nõusoleku "
                                   "tagasivõtmist ei õnnestunud salvestada. Võtke ühendust "
                                   "Excellenti toega."),
@@ -531,6 +621,7 @@ SETTINGS_TEXTS = {
                          "sisselogimine juba salvestatud, on see taas kasutusel. Proovige uuesti "
                          "või kasutage nuppu Eemalda salvestatud sisselogimine."),
         "connected_to": "Ühendatud: server {host}, ettevõte {company}, kasutaja {user}.",
+        "connected_to_companies": "Ühendatud: server {host}, ettevõtted {company}, kasutaja {user}.",
         "consent_given": "Isikuandmete nõusolek on antud.",
         "consent_show": "Näita isikuandmete teksti",
         "unreadable": ("Salvestatud seadeid ei õnnestunud praegu lugeda. Laadige leht hetke "
@@ -548,12 +639,12 @@ SETTINGS_TEXTS = {
         "chat": "Kinnita vestluses",
         "chat_help": _claims.CHAT_APPROVAL_ET,
         "restart_note": ("Kui lülitate sisse muudatuste salvestamise või vestluses kinnitamise, "
-                         "hakkab see kehtima pärast seda, kui Codex ühenduse taaskäivitab: "
-                         "sulgege Codexi rakendus ja avage see uuesti. Kui lülitate need välja, "
+                         "hakkab see kehtima pärast seda, kui {assistant} ühenduse taaskäivitab: "
+                         "{restart}. Kui lülitate need välja, "
                          "kehtib see kohe."),
         "options_save": "Salvesta need valikud",
-        "options_saved": ("Salvestatud. Sisse lülitatud valik hakkab kehtima, kui olete Codexi "
-                          "rakenduse uuesti avanud. Välja lülitatud valik on juba väljas."),
+        "options_saved": ("Salvestatud. Sisse lülitatud valik hakkab kehtima, kui olete "
+                          "{app_genitive} uuesti avanud. Välja lülitatud valik on juba väljas."),
         "forget_heading": "Eemalda salvestatud sisselogimine",
         "forget_help": ("Eemaldab sellest arvutist salvestatud serveri, ettevõtte, kasutaja ja "
                         "parooli ning võtab tagasi selle ühenduse isikuandmete nõusoleku."),
@@ -571,6 +662,21 @@ SETTINGS_TEXTS = {
         "language": "Keel",
     },
 }
+
+_APP_SETTINGS_KEYS = frozenset({
+    "intro", "consent_yes", "request_text", "connected", "forget_consent_failed",
+    "restart_note", "options_saved",
+})
+
+
+def settings_texts(language: str, *, app: str | None = None) -> dict[str, str]:
+    """Render the app wording and leave connection-specific fields for the page to fill."""
+    return {key: _apps.format_text(value, language, app=app) if key in _APP_SETTINGS_KEYS else value
+            for key, value in _SETTINGS_TEMPLATES[language].items()}
+
+
+# The default copy also supplies the app-neutral language and label lookups.
+SETTINGS_TEXTS = {language: settings_texts(language, app="codex") for language in _SETTINGS_TEMPLATES}
 
 
 def language_or_default(language) -> str:

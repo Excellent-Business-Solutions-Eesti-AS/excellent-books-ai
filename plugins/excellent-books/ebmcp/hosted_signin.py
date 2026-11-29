@@ -1,63 +1,94 @@
-"""Browser-bound Excellent Books sign-in for hosted OAuth."""
+"""Browser-bound MyStandard sign-in for hosted OAuth."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import re
 import secrets
+from base64 import b64encode
 from collections import deque
-from contextvars import ContextVar
-from dataclasses import dataclass, field
+from contextlib import ExitStack
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from html import escape
 from math import ceil
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
-from typing import Optional, Protocol
-from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import AnyHttpUrl
+from mcp.server.auth.handlers.authorize import AuthorizationHandler
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from . import approval_page, config, control, erp, hosted, hosted_approve, page_texts, privacy
+from . import approval_page, auth, config, consent, control, erp, hosted, hosted_approve
+from . import hosted_store, page_texts, privacy, settings_page, standardid
 
-LOGIN_FAILURES = 5
 HOST_FAILURES = 100
 LOGIN_SUCCESSES = 20
+MAX_COMPANY_ROWS = 20
 _FAILURE_WINDOW = 15 * 60
 _SUCCESS_WINDOW = 60 * 60
 _COOKIE = "ebmcp_signin"
-_APPROVAL_COOKIE = "ebmcp_approval_signin"
 _BODY_LIMIT = 16 * 1024
 _ROUTE = "/auth/books"
+_SIGNOUT_ROUTE = "/signout"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _STATE = re.compile(r"[A-Za-z0-9_-]{1,256}")
-_HEADERS = {
-    "Cache-Control": "no-store",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": approval_page._REFERRER_POLICY,
+_COMPANY_FIELDS = ("company_number", "company_name")
+_SINGLE_FIELDS = {"state", "csrf", "language", "server", "gdpr", "hr", "writes", "approve_in_chat"}
+_HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
+            "Referrer-Policy": approval_page._REFERRER_POLICY}
+_STYLE = settings_page._EXTRA_STYLE + """
+.signin .tick input {min-height:44px}
+.signin .scrolltext ol {margin:.6rem 0 0; padding-inline-start:1.4rem}
+@media (max-width:30rem) {
+  .signin .scrolltext {max-height:min(6rem, 32vh); overflow:auto}
+  .top {padding:.5rem 0}
+  .hero {padding:.75rem 1rem}
+  .hero h1 {font-size:1.55rem}
+  .hero p {font-size:1rem; line-height:1.35}
+  .status[role=alert] {margin:.65rem 0; padding:.55rem .75rem; line-height:1.35}
+  .card.signin {padding:.75rem .8rem; margin:.65rem 0}
+  .signin .field,.signin .companies {margin-bottom:.65rem}
+  .signin .hint {line-height:1.35}
+  .signin .tip {padding:.35rem .6rem}
+  .signin .company-head {line-height:1.2}
+  .signin #company-rows {max-height:8rem; overflow:auto; padding:4px; margin-inline:-4px}
+  .signin .company-row:last-child {margin-bottom:0}
+  .signin .consent {padding:.4rem .55rem; margin:.6rem 0}
+  .signin .tick {gap:.55rem; line-height:1.35}
+  .signin .consent .tick {margin:.35rem 0}
+  .signin .write-option {margin:.65rem 0}
+  .signin #chat-approval-help,.signin > p:not([class]) {
+    font-size:.98rem; line-height:1.4; margin:.35rem 0 .65rem
+  }
+  .signin #chat-approval-help {max-height:5.5rem; overflow:auto}
 }
+"""
+_RESULT_STYLE = """
+a.signin-continue {display:inline-flex; align-items:center; justify-content:center;
+                   min-height:44px; min-width:44px; padding:.6rem 1.4rem; border-radius:8px;
+                   font-weight:700; color:#fff; background:var(--dk); text-decoration:none}
+a.signin-continue:hover {background:var(--rx)}
+"""
+_CHAT_SCRIPT = (
+    "(()=>{"
+    "const writes=document.querySelector('.signin input[name=writes]');"
+    "const option=document.getElementById('chat-approval');"
+    "const chat=option.querySelector('input[name=approve_in_chat]');"
+    "function update(){option.hidden=chat.disabled=!writes.checked;"
+    "if(!writes.checked){chat.checked=false;}}"
+    "writes.addEventListener('change',update);update();"
+    "})();"
+)
+_CHAT_SCRIPT_HASH = b64encode(sha256(_CHAT_SCRIPT.encode("utf-8")).digest()).decode("ascii")
 _LOGGER = logging.getLogger(__name__)
 
-
-class BooksLoginProvider(Protocol):
-    def has_pending_books_login(self, state: str) -> bool:
-        """Check whether this hosted authorization is pending and unexpired without consuming it."""
-        ...
-
-    def complete_books_login(self, state: str, connection: hosted.BooksConnection) -> str:
-        """Consume the pending authorization once, store the grant, and return the code redirect.
-
-        Raise ValueError if the state is no longer usable. Persist only OAuth grant metadata.
-        The page publishes the in-memory connection before returning the redirect to the browser.
-        """
-        ...
-
-
-_BudgetKey = tuple[str, str] | tuple[str, str, str]
-_Attempt = tuple[_BudgetKey, _BudgetKey, _BudgetKey]
+_BudgetKey = tuple[str, str]
+_Attempt = tuple[_BudgetKey, _BudgetKey]
 
 
 @dataclass
@@ -71,7 +102,7 @@ class _Bucket:
 
 
 class _LoginLimit:
-    """Shared sliding failure budgets and separate success budgets."""
+    """Sliding per-host failure and per-address success budgets."""
 
     def __init__(self) -> None:
         self._lock = Lock()
@@ -80,17 +111,10 @@ class _LoginLimit:
 
     @staticmethod
     def _window(key: _BudgetKey) -> int:
-        return _SUCCESS_WINDOW if key[0] in ("address", "stepup") else _FAILURE_WINDOW
+        return _SUCCESS_WINDOW if key[0] == "address" else _FAILURE_WINDOW
 
-    def begin(self, address: str, host: str, user: str, *, stepup: str | None = None
-              ) -> _Attempt | int:
-        if stepup is None:
-            success_key = ("address", hosted._rate_key(address))
-            success_limit = LOGIN_SUCCESSES
-        else:
-            success_key = ("stepup", stepup)
-            success_limit = hosted_approve.STEPUPS_PER_HOUR
-        keys = (("user", host, user.strip().casefold()), ("host", host), success_key)
+    def begin(self, address: str, host: str) -> _Attempt | int:
+        keys = (("host", host), ("address", hosted._rate_key(address)))
         with self._lock:
             now = monotonic()
             if now >= self._prune_at:
@@ -99,9 +123,8 @@ class _LoginLimit:
                     if not bucket.active and not bucket.completed:
                         del self._buckets[key]
                 self._prune_at = now + 60
-
             retry = 0
-            for key, limit in zip(keys, (LOGIN_FAILURES, HOST_FAILURES, success_limit)):
+            for key, limit in zip(keys, (HOST_FAILURES, LOGIN_SUCCESSES)):
                 bucket = self._buckets.get(key)
                 if bucket is None:
                     continue
@@ -109,13 +132,7 @@ class _LoginLimit:
                 bucket.expire(cutoff)
                 if len(bucket.completed) >= limit:
                     retry = max(retry, ceil(bucket.completed[-limit] - cutoff))
-                elif key == success_key and len(bucket.completed) + bucket.active >= limit:
-                    # Reserve room for a possible success, without charging the failure budgets.
-                    retry = max(retry, 1)
-                elif key[0] == "user" and len(bucket.completed) + bucket.active >= limit:
-                    # Attempts still running count against one user's budget, so guesses started
-                    # in parallel through many states cannot pass five (Task 40 recheck SHOULD).
-                    # A 502 holds the room only while it runs; it is never charged.
+                elif key == keys[-1] and len(bucket.completed) + bucket.active >= limit:
                     retry = max(retry, 1)
             if retry:
                 return retry
@@ -137,129 +154,132 @@ class _LoginLimit:
                     del self._buckets[key]
 
 
-@dataclass
-class _LoginAttempt:
-    limit: _LoginLimit
-    user: str
-    stepup: str | None = None
-    reservation: _Attempt | None = None
-    retry: int = 0
-    outcome: bool | None = None
-
-    def reserve(self, address: str, host: str) -> bool:
-        token = _current_attempt.set(self)
-        try:
-            return login_allowed(address, host)
-        finally:
-            _current_attempt.reset(token)
-
-    def finish(self) -> None:
-        if self.reservation is not None:
-            self.limit.finish(self.reservation, self.outcome)
-            self.reservation = None
-
-
-_current_attempt: ContextVar[_LoginAttempt] = ContextVar("books_login_attempt")
-
-
-def login_allowed(address: str, host: str) -> bool:
-    """Reserve a turn in the shared budget for the current form's login attempt."""
-    attempt = _current_attempt.get()
-    result = attempt.limit.begin(address, host, attempt.user, stepup=attempt.stepup)
-    if isinstance(result, int):
-        attempt.retry = result
-        return False
-    attempt.reservation = result
-    return True
-
-
-def _credentials_refused(exc: Exception) -> bool:
-    return (isinstance(exc, (erp.SignInAgain, erp.RestApiNotAllowed))
-            or isinstance(exc, HTTPError) and exc.code in (401, 403))
-
-
 def _language(request: Request) -> str:
     return page_texts.language_from_header(request.headers.get("accept-language", ""))
 
 
 @dataclass(frozen=True)
 class _Form:
-    state: str
-    csrf: str
+    state: str = field(repr=False)
+    csrf: str = field(repr=False)
     server: str = ""
-    company: str = "1"
-    user: str = ""
+    rows: tuple = (("1", ""),)
     gdpr: bool = False
     hr: bool = False
     writes: bool = False
+    approve_in_chat: bool = False
+    client_name: str = ""
 
 
 def _render(path: str, headers: dict[str, str], language: str, form: _Form | None = None,
-            message: str = "", status: int = 200, retry: int = 0,
-            writing: bool = False) -> HTMLResponse:
-    """`writing`: hosted writing is switched on (EBMCP_HOSTED_WRITES), so the form carries the
-    writing tick; without the switch there is no tick to give."""
-    copy = page_texts.TEXTS[language]
-    title = escape(copy["signin_title"])
-    html = [f'<!doctype html><html lang="{language}"><meta charset="utf-8">',
-            '<meta name="viewport" content="width=device-width,initial-scale=1">',
-            f'<title>{title}</title><style>{approval_page._STYLE}</style><body><h1>{title}</h1>']
-    if message:
-        html.append(f'<p role="alert" class="status">{escape(copy[message])}</p>')
+            message: str = "", status: int = 200, retry: int = 0, writing: bool = False,
+            failed_company: int | None = None) -> HTMLResponse:
+    copy = page_texts.hosted_copy(language)
+    intro = ""
     if form is not None:
-        # The hosted text of Task 50, in English on every page language: a draft until Kaupo signs
-        # it off (Task 48), translated only after that (Task 53 left it). The page copy's
-        # consent_gdpr_text is the Desktop text, wrong for hosted where answers pass through
-        # Excellent's server.
-        gdpr_text = privacy.gdpr_text("hosted")
-        # Marked English inside a page in another language (Sol review of 849e1ca, NIT).
-        gdpr_lang = ' lang="en"' if language != "en" else ""
+        intro = copy["signin_intro"] + " " + copy["signin_client"].format(
+            client=form.client_name or copy["signin_client_unnamed"])
+    # A retry form on the callback URL must also withhold that URL on same-origin requests.
+    html = approval_page._page_start(
+        language, copy["signin_title"], form_referrer=True,
+        referrer_policy=headers.get("Referrer-Policy", _HEADERS["Referrer-Policy"]),
+        extra_style=_STYLE, local=True, intro=intro,
+    )
+    if message:
+        text = copy[message]
+        if message == "signin_company_invalid":
+            text = settings_page._copy(language)["company_invalid"]
+        if failed_company is not None:
+            text = text.format(company=failed_company)
+        html.append(f'<p id="msg" role="alert" tabindex="-1" class="status">{escape(text)}</p>')
+    if form is not None:
+        company_copy = {**settings_page._copy(language),
+                        "company_hint": copy["signin_company_hint"],
+                        "company_add": copy["signin_company_add"],
+                        "company_remove": copy["signin_company_remove"]}
+        gdpr_text = privacy.hosted_gdpr_text(language)
+        english = gdpr_text == privacy.gdpr_text("hosted")
+        gdpr_lang = ' lang="en"' if english and language != "en" else ""
         gdpr_checked = " checked" if form.gdpr else ""
         hr_checked = " checked" if form.hr else ""
+        gdpr_label = escape(copy["signin_personal_data"])
+        hr_label = escape(copy["consent_title_hr"])
         html.extend([
-            f'<form method="post" action="{escape(path)}">',
+            f'<form class="card signin" method="post" action="{escape(path)}">',
             f'<input type="hidden" name="state" value="{escape(form.state)}">',
             f'<input type="hidden" name="csrf" value="{escape(form.csrf)}">',
-            f'<p><label>{escape(copy["signin_address"])} '
-            f'<input name="server" value="{escape(form.server)}" required></label></p>',
-            f'<p><label>{escape(copy["company"])} '
-            f'<input name="company" value="{escape(form.company)}" inputmode="numeric" '
-            'pattern="[0-9]+" required></label></p>',
-            f'<p><label>{escape(copy["books_user"])} '
-            f'<input name="user" value="{escape(form.user)}" autocomplete="username" required>'
-            '</label></p>',
-            f'<p><label>{escape(copy["signin_password"])} '
-            '<input type="password" name="password" autocomplete="current-password" required>'
-            '</label></p>',
-            f'<fieldset><legend>{escape(copy["consent_title_gdpr"])}</legend>',
-            f'<label><input type="checkbox" name="gdpr" required{gdpr_checked}> '
-            f'{escape(copy["signin_gdpr_tick"])}</label><div{gdpr_lang}>' + "".join(f"<p>{escape(para)}</p>" for para in gdpr_text.split("\n\n") if para.strip()) + f'</div>'
-            '</fieldset>',
-            f'<fieldset><legend>{escape(copy["consent_title_hr"])}</legend>',
+            f'<input type="hidden" name="language" value="{escape(language)}">',
+            f'<p class="field"><label for="server">{escape(copy["signin_address"])}</label>'
+            f'<input type="text" id="server" name="server" value="{escape(form.server)}" required '
+            'autocapitalize="off" spellcheck="false" inputmode="url" autocomplete="url" '
+            'aria-describedby="server-hint">'
+            f'<span class="hint" id="server-hint">{escape(copy["signin_address_hint"])}</span></p>',
+            settings_page._company_fields(form.rows, company_copy,
+                                          ("company",) if message in (
+                                              "signin_company_invalid", "signin_company_named") else (),
+                                          failed_company, max_rows=MAX_COMPANY_ROWS),
+            f'<fieldset class="consent"><legend>{gdpr_label}</legend>',
+            f'<label class="tick"><input type="checkbox" name="gdpr" required{gdpr_checked}> '
+            f'{escape(copy["signin_gdpr_tick"])}</label>'
+            f'<div class="scrolltext" tabindex="0" role="region" aria-label="{gdpr_label}"{gdpr_lang}>',
+            *(f"<p>{escape(para)}</p>" for para in gdpr_text.split("\n\n")
+              if para.strip()),
+            '</div></fieldset>',
+            f'<fieldset class="consent"><legend>{hr_label}</legend>',
+            f'<div class="scrolltext" tabindex="0" role="region" aria-label="{hr_label}">',
             f'<p>{escape(copy["consent_hr_intro"])}</p><ol>',
         ])
         for n in range(1, 5):
             html.append(f'<li><strong>{escape(copy[f"consent_hr_{n}_head"])}</strong> '
                         f'{escape(copy[f"consent_hr_{n}_body"])}</li>')
-        html.append(f'</ol><label><input type="checkbox" name="hr"{hr_checked}> '
+        html.append(f'</ol></div><label class="tick"><input type="checkbox" name="hr"{hr_checked}> '
                     f'{escape(copy["signin_hr_tick"])}</label></fieldset>')
         if writing:
             writes_checked = " checked" if form.writes else ""
-            html.append(f'<p><label><input type="checkbox" name="writes"{writes_checked}> '
-                        f'{escape(copy["signin_writes_tick"])}</label></p>')
+            chat_checked = " checked" if form.approve_in_chat else ""
+            chat_label = escape(copy["signin_chat_tick"])
+            html.append(f'<p class="write-option"><label class="tick">'
+                        f'<input type="checkbox" name="writes"{writes_checked} '
+                        f'aria-describedby="writes-help"> {escape(copy["signin_writes_tick"])}</label>'
+                        # The local page's own sentence (claims.ONE_SWITCH): what approving a
+                        # supplier payment order can do (Astra 2026-11-28, B2).
+                        f'<span class="hint" id="writes-help">'
+                        f'{escape(settings_page._copy(language)["writes_help"])}</span></p>'
+                        '<div id="chat-approval"><label class="tick">'
+                        '<input type="checkbox" name="approve_in_chat" value="yes" '
+                        f'aria-describedby="chat-approval-help"{chat_checked}> '
+                        f'{chat_label}</label>'
+                        '<div id="chat-approval-help" tabindex="0" role="region" '
+                        f'aria-label="{chat_label}">{escape(copy["signin_chat_help"])}</div></div>')
             notice = page_texts.hosted_text("hosted_audit_notice", language)
-            # Translated per language since Task 53; a page language without a translation shows
-            # it in English, marked so (opus review of 45f, N6).
             marked = ' lang="en"' if language not in page_texts.HOSTED_TEXTS else ""
             html.append(f'<p{marked}>{escape(notice)}</p>')
-        html.append(f'<button type="submit">{escape(copy["signin_submit"])}</button></form>')
-    html.append("</body></html>")
+        html.append(f'<button class="primary" type="submit">{escape(copy["signin_submit"])}</button>')
+        html.append(f'<p class="hint">{escape(copy["signin_stay"])}</p></form>'
+                    f'<script>{settings_page.SCRIPT}</script>')
+        if writing:
+            html.append(f'<script>{_CHAT_SCRIPT}</script>')
     if retry:
         headers = {**headers, "Retry-After": str(retry)}
-    return HTMLResponse("".join(html), status_code=status, headers=headers)
+    return HTMLResponse("".join(html) + approval_page._LOCAL_END, status_code=status, headers=headers)
 
 
-async def _read_form(request: Request) -> dict[str, str] | None:
+def _done(language, companies, target, signout, headers):
+    copy = page_texts.hosted_copy(language)
+    parts = approval_page._page_start(language, copy["signin_done_title"],
+                                     refresh=f"2;url={target}", extra_style=_RESULT_STYLE, local=True)
+    names = ", ".join(approval_page.company_display_name(company, copy["company"])
+                      for company in companies)
+    parts.extend([f'<p>{escape(copy["signin_done_companies"].format(companies=names))}</p>',
+                  f'<p>{escape(copy["signin_done_back"])}</p>',
+                  f'<p><a href="{escape(target)}" class="signin-continue">'
+                  f'{escape(copy["signin_done_continue"])}</a></p>',
+                  f'<p><a href="{escape(signout)}">{escape(copy["signin_done_signout"])}</a></p>'])
+    return HTMLResponse("".join(parts) + approval_page._LOCAL_END,
+                        headers={**headers, "Referrer-Policy": "no-referrer"})
+
+
+async def _read_form(request: Request) -> dict[str, str | list[str]] | None:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/x-www-form-urlencoded":
         return None
@@ -269,12 +289,21 @@ async def _read_form(request: Request) -> dict[str, str] | None:
             if len(body) + len(chunk) > _BODY_LIMIT:
                 return None
             body.extend(chunk)
-        pairs = parse_qsl(body.decode("utf-8"), keep_blank_values=True,
-                          errors="strict", max_num_fields=16)
+        pairs = parse_qsl(body.decode("utf-8"), keep_blank_values=True, errors="strict",
+                          max_num_fields=len(_SINGLE_FIELDS) + MAX_COMPANY_ROWS * 2)
     except (ValueError, ClientDisconnect):
         return None
-    form = dict(pairs)
-    return form if len(form) == len(pairs) else None
+    form = {name: [] for name in _COMPANY_FIELDS}
+    for name, value in pairs:
+        if name in _COMPANY_FIELDS:
+            form[name].append(value)
+            if len(form[name]) > MAX_COMPANY_ROWS:
+                return None
+        elif name in _SINGLE_FIELDS and name not in form:
+            form[name] = value
+        else:
+            return None
+    return form
 
 
 class _BrowserForms:
@@ -285,230 +314,410 @@ class _BrowserForms:
     def csrf(self, binding: str) -> str:
         return hmac.digest(self.signing_key, binding.encode(), "sha256").hex()
 
-    def approval_csrf(self, plan: str, browser: str) -> str:
-        return self.csrf(f"approval.{browser}.{plan}")
 
-
-def _browser_forms(mcp_server) -> _BrowserForms:
-    # FastMCP registers the two route groups separately. Their state belongs to this app.
-    forms = getattr(mcp_server, "_ebmcp_books_forms", None)
-    if forms is None:
-        forms = mcp_server._ebmcp_books_forms = _BrowserForms()
-    return forms
-
-
-def _approval_cookie_name(env) -> str:
-    # Same rule as the approver cookies (opus review of 8e83038, N2): no prefix only on a
-    # loopback HTTP issuer, never because dev mode is on with a public https issuer.
-    prefix = "" if hosted_approve._loopback_http(env) else "__Host-"
-    suffix = "_test" if hosted_approve.base_path(env) == "/test" else ""
-    return prefix + _APPROVAL_COOKIE + suffix
-
-
-def _approval_browser(request: Request, env) -> str:
-    return hosted_approve._read_named_cookie(request.headers, _approval_cookie_name(env)) or ""
-
-
-async def check_form(request: Request, env) -> Optional[Response]:
-    """Validate the form's origin, browser cookie and CSRF before any Books work."""
+async def check_form(request: Request, env) -> Response | None:
+    """Validate the form origin, browser cookie and CSRF before parking the login."""
     forms = request.state.books_forms
-    stepup = request.state.approval_signin
     issuer = urlsplit(str(AnyHttpUrl(hosted._issuer(env))))
     origin = f"{issuer.scheme}://{issuer.netloc}"
-    language = _language(request)
 
-    def invalid(status: int = 400) -> HTMLResponse:
-        if stepup:
-            return HTMLResponse(approval_page.render_message("error", language=language),
-                                status_code=status, headers=approval_page.HEADERS)
+    def invalid(status=400):
         return _render(hosted_approve.base_path(env) + _ROUTE, request.state.signin_headers,
-                       language, message="signin_invalid", status=status)
+                       _language(request), message="signin_invalid", status=status)
 
     if request.headers.getlist("origin") != [origin]:
         return invalid(403)
-    if stepup:
-        if request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"]):
-            return invalid(403)
-        status, data = await hosted_approve._read_approval_form(request, max_fields=6)
-        if status != 200:
-            return invalid(status)
-        browser = _approval_browser(request, env)
-        expected = forms.approval_csrf(data.get("plan", ""), browser)
-    else:
-        data = await _read_form(request)
-        if data is None:
-            return invalid()
-        state = data.get("state", "")
-        browser = request.cookies.get(_COOKIE, "")
-        writing = hosted.writes_enabled(env)
-        nonce = hosted_approve.read_nonce_cookie(request.headers, env) if writing else None
-        if not _STATE.fullmatch(state) or (writing and nonce is None):
-            return invalid()
-        request.state.books_nonce = nonce
-        expected = forms.csrf(f"{state}.{browser}")
-
+    data = await _read_form(request)
+    if data is None:
+        return invalid()
+    state = data.get("state", "")
+    browser = request.cookies.get(signin_cookie_name(env), "")
+    writing = hosted.writes_enabled(env)
+    nonce = hosted_approve.read_nonce_cookie(request.headers, env) if writing else None
+    if not _STATE.fullmatch(state) or (writing and nonce is None):
+        return invalid()
+    expected = forms.csrf(f"{state}.{browser}")
     if (not _TOKEN.fullmatch(browser)
             or not hmac.compare_digest(data.get("csrf", "").encode(), expected.encode())):
         return invalid()
-    if not erp.login_user_ok(data.get("user", "").strip() or "x"):
-        # A colon would let Books read a different user than every later lookup (45d review S1).
-        return invalid()
     request.state.books_form = data
+    request.state.books_nonce = nonce
     return None
 
 
-def add_routes(mcp_server, provider: BooksLoginProvider, sessions: hosted.BooksSessions, env,
+def signin_cookie_name(env) -> str:
+    if not hosted_approve.base_path(env) and not hosted_approve._loopback_http(env):
+        return "__Host-" + _COOKIE
+    return _COOKIE
+
+
+def _set_browser_cookie(response: Response, browser: str, env) -> None:
+    response.set_cookie(signin_cookie_name(env), browser, max_age=auth._PENDING_TTL,
+                        path=hosted_approve.base_path(env) + "/",
+                        secure=not hosted_approve._loopback_http(env),
+                        httponly=True, samesite="lax")
+
+
+def authorization_handler(provider, env):
+    handler = AuthorizationHandler(provider)
+    signin_url = provider.cfg.issuer_url + _ROUTE + "?"
+
+    async def authorize(request: Request) -> Response:
+        browser = request.cookies.get(signin_cookie_name(env), "")
+        if not _TOKEN.fullmatch(browser):
+            browser = secrets.token_urlsafe(32)
+        token = auth._books_signin_browser.set(browser)
+        try:
+            response = await handler.handle(request)
+        finally:
+            auth._books_signin_browser.reset(token)
+        if response.headers.get("location", "").startswith(signin_url):
+            _set_browser_cookie(response, browser, env)
+        return response
+
+    return authorize
+
+
+def _company_in_address(raw: str) -> str:
+    """The company number a pasted Books address ends with ("/api/4"), or ""."""
+    try:
+        # Read as config.clean_server_url reads it: trimmed, trailing slashes ignored (Sol review).
+        found = re.search(r"/api/([0-9]+)/*$", urlsplit(str(raw).strip()).path, re.IGNORECASE)
+    except ValueError:
+        return ""
+    digits = found.group(1).lstrip("0") if found else ""
+    return digits if 0 < len(digits) <= 9 else ""     # company 0 or an absurd number: none
+
+
+def _untouched(rows) -> bool:
+    """True while the company rows are the form's own default: company 1, no name."""
+    typed = [((number or "").strip(), (name or "").strip()) for number, name in rows]
+    # A browser without JavaScript posts the blank spare row too (Sol review).
+    return [row for row in typed if row != ("", "")] == [("1", "")]
+
+
+def _sign_in_companies(sessions, origin, companies, keeper, available, publish):
+    cfg = config.Config(config.compose_api_base(origin, companies[0].number),
+                        erp.MYSTANDARD_USER, "", gdpr_consent=True, companies=companies)
+    session = None
+    refused = []
+    with ExitStack() as opened:
+        for company in companies:
+            timeout = available()
+            try:
+                if session is None:
+                    session, slot = opened.enter_context(sessions.sign_in(
+                        cfg.for_company(company.number), keeper, timeout))
+                else:
+                    other = session.for_company(company.number)
+                    normal_timeout, other.timeout = other.timeout, timeout
+                    try:
+                        other.login(initial=True)
+                    finally:
+                        other.timeout = normal_timeout
+            except (erp.SignInAgain, erp.CompanyAccessError, erp.RestApiNotAllowed):
+                refused.append(company.number)
+        available()
+        if session is None:
+            return "signin_mystandard_refused", None
+        if refused:
+            return "signin_company_named", refused[0]
+        return publish(session, slot), None
+
+
+def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.BooksSessions, env,
                approvers: hosted_approve.Approvers | None = None) -> None:
-    """Register the two browser routes before FastMCP builds the Starlette app."""
+    """Register the browser routes before FastMCP builds the Starlette app."""
     prefix = hosted_approve.base_path(env)
-    cookie_path = prefix + "/auth"
     action = prefix + _ROUTE
-    form_action = " ".join(("form-action 'self'", *sorted(hosted.redirect_origins(env))))
-    csp = approval_page._CSP.replace("form-action 'self'", form_action)
-    headers = {**_HEADERS, "Content-Security-Policy": csp}
-    forms = _browser_forms(mcp_server)
+    signout_action = prefix + _SIGNOUT_ROUTE
+    issuer = str(AnyHttpUrl(hosted._issuer(env))).rstrip("/")
+    client = standardid.client_from_env(env, issuer)
+    sid_url = urlsplit(client.auth_url)
+    origins = (hosted.redirect_origins(env) | set(auth.LOOPBACK_FORM_SOURCES)
+               | {f"{sid_url.scheme}://{sid_url.netloc}"})
+    form_action = " ".join(("form-action 'self'", *sorted(origins)))
     writing = hosted.writes_enabled(env)
+    csp = settings_page.CSP.replace("form-action 'self'", form_action)
+    if writing:
+        csp = csp.replace("script-src ", f"script-src 'sha256-{_CHAT_SCRIPT_HASH}' ")
+    headers = {**_HEADERS, "Content-Security-Policy": csp}
+    callback_headers = {**headers, "Referrer-Policy": "origin"}
+    forms = _BrowserForms()
+    cookie_name = signin_cookie_name(env)
     if writing and approvers is None:
         raise ValueError("Hosted writing needs an approver session store.")
     in_flight: set[str] = set()
 
-    def page(language: str, form: _Form | None = None, message: str = "",
-             status: int = 200, retry: int = 0) -> HTMLResponse:
-        return _render(action, headers, language, form, message, status, retry, writing)
+    def page(language, form=None, message="", status=200):
+        return _render(action, headers, language, form, message, status, writing=writing)
 
-    def pending(state: str) -> bool:
-        return bool(_STATE.fullmatch(state) and provider.has_pending_books_login(state))
+    def invalid(language, *, callback=False):
+        return _render(action, callback_headers if callback else headers, language,
+                       message="signin_invalid", status=400)
 
-    def invalid(language: str, status: int = 400) -> HTMLResponse:
-        return page(language, message="signin_invalid", status=status)
-
-    def unavailable(language: str) -> HTMLResponse:
-        # Exceptions can contain submitted data. Emit only a fixed message.
+    def unavailable(language, *, callback=False):
         _LOGGER.warning("Hosted sign-in could not complete.")
-        return page(language, message="signin_unavailable", status=503)
+        return _render(action, callback_headers if callback else headers, language,
+                       message="signin_unavailable", status=503)
+
+    @mcp_server.custom_route(_SIGNOUT_ROUTE, methods=["GET"])
+    async def signout(request: Request) -> Response:
+        language = _language(request)
+        copy = page_texts.hosted_copy(language)
+        parts = approval_page._page_start(language, copy["signout_title"], local=True,
+                                         intro=copy["signout_help"])
+        return HTMLResponse("".join(parts) + approval_page._LOCAL_END, headers=headers)
 
     @mcp_server.custom_route(_ROUTE, methods=["GET"])
     async def get(request: Request) -> Response:
         language = _language(request)
         state = request.query_params.get("state", "")
+        browser = request.cookies.get(cookie_name, "")
         try:
-            usable = await run_in_threadpool(pending, state)
-        except Exception:
-            response = unavailable(language)
-        else:
-            if usable:
-                browser = request.cookies.get(_COOKIE, "")
-                if not _TOKEN.fullmatch(browser):
-                    browser = secrets.token_urlsafe(32)
-                # The writing tick starts ticked (Kaupo, 2026-11-19, design section 16).
-                csrf = forms.csrf(f"{state}.{browser}")
-                response = page(language, _Form(state, csrf, writes=writing))
-                response.set_cookie(_COOKIE, browser, path=cookie_path,
-                                    secure=True, httponly=True, samesite="lax")
-            else:
-                response = invalid(language)
-        if writing:
-            response.headers.append("set-cookie", hosted_approve.set_nonce_cookie(
-                secrets.token_urlsafe(32), env))
-        return response
-
-    async def submit(request: Request, data: dict[str, str], language: str) -> Response:
-        state, csrf = data.get("state", ""), data.get("csrf", "")
-        nonce = request.state.books_nonce
-        if state in in_flight:
-            return page(language, message="signin_in_progress", status=409)
-        in_flight.add(state)
-        gate_owns_attempt = False
-        attempt = _LoginAttempt(forms.limit, data.get("user", ""))
-
-        def finish_attempt():
-            in_flight.remove(state)
-            attempt.finish()
-
-        try:
-            if not await run_in_threadpool(pending, state):
+            if (not _STATE.fullmatch(state) or not _TOKEN.fullmatch(browser)
+                    or not await run_in_threadpool(provider.has_pending_books_login, state, browser)):
                 return invalid(language)
-            form = _Form(state, csrf, data.get("server", ""), data.get("company") or "1",
-                         data.get("user", ""), data.get("gdpr") == "on", data.get("hr") == "on",
-                         writing and data.get("writes") == "on")
-            try:
-                books_origin = hosted.check_destination(form.server, env)
-            except hosted.NotAllowed:
-                return page(language, form, "signin_address_refused", 400)
-            if not form.gdpr:
-                return page(language, form, "signin_gdpr_required", 400)
-            try:
-                api_base = config.compose_api_base(books_origin, form.company)
-            except ValueError:
-                return page(language, form, "signin_company_invalid", 400)
-            password = data.pop("password", "")
-            if not form.user.strip() or not password:
-                return page(language, form, "signin_credentials_refused", 400)
-
-            address = request.client.host if request.client else ""
-            if not attempt.reserve(address, urlsplit(books_origin).netloc):
-                return page(language, form, "signin_limited", 429, retry=attempt.retry)
-
-            def sign_in():
-                response, attempt.outcome = complete_sign_in(form, api_base, password, language, nonce)
-                return response
-
-            # Pending attempts have no grant yet. Group them by Books login.
-            login_key = config.connection_id(config.Config(api_base, form.user, ""))
-            gate_owns_attempt = True
-            try:
-                return await hosted.SERVER_GATE.run(books_origin, "signin:" + login_key, sign_in,
-                                                    on_finished=finish_attempt)
-            except hosted.Busy:
-                return page(language, form, "signin_busy", 503)
-        finally:
-            if not gate_owns_attempt:
-                finish_attempt()
-
-    def complete_sign_in(form: _Form, api_base: str, password: str, language: str, nonce: str | None
-                         ) -> tuple[Response, bool | None]:
-        outcome = None
-        try:
-            cfg = config.Config(api_base, form.user, password, gdpr_consent=True)
-            with sessions.sign_in(cfg) as (session, slot):
-                outcome = True
-                conn = hosted.BooksConnection(secrets.token_urlsafe(32), session, form.gdpr, form.hr,
-                                              writes=form.writes)
-                sessions.put(conn, slot)
-                try:
-                    redirect = provider.complete_books_login(form.state, conn)
-                    if approvers is not None and nonce is not None:
-                        token = approvers.handoff(conn.grant_id, redirect, nonce)
-                        redirect = hosted_approve.attach_url(token, env)
-                except Exception as exc:
-                    try:
-                        session.logout()
-                    finally:
-                        sessions.drop(conn.grant_id)
-                    response = invalid(language) if isinstance(exc, ValueError) else unavailable(language)
-                    return response, outcome
-                return RedirectResponse(redirect, status_code=303, headers=headers), outcome
-        except (hosted.Full, control.Stopped):
-            return page(language, form, "signin_busy", 503), outcome
-        except (OSError, erp.ErpError) as exc:
-            if outcome is not None:
-                return unavailable(language), outcome
-            if _credentials_refused(exc):
-                return page(language, form, "signin_credentials_refused", 401), False
-            return page(language, form, "signin_unreachable", 502), outcome
+            csrf = forms.csrf(f"{state}.{browser}")
+            name = await run_in_threadpool(provider.books_client_name, state)
+            response = page(language, _Form(state, csrf, client_name=name))
+            if writing:
+                response.headers.append("set-cookie", hosted_approve.set_nonce_cookie(
+                    secrets.token_urlsafe(32), env))
+            return response
         except Exception:
-            return unavailable(language), outcome
+            return unavailable(language)
 
     @mcp_server.custom_route(_ROUTE, methods=["POST"])
     async def post(request: Request) -> Response:
         language = _language(request)
         request.state.books_forms = forms
-        request.state.approval_signin = False
         request.state.signin_headers = headers
         try:
-            refusal = await check_form(request, env)
-            if refusal is not None:
+            if refusal := await check_form(request, env):
                 return refusal
-            return await submit(request, request.state.books_form, language)
+            data = request.state.books_form
+            if data.get("language") in page_texts.HOSTED_TEXTS:
+                language = data["language"]
+            state = data["state"]
+            if state in in_flight:
+                return page(language, message="signin_in_progress", status=409)
+            browser = request.cookies[cookie_name]
+            if not await run_in_threadpool(provider.has_pending_books_login, state, browser):
+                return invalid(language)
+            writes = writing and data.get("writes") == "on"
+            name = await run_in_threadpool(provider.books_client_name, state)
+            form = _Form(state, data["csrf"], data.get("server", ""),
+                         tuple(settings_page._posted_company_rows(data)), data.get("gdpr") == "on",
+                         data.get("hr") == "on", writes=writes,
+                         approve_in_chat=writes and data.get("approve_in_chat") == "yes",
+                         client_name=name)
+            try:
+                origin = hosted.check_destination(form.server, env)
+            except hosted.NotAllowed:
+                if any(char in form.server for char in "@?#"):
+                    # An address with a login, a query or a fragment is never drawn back: it may
+                    # hold a password or a token (as the local page does; Astra 2026-11-28, B3).
+                    form = replace(form, server="")
+                return page(language, form, "signin_address_refused", 400)
+            # Only the checked origin goes on: the pasted text may carry a private path (B3).
+            named = _company_in_address(form.server)
+            form = replace(form, server=origin)
+            if named not in ("", "0", "1") and _untouched(form.rows):
+                # The address was copied with its company ("/api/4") and the form still shows the
+                # default 1: show the address's company and let the person sign in with it (B1).
+                return page(language, replace(form, rows=((named, ""),)),
+                            "signin_company_from_address", 400)
+            if not form.gdpr:
+                return page(language, form, "signin_gdpr_required", 400)
+            try:
+                companies = settings_page._parse_company_rows(form.rows)
+                if not companies:
+                    raise config.ConfigError(config.BAD_COMPANY)
+            except ValueError:
+                return page(language, form, "signin_company_invalid", 400)
+            sid_state = secrets.token_urlsafe(32)
+            nonce = request.state.books_nonce
+            gdpr_hash, hr_hash = consent.hosted_hashes(language)
+            parked = {"browser_hash": sha256(browser.encode()).hexdigest(),
+                      "nonce_hash": sha256(nonce.encode()).hexdigest() if nonce else None,
+                      "server": form.server,
+                      "companies": [[company.number, company.name] for company in companies],
+                      "gdpr": form.gdpr, "hr": form.hr, "writes": form.writes,
+                      "approve_in_chat": form.approve_in_chat, "language": language,
+                      "gdpr_hash": gdpr_hash, "hr_hash": hr_hash}
+            if not await run_in_threadpool(provider.park_signin, state, sid_state, parked):
+                return invalid(language)
+            response = RedirectResponse(standardid.authorize_url(client, sid_state), 303, headers)
+            _set_browser_cookie(response, browser, env)
+            if nonce is not None:
+                # The form and the StandardID round trip each have a pending-login window.
+                response.headers.append("set-cookie", hosted_approve.set_nonce_cookie(nonce, env))
+            return response
         except Exception:
             return unavailable(language)
+    async def finish(request, language, browser, parked):
+        state = parked["state"]
+        companies = tuple(config.Company(*row) for row in parked["companies"])
+        name = await run_in_threadpool(provider.books_client_name, state)
+        form = _Form(state, forms.csrf(f"{state}.{browser}"), parked["server"],
+                     tuple((str(company.number), company.name) for company in companies),
+                     parked["gdpr"], parked["hr"], writes=parked["writes"],
+                     approve_in_chat=parked.get("approve_in_chat", False), client_name=name)
+
+        def retry(message, status, *, after=0, failed=None):
+            return _render(action, callback_headers, language, form, message, status, after,
+                           writing, failed_company=failed)
+
+        query = request.query_params
+        codes = query.getlist("code")
+        if "error" in query or len(codes) != 1 or not codes[0]:
+            return retry("signin_mystandard_cancelled", 400)
+        consent_language = parked.get("language", "en")
+        gdpr_hash, hr_hash = parked.get("gdpr_hash", ""), parked.get("hr_hash", "")
+        if (gdpr_hash, hr_hash) != consent.hosted_hashes(consent_language):
+            return invalid(language, callback=True)
+        try:
+            origin = hosted.check_destination(form.server, env)
+        except hosted.NotAllowed:
+            return retry("signin_address_refused", 400)
+        address = request.client.host if request.client else ""
+        attempt = forms.limit.begin(address, urlsplit(origin).netloc)
+        if isinstance(attempt, int):
+            return retry("signin_limited", 429, after=attempt)
+
+        in_flight.add(state)
+        keeper = None
+        published = None
+        outcome = None
+        finished = False
+        gate_started = False
+        cancelled = Event()
+
+        def on_rotate(token):
+            if published is not None:
+                hosted._save_rotation(provider.store, published, token)
+
+        def settle():
+            nonlocal finished
+            finished = True
+            in_flight.discard(state)
+            forms.limit.finish(attempt, outcome)
+            if keeper is not None and published is None:
+                keeper.end()
+            elif published is not None and cancelled.is_set():
+                asyncio.create_task(asyncio.to_thread(sessions.drop, published))
+
+        try:
+            try:
+                tokens = await run_in_threadpool(standardid.exchange, client, codes[0])
+            except standardid.Refused:
+                return retry("signin_mystandard_cancelled", 400)
+            except erp.MyStandardUnavailable:
+                return retry("signin_mystandard_unavailable", 502)
+            keeper = standardid.TokenKeeper(client, secrets.token_urlsafe(16), tokens.refresh_token,
+                                            access_token=tokens.access_token,
+                                            expires_in=tokens.expires_in, on_rotate=on_rotate)
+            del tokens
+            loop = asyncio.get_running_loop()
+            budget = min(settings_page.SIGN_IN_DEADLINE +
+                         settings_page.SIGN_IN_EXTRA_COMPANY_SECONDS * (len(companies) - 1),
+                         settings_page.SIGN_IN_MAX_DEADLINE)
+
+            def work():
+                nonlocal outcome
+                deadline = monotonic() + budget
+                loop.call_soon_threadsafe(start_deadline)
+
+                def available():
+                    remaining = deadline - monotonic()
+                    if remaining <= 0 or cancelled.is_set():
+                        raise TimeoutError()
+                    return min(settings_page.SIGN_IN_TIMEOUT, remaining)
+
+                def publish(session, slot):
+                    nonlocal published, outcome
+                    outcome = True
+                    now = int(hosted.time())
+                    conn = hosted.BooksConnection(secrets.token_urlsafe(32), session, form.gdpr,
+                                                  form.hr, writes=form.writes,
+                                                  approve_in_chat=form.approve_in_chat,
+                                                  language=consent_language,
+                                                  client=form.client_name,
+                                                  signed_in_at=now, last_used_at=now)
+                    try:
+                        provider.store.save_connection(hosted_store.Saved(
+                            grant_id=conn.grant_id, origin=conn.origin,
+                            companies=tuple((c.number, c.name) for c in companies),
+                            gdpr=conn.gdpr, hr=conn.hr, writes=conn.writes, client=conn.client,
+                            approve_in_chat=conn.approve_in_chat, language=conn.language,
+                            key=keeper.key, refresh_token=keeper.refresh_token,
+                            signed_in_at=conn.signed_in_at, last_used=conn.last_used_at,
+                            gdpr_hash=gdpr_hash, hr_hash=hr_hash,
+                        ))
+                        sessions.put(conn, slot)
+                        target = provider.complete_books_login(state, conn)
+                        if approvers is not None and parked["nonce_hash"] is not None:
+                            handoff = approvers.handoff(conn.grant_id, target,
+                                                       nonce_hash=bytes.fromhex(parked["nonce_hash"]))
+                            target = hosted_approve.attach_url(handoff, env)
+                        response = _done(language, companies, target, signout_action, callback_headers)
+                        available()
+                    except BaseException:
+                        sessions.drop(conn.grant_id)
+                        raise
+                    published = conn.grant_id
+                    return response
+
+                result, failed = _sign_in_companies(sessions, origin, companies, keeper,
+                                                     available, publish)
+                if isinstance(result, str):
+                    outcome = False
+                    return retry(result, 401, failed=failed)
+                return result
+
+            async with asyncio.timeout(None) as deadline_scope:
+                def start_deadline():
+                    if not finished and not cancelled.is_set():
+                        deadline_scope.reschedule(loop.time() + budget)
+
+                gate_started = True
+                return await hosted.SERVER_GATE.run(
+                    origin, "signin:" + parked["browser_hash"][:16], work, on_finished=settle,
+                )
+        except asyncio.CancelledError:
+            cancelled.set()
+            if finished and published is not None:
+                asyncio.create_task(asyncio.to_thread(sessions.drop, published))
+            raise
+        except (hosted.Full, control.Stopped, hosted.Busy):
+            return retry("signin_busy", 503)
+        except (OSError, erp.ErpError) as exc:
+            cancelled.set()
+            if finished and published is not None:
+                await run_in_threadpool(sessions.drop, published)
+            message = ("signin_mystandard_unavailable" if isinstance(exc, erp.MyStandardUnavailable)
+                       else "signin_unreachable")
+            return retry(message, 502)
+        except ValueError:
+            return invalid(language, callback=True)
+        finally:
+            if not gate_started:
+                settle()
+
+    @mcp_server.custom_route(standardid.CALLBACK_PATH, methods=["GET"])
+    async def callback(request: Request) -> Response:
+        language = _language(request)
+        browser = request.cookies.get(cookie_name, "")
+        states = request.query_params.getlist("state")
+        if request.method != "GET" or len(states) != 1 or not _TOKEN.fullmatch(states[0]):
+            return invalid(language, callback=True)
+        try:
+            parked = await run_in_threadpool(provider.take_signin, states[0], browser)
+            if parked is None or not await run_in_threadpool(
+                provider.has_pending_books_login, parked["state"], browser
+            ) or parked["state"] in in_flight:
+                return invalid(language, callback=True)
+            return await finish(request, language, browser, parked)
+        except Exception:
+            return unavailable(language, callback=True)

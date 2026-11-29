@@ -11,6 +11,8 @@ Kaupo, 2026-10-05: the ERP's own Export/Import Format report (`TC/export-import-
 Books version, more accurate than any copy. It is run once per Books version with the register
 code empty and Include Blocks ticked (measured on the demo: 2,372 registers and blocks, 41,936
 rows, 2.6 s), kept on disk like `erp_fields`, and `declared(session, register)` answers from it.
+Hosted MyStandard sessions with reports switched off use the signed standard listing for their
+exact Books build.
 
 **Absence proves nothing.** A register the listing lacks is read unchecked, exactly as before,
 never refused for being absent. **The listing has no keys**: `sort` is never checked against it.
@@ -326,7 +328,9 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT):
 
 
 def customer_registers(session, *, retry=False) -> Optional[dict]:
-    """The customer's {register: fields}, or None when they cannot be read."""
+    """The {register: fields} for this session, or None when they cannot be read."""
+    from .erp import MyStandardSession
+
     if not (hasattr(session, "run_report") and hasattr(session, "sub_action")):
         return None
     memory = erp_fields._memory_for(session, _memory, _hosted_memory)
@@ -335,8 +339,16 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
     if getattr(session, "system_version", None) is None:
         # Logs in to learn the version, with erp_fields' own memory of a failed login.
         erp_fields.customer_windows(session)
+    # The permission check can log in again and learn a different build.
+    use_signed = not local and isinstance(session, MyStandardSession) and not session.reports_allowed()
     version = getattr(session, "system_version", None)
     key = (server, version)
+    if use_signed:
+        # Keep the signed standard fields in the session's memory for held(), separate from
+        # the customer-specific report results shared with other hosted sessions.
+        registers = remote_catalog.register_fields(version)
+        memory[key] = (registers, time.time(), False)
+        return registers
     if local and (key in _crashed or _has_crash_marker(server, version)):
         return None
     if _build_marker(version).exists():
@@ -381,6 +393,27 @@ def held(session) -> Optional[dict]:
     if memory is not _memory:
         return _hosted_success.get(erp_fields._shared_key(session, key[1]))
     return None
+
+
+def _standard_only(session) -> bool:
+    """A hosted MyStandard session that may not run reports holds the signed STANDARD listing,
+    not the customer's own: it lacks fields the customer added (review 2026-11-26)."""
+    from .erp import MyStandardSession
+
+    if config.mode() != "hosted" or not isinstance(session, MyStandardSession):
+        return False
+    try:
+        return not session.reports_allowed()
+    except Exception:       # a failed re-login: treat as standard, so reads stay unchecked
+        return True
+
+
+def declared_for_read(session, register: str) -> Optional[dict]:
+    """declared() for a READ check. The signed standard listing checks writes only: reads on it
+    stay unchecked, exactly as with no listing (a customer-added field must still be readable)."""
+    if _standard_only(session):
+        return None
+    return declared(session, register)
 
 
 def declared(session, register: str, fetch: bool = True) -> Optional[dict]:

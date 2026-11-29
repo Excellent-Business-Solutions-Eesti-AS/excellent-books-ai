@@ -1,17 +1,35 @@
 """Shared customer claims for the three ways to use Excellent Books MCP."""
 
+from collections.abc import Mapping
+
 from .erp_fields import PROBED_VERSION as SUPPORTED_BUILD
 
 TOOLS_READ = 3
 TOOLS_WRITE = 5
-TOOLS_DESKTOP_EXTRA = 1  # hr_data_consent opens the local consent window.
+TOOLS_HOSTED_EXTRA = 1  # sign_out
 TOOLS_PLUGIN_EXTRA = 2  # hr_data_consent and open_settings (the Connect Excellent Books page).
-TESTED_CLIENT = {
-    "desktop": "Claude Desktop on Windows",
+_TESTED_CLIENT_BY_MODE = {
     "local": "Claude Code",
     "hosted": "claude.ai",
-    "plugin": "Codex desktop app on Windows",
 }
+
+
+class _TestedClients(Mapping[str, str]):
+    def __getitem__(self, mode: str) -> str:
+        if mode == "plugin":
+            from . import apps
+
+            return apps.text("tested_client")
+        return _TESTED_CLIENT_BY_MODE[mode]
+
+    def __iter__(self):
+        return iter((*_TESTED_CLIENT_BY_MODE, "plugin"))
+
+    def __len__(self):
+        return len(_TESTED_CLIENT_BY_MODE) + 1
+
+
+TESTED_CLIENT = _TestedClients()
 WHOSE_RIGHTS = "your own Excellent Books user"
 
 # Task 52 review fixes (Sol part B and Astra's blind read, 2026-11-20): one wording per promise,
@@ -37,6 +55,13 @@ CHAT_APPROVAL_ET = (  # Kaupo approved this wording on 2026-11-23
     "kirjas enne, kui vastate. Teie tehisintellekt edastab selle vastuse ja ühendus ei saa "
     "kontrollida, kas vastus tuli Teilt."
 )
+HOSTED_APPROVAL = (
+    "Chat approval is off by default, so you approve changes on the approval page unless you "
+    "switch it on at sign-in and say yes in the chat."
+)
+HOSTED_APPROVAL_ET = (  # Kaupo approved this wording on 2026-11-26
+    'Vestluses kinnitamine on vaikimisi välja lülitatud, seega kinnitate muudatusi kinnitamise '
+    'lehel, kui Te just ei lülita seda sisselogimisel sisse ega ütle vestluses „jah“.')
 AI_WITH_CONTROL = (
     "An AI with such a tool (a browser extension, computer use, or a command line as in Claude "
     "Code) acts as you and could press Approve too; the connector cannot tell its click from yours."
@@ -94,9 +119,9 @@ SECRETS_SCOPE = (
 
 def tool_count(mode: str, writes: bool) -> int:
     """Count the tools listed for the mode and its write switch."""
-    if mode not in TESTED_CLIENT:
+    if mode != "plugin" and mode not in _TESTED_CLIENT_BY_MODE:
         raise ValueError(f"unknown connector mode: {mode!r}")
-    extra = {"desktop": TOOLS_DESKTOP_EXTRA, "plugin": TOOLS_PLUGIN_EXTRA}.get(mode, 0)
+    extra = {"hosted": TOOLS_HOSTED_EXTRA, "plugin": TOOLS_PLUGIN_EXTRA}.get(mode, 0)
     return TOOLS_READ + (TOOLS_WRITE if writes else 0) + extra
 
 
@@ -125,44 +150,46 @@ _KNOWLEDGE = (
     "report search keeps none of the question. Its web log records each request's network "
     "address, not the words."
 )
-_WHAT_LEAVES = {
-    "desktop": (
+_APP_DISCLOSURE_EN = {
+    "claude-desktop": (
         "Answers from your Excellent Books go to Claude (Anthropic) through Claude Desktop. The "
         "connector itself exchanges data from your Excellent Books only with Claude and with your "
         "own Excellent Books server (run by Excellent if Excellent hosts it). "
         + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "Claude"
     ),
-    "local": (
-        "Answers from your Excellent Books go to the AI service you connected. The connector "
-        "itself exchanges data from your Excellent Books only with that service and with your own "
-        "Excellent Books server (run by Excellent if Excellent hosts it). "
-        + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "your AI"
-    ),
-    # The ChatGPT/Codex plugin (design 2026-11-23, Review change 6): the Desktop paragraph with
-    # OpenAI's Codex / ChatGPT as the recipient.
-    "plugin": (
+    "codex": (
         "Answers from your Excellent Books go to OpenAI's Codex / ChatGPT through the Codex app on "
         "this computer. The connector itself exchanges data from your Excellent Books only with "
         "OpenAI's Codex / ChatGPT and with your own Excellent Books server (run by Excellent if "
         "Excellent hosts it). "
         + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "Codex"
     ),
+}
+
+_WHAT_LEAVES = {
+    "local": (
+        "Answers from your Excellent Books go to the AI service you connected. The connector "
+        "itself exchanges data from your Excellent Books only with that service and with your own "
+        "Excellent Books server (run by Excellent if Excellent hosts it). "
+        + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "your AI"
+    ),
     "hosted": (
-        "Your sign-in details go to Excellent's hosted connector, which uses them to sign in to "
-        "Excellent Books. Your password is used for that sign-in only and is not stored by the "
-        "hosted connector. Tool requests from your connected AI provider and answers from your "
+        # Plain wording approved by Kaupo 2026-11-27 ("be more general for random customers").
+        "You sign in with MyStandard. Excellent never sees your Books password. You stay signed "
+        "in until you sign out. To sign out, tell your AI: \u201cSign me out of Excellent "
+        "Books.\u201d Removing the connector from your AI app alone does not sign you out. If you "
+        "do not use it for 30 days, you are signed out automatically. Tool requests "
+        "from your connected AI provider and answers from your "
         "Excellent Books pass through the hosted connector; Claude at claude.ai is the AI client "
         "it is tested with. " + _KNOWLEDGE % "your AI"
     ),
 }
 
 
-# Task 53: the Desktop paragraph in Estonian, the same promises as the English one above, nothing
-# added or softened (the Estonian consent page shows it; Kaupo reads it before release). Only Desktop
-# has an Estonian page text: the developer ZIP's setup is English, hosted is a draft (Task 48).
+# Estonian disclosure paragraphs for the Connect page.
 # "1000" is how Estonian writes 1,000. Checked with the Estonian NLP tools 2026-11-19.
-_WHAT_LEAVES_ET = {
-    "desktop": (
+_APP_DISCLOSURE_ET = {
+    "claude-desktop": (
         "Vastused Teie Excellent Booksist liiguvad Claude Desktopi kaudu Claude'ile (Anthropic). "
         "Ühendus ise vahetab Teie Excellent Booksi andmeid ainult Claude'iga ja Teie enda "
         "Excellent Booksi serveriga (mida haldab Excellent, kui Excellent seda majutab). "
@@ -182,26 +209,33 @@ _WHAT_LEAVES_ET = {
 }
 
 
-def _plugin_et() -> str:
-    """The ChatGPT/Codex plugin's Estonian paragraph: the Desktop one with OpenAI's Codex as the
+def _codex_et() -> str:
+    """The Codex app's Estonian paragraph: the Claude wording with OpenAI's Codex as the
     recipient, three replacements and nothing else (slice 3). Approved by Kaupo 2026-11-24."""
-    text = _WHAT_LEAVES_ET["desktop"]
+    text = _APP_DISCLOSURE_ET["claude-desktop"]
     for old, new in (("liiguvad Claude Desktopi kaudu Claude'ile (Anthropic)",
                       "liiguvad Codexi rakenduse kaudu OpenAI-le"),
                      ("ainult Claude'iga", "ainult OpenAI-ga"),
                      ("võib Claude saata", "võib Codex saata")):
         if text.count(old) != 1:
-            raise RuntimeError("the Desktop Estonian paragraph changed: redo the plugin text")
+            raise RuntimeError("the Claude Estonian paragraph changed: redo the Codex text")
         text = text.replace(old, new)
     return text
 
 
-_WHAT_LEAVES_ET["plugin"] = _plugin_et()
+_APP_DISCLOSURE_ET["codex"] = _codex_et()
+_DISCLOSURE_BY_APP = {
+    app: {"en": text, "et": _APP_DISCLOSURE_ET[app]} for app, text in _APP_DISCLOSURE_EN.items()
+}
 
 
 def what_leaves(mode: str, language: str = "en") -> str:
     """Return the data disclosure paragraph for the selected mode (and language)."""
-    texts = _WHAT_LEAVES if language == "en" else _WHAT_LEAVES_ET if language == "et" else {}
+    if mode == "plugin" and language in ("en", "et"):
+        from . import apps
+
+        return apps.text("disclosure", language)
+    texts = _WHAT_LEAVES if language == "en" else {}
     try:
         return texts[mode]
     except KeyError:

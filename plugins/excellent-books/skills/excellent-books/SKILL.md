@@ -19,6 +19,8 @@ works (menus, settings, manuals), use the Excellent Knowledge tools if they are 
 
 ## How to answer
 
+With several companies, name it per reply or ask which, listing names.
+
 1. The answer first: the number, the list or the yes/no they asked for.
 2. Then where it comes from, in one short line: the company, the period, the currency and
    the source (the report or register the tool read).

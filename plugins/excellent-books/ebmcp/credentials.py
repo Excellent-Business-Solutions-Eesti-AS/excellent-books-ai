@@ -33,6 +33,7 @@ CONFIG_KEYS = (
     "EBMCP_API_BASE",
     "EBMCP_SERVER_URL",
     "EBMCP_COMPANY",
+    "EBMCP_COMPANIES",
     "EBMCP_USER",
     "EBMCP_PASSWORD",
     "EBMCP_PORT",
@@ -58,6 +59,10 @@ CONFIG_KEYS = (
     "EBMCP_HOSTED_REDIRECTS",
     "EBMCP_HOSTED_LOG_SERVERS",
     "EBMCP_HOSTED_DEV",
+    "STANDARDID_CLIENT_ID",
+    "STANDARDID_CLIENT_SECRET",
+    "EBMCP_HOSTED_TOKEN_KEY",
+    "EBMCP_HOSTED_REPORT_BUILDS",
     "OIDC_TENANT_ID",
     "OIDC_CLIENT_ID",
     "OIDC_CLIENT_SECRET",
@@ -99,29 +104,23 @@ def contains_config(payload) -> bool:
 
 _REFUSED = ("%s was given a value that assigns one of this connector's configuration keys, so it "
             "was refused before anything was written. ")
-# Per package (Task 51): a Desktop user has no `.env` or terminal; a hosted user signs in on the
-# connector's own page and has neither.
+# The ZIP, Connect page and hosted sign-in each have their own configuration instructions.
 _WHERE = {
     "local": ("Configuration belongs only in the `.env` file beside the connector, never in a "
               "tool argument and never in the conversation. If a password has been pasted into "
               "this chat, deleting the message is not enough — rotate it. To set the connector up "
               "without typing a password into a chat window at all, the person can run "
               "`python -m ebmcp.setup` in their own terminal."),
-    "desktop": ("Configuration belongs only in Claude Desktop > Settings > Extensions > Excellent "
-                "Books, never in a tool argument and never in the conversation. If a password has "
-                "been pasted into this chat, deleting the message is not enough — rotate it in "
-                "Excellent Books and enter the new one in those settings."),
-    "plugin": ("The connection settings belong only on this connector's Connect Excellent Books "
-               "page on the person's computer (they ask for Excellent Books settings, or you call "
+    "plugin": ("The connection settings belong only on this connector's {connect_page} "
+               "on the person's computer (they ask for Excellent Books settings, or you call "
                "open_settings), never in a tool argument and never in the conversation. If a "
                "password has been pasted into this chat, deleting the message is not enough — "
                "rotate it in Excellent Books and enter the new one on that page."),
-    "hosted": ("The Books user and password are typed only on this connector's Excellent Books "
-               "sign-in page, never in a tool argument and never in the conversation; never ask "
-               "for the password in the chat. If a password has been pasted into this chat, "
-               "deleting the message is not enough — rotate it in Excellent Books, then sign in "
-               "again with the new one: disconnect and connect this connector again in the AI "
-               "client."),
+    "hosted": ("Never ask for credentials in the chat or pass them into a tool. To sign in "
+               "again, the person disconnects and connects this connector again in their AI "
+               "client and signs in with MyStandard on the Excellent Books sign-in page. "
+               "No Books password is needed. If a Books password has been pasted into this "
+               "chat, tell the person to rotate it in Excellent Books."),
 }
 # No package's steps when the mode cannot be told (Task 51 review SHOULD 3).
 _NEUTRAL = ("Keep connector credentials out of tool arguments and chat. Rotate any password "
@@ -142,5 +141,9 @@ def refusal(tool: str, mode: str | None = None) -> dict:
             mode = config.mode()
         except config.ConfigError:
             mode = None
-    return {"error": "looks_like_configuration",
-            "why": _REFUSED % tool + _WHERE.get(mode, _NEUTRAL)}
+    where = _WHERE.get(mode, _NEUTRAL)
+    if mode == "plugin":
+        from . import apps
+
+        where = apps.format_text(where)
+    return {"error": "looks_like_configuration", "why": _REFUSED % tool + where}

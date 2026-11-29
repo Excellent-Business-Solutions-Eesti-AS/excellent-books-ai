@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import zlib
@@ -72,6 +73,9 @@ PUBLIC_KEYS = {
     "kaia-2026-10": "0kMs1xq0+1k/hNnPY8s8o9ddE5H0ZpmzTnephLmIGNw=",  # Kaia signs her own catalogue changes (Kaupo, 2026-10-19)
 }
 SIGNED_PREFIX = b"excellent-books-catalog/1:"
+REGISTER_FIELDS_FORMAT = 1
+REGISTER_FIELDS_PREFIX = b"excellent-books-register-fields/1:"
+REGISTER_FIELDS_MAX_BYTES = 8 * 1024 * 1024
 
 # Evidence (source files, manual pages) is the knowledge repo's own; it never travels, nor the
 # run metadata tied to development (Kaia, 14.10: test servers, people, dates of measuring runs).
@@ -109,6 +113,8 @@ _held: Optional[Catalogue] = None
 _failed_at: Optional[float] = None
 _target_hash: Optional[str] = None
 _lock = threading.Lock()
+_field_listings: dict[str, tuple[Optional[dict], float]] = {}
+_field_listings_lock = threading.Lock()
 
 
 # -- the payload: built by the knowledge server, checked here ------------------------------------
@@ -139,10 +145,13 @@ def _plain(value):
     return value
 
 
-def content_hash(reports: dict, registers: dict) -> str:
-    text = json.dumps({"reports": reports, "registers": registers}, sort_keys=True,
-                      ensure_ascii=False, separators=(",", ":"))
+def _content_hash(content: dict) -> str:
+    text = json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def content_hash(reports: dict, registers: dict) -> str:
+    return _content_hash({"reports": reports, "registers": registers})
 
 
 def _served(entry: dict) -> dict:
@@ -162,9 +171,9 @@ def payload(reports: dict, registers: dict, version: str) -> dict:
             "reports": reports, "registers": registers}
 
 
-def signed_message(digest: str) -> bytes:
+def signed_message(digest: str, *, prefix: bytes = SIGNED_PREFIX) -> bytes:
     """What the signature covers: the content hash, under a prefix of its own."""
-    return SIGNED_PREFIX + digest.encode("ascii")
+    return prefix + digest.encode("ascii")
 
 
 def sign(body: dict, private_key, key_id: str) -> dict:
@@ -174,7 +183,7 @@ def sign(body: dict, private_key, key_id: str) -> dict:
                                  "value": base64.b64encode(value).decode("ascii")})
 
 
-def _check_signature(body: dict) -> None:
+def _check_signature(body: dict, *, prefix: bytes = SIGNED_PREFIX) -> None:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     signature = body.get("signature")
@@ -184,7 +193,7 @@ def _check_signature(body: dict) -> None:
         public = Ed25519PublicKey.from_public_bytes(
             base64.b64decode(PUBLIC_KEYS[signature["key_id"]]))
         public.verify(base64.b64decode(str(signature.get("value")), validate=True),
-                      signed_message(body["sha256"]))
+                      signed_message(body["sha256"], prefix=prefix))
     except (InvalidSignature, ValueError, TypeError):
         raise ValueError("the signature does not match the content") from None
 
@@ -323,23 +332,90 @@ def _cache_file(version: str) -> Path:
     return _cache_dir() / ("%s.json" % slug)
 
 
-def _save(raw: bytes, version: str) -> None:
-    """Whole or not at all; older versions beyond KEEP go."""
-    path = _cache_file(version)
+def _replace_cache_file(path: Path, raw: bytes) -> bool:
+    """A whole verified body, or the previous file if it could not be replaced."""
     part = path.with_suffix(".%d.part" % os.getpid())
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         part.write_bytes(raw)
         os.replace(part, path)
-        os.utime(path)
-        for old in sorted(path.parent.glob("*.json"), key=lambda p: p.stat().st_mtime,
-                          reverse=True)[KEEP:]:
-            old.unlink()
     except OSError:         # a read-only install still has the copy in memory
         try:
             part.unlink()
         except OSError:
             pass
+        return False
+    return True
+
+
+def _save(raw: bytes, version: str) -> None:
+    """Whole or not at all; older versions beyond KEEP go."""
+    path = _cache_file(version)
+    if _replace_cache_file(path, raw):
+        try:
+            os.utime(path)
+            for old in sorted(path.parent.glob("*.json"), key=lambda p: p.stat().st_mtime,
+                              reverse=True)[KEEP:]:
+                old.unlink()
+        except OSError:
+            pass
+
+
+def _verified_register_fields(raw: bytes, build: str) -> dict:
+    body = json.loads(raw.decode("utf-8"))
+    if (not isinstance(body, dict) or type(body.get("format")) is not int
+            or body["format"] != REGISTER_FIELDS_FORMAT or body.get("build") != build):
+        raise ValueError("wrong register field listing format or build")
+    registers = body.get("registers")
+    if not isinstance(registers, dict):
+        raise ValueError("missing registers")
+    if body.get("sha256") != _content_hash({"build": build, "registers": registers}):
+        raise ValueError("sha256 does not match the register field listing")
+    _check_signature(body, prefix=REGISTER_FIELDS_PREFIX)
+    return registers
+
+
+def _load_register_fields(address: str, build: str) -> tuple[Optional[dict], str]:
+    path = config.data_dir() / ".cache" / "register-fields-signed" / f"{build}.json"
+    try:
+        raw = _get(address, FETCH_TIMEOUT, REGISTER_FIELDS_MAX_BYTES, what="the register field listing")
+        registers = _verified_register_fields(raw, build)
+    except Exception:       # same fallback as the catalogue: only a verified saved copy
+        try:
+            with path.open("rb") as handle:
+                raw = handle.read(REGISTER_FIELDS_MAX_BYTES + 1)
+            _too_big(len(raw), REGISTER_FIELDS_MAX_BYTES, "the register field listing")
+            return _verified_register_fields(raw, build), "cache"
+        except Exception:
+            return None, "unavailable"
+    _replace_cache_file(path, raw)
+    return registers, "fetched"
+
+
+def register_fields(build: str) -> Optional[dict]:
+    """The standard register fields for this exact build, verified and held per process."""
+    try:
+        address = config.register_fields_url(build)
+    except (OSError, ValueError):
+        return None
+    with _field_listings_lock:
+        held, retry_at = _field_listings.get(build, (None, 0))
+        if held is not None or time.monotonic() < retry_at:
+            return held
+        # Claimed before the fetch: other callers get None at once instead of waiting up to 60 s
+        # behind a slow knowledge server (review S2, 2026-11-26).
+        _field_listings[build] = (None, time.monotonic() + RETRY_AFTER)
+    try:
+        registers, outcome = _load_register_fields(address, build)
+    except Exception:
+        registers, outcome = None, "unavailable"
+    with _field_listings_lock:
+        # A slow failed fetch never overwrites a success another caller stored meanwhile.
+        if registers is not None or _field_listings.get(build, (None, 0))[0] is None:
+            _field_listings[build] = (registers, time.monotonic() + RETRY_AFTER)
+        registers = _field_listings[build][0]
+    sys.stderr.write(f"ebmcp: signed register field listing {outcome}\n")
+    return registers
 
 
 def _cached():
@@ -405,12 +481,37 @@ def _from_cache() -> Optional[Catalogue]:
     return next((held for held in _cached() if control.catalogue_allowed(held.sha256)), None)
 
 
+CONTROL_RECHECK = 300.0     # an unlisted catalogue asks for the control file at most this often
+_control_asked_at = 0.0
+
+
+def _reread_control(control) -> None:
+    global _control_asked_at
+    if time.time() - _control_asked_at < CONTROL_RECHECK:
+        return
+    # Within what the call has left (a Desktop call's budget, control._catch_up_timeout); with no
+    # time left nothing is asked and the five minutes do not start (Sol review of 4714edf3).
+    timeout = control._catch_up_timeout(5.0)
+    if not timeout:
+        return
+    _control_asked_at = time.time()
+    try:
+        control.load(timeout)
+    except Exception:       # offline, a bad file: the list held stays, and the catalogue unused
+        pass
+
+
 def _load() -> Optional[Catalogue]:
     from . import control
     unlisted = frozenset()
     try:
         raw = _get(url(), FETCH_TIMEOUT)
         held = validate(json.loads(raw))
+        if not control.catalogue_allowed(held.sha256):
+            # A signed catalogue the list does not know usually means the LIST is old: the control
+            # file is re-read every 55-65 minutes, a new catalogue is served at once (the live door
+            # refused every read for five minutes on 2026-11-28). Ask for the list once, then decide.
+            _reread_control(control)
         if not control.catalogue_allowed(held.sha256):
             # Signed but not listed: not used, but its do-not-run names only add refusals.
             unlisted = held.do_not_run_names
@@ -454,9 +555,13 @@ def current() -> Optional[Catalogue]:
         loaded = _load()
         if loaded is not None:
             _held = loaded
+        # _load may have re-read the control file: the catalogue kept from before is judged by
+        # the list and the stops as they are NOW, in this same call (Sol review of 4714edf3).
+        if _held is not None and not control.catalogue_allowed(_held.sha256):
+            _held = None
         _failed_at = (None if _held is not None and (preferred is None or _held.sha256 == preferred)
                       else time.time())
-        return _held
+        return None if control.may_read() is not None else _held
 
 
 def use(body, source: str = "fetched") -> Catalogue:
@@ -467,8 +572,9 @@ def use(body, source: str = "fetched") -> Catalogue:
 
 
 def forget() -> None:
-    global _held, _failed_at, _target_hash
-    _held, _failed_at, _target_hash = None, None, None
+    global _held, _failed_at, _target_hash, _control_asked_at
+    _held, _failed_at, _target_hash, _control_asked_at = None, None, None, 0.0
+    _field_listings.clear()
 
 
 def warm():

@@ -13,24 +13,23 @@ on GET and Origin on POST, no-store, frame denial. On top of those:
 - Save, options and Forget hold the settings lock (config.plugin_settings_locked) from the stale
   check through the test sign-in to the last write: a form drawn from an older revision is refused
   before any request, and no other save or Forget lands in between (MUST 2 and 3).
-- The consent is the box ticked in THIS post, for the text this form drew, and it is for the
-  connection named in this post (customer test 2026-11-24: one Save is enough). The page's script
-  clears the box when a destination field changes, so the tick is given after the edit. Saving
-  the saved connection again needs no tick while its consent is on record.
+- The consent covers the server and login named in this post. A tick accepts the text this form
+  drew. The page clears the box when the server or user changes. Editing companies keeps consent.
 - Save records the consent FIRST, then the settings; a failed settings write takes a NEW consent
   back. Forget writes its tombstone first (one atomic write: the login is gone, the revision goes
   on), then writes the withdrawal for every id the old login had, without reading the consent
   store first (recheck, MUST 3 and NEW MUST 2).
-- An empty password keeps the saved one ONLY while the server root, company and user are exactly
-  the saved ones; otherwise nothing is sent anywhere (MUST 1: the stored root is the root that
-  passed sign-in, compared without cleaning it again).
-- The test sign-in is one Basic login (no redirect, HTTPS verified, https addresses only), then
-  one read on its HSESSION cookie, also without redirects, both inside one total deadline. A
-  failure saves nothing and is shown as a fixed text by category, never Books' words.
+- An empty password keeps the saved one only for the saved server root and case-folded user.
+  The stored root is the root that passed sign-in, compared without cleaning it again.
+- The test sign-in uses one Basic login and one HSESSION read per company (no redirects,
+  verified HTTPS), under one total deadline. A failure saves nothing and is shown as fixed
+  text by category, never Books' words.
 - The password is never drawn back into the page, logged or kept outside the settings file.
 """
 from base64 import b64encode
+from dataclasses import replace
 from hashlib import sha256
+from itertools import zip_longest
 import json
 import re
 import secrets
@@ -40,23 +39,28 @@ import urllib.error
 from urllib.parse import parse_qs, urlsplit
 
 from . import config, consent, erp, page_texts
-from .approval_page import _CSP, _STYLE, _equal, _text
+from .approval_page import (
+    _LOCAL_CSP, _LOCAL_END, _STATUS_ICON, _equal, _page_start, _text, company_display_name,
+)
 
 
 SIGN_IN_TIMEOUT = 20.0        # one socket operation of the test sign-in
-SIGN_IN_DEADLINE = 25.0       # the whole test sign-in, login and cookie read (recheck, point 8)
+# Keep 25 s for the first login and read, and add 5 s of shared time per extra company.
+# Cap at 40 s to leave time to finish the response and release the settings lock (45 s
+# for a competing POST, 60 s for a duplicate Save).
+SIGN_IN_DEADLINE = 25.0
+SIGN_IN_EXTRA_COMPANY_SECONDS = 5.0
+SIGN_IN_MAX_DEADLINE = 40.0
 SAVE_WAIT_SECONDS = 60       # how long a double submit waits for the first Save's answer
 LOCK_WAIT_SECONDS = 45       # how long a POST waits for another save's settings lock
 FORMS_KEPT = 8               # drawn forms per page whose tokens still work
 # The release scan reads a quoted password key followed by ":" as a hard-coded value.
 _PASSWORD_KEY = config.PLUGIN_REQUIRED[-1]
 
-# One inline script, allowed by its hash only: the copy buttons, the live destination line, and,
-# when the destination changes, clearing the password (a browser may fill the saved one in) and
-# the consent box (the yes was for the connection shown before), and showing the box where the
-# consent on record was shown. An error message takes the focus. Without the script the page
-# still works: the texts stay selectable, the saved destination is drawn, and a changed
-# connection without a tick is answered with a page that shows the box.
+# The hashed script handles copy, the consultant request, company rows and the live destination.
+# Server and user edits clear the password and reset the consent box; company edits keep it
+# (one consent per server and user, Kaupo 2026-11-25). An error message takes the focus. Without the script, the request text, consent
+# box and one empty company row are available on the form.
 SCRIPT = (
     "document.querySelectorAll('button[data-copy]').forEach(function(b){"
     "b.hidden=false;b.addEventListener('click',function(){"
@@ -65,6 +69,11 @@ SCRIPT = (
     "function ok(){if(s){s.hidden=false;}}"
     "if(navigator.clipboard){navigator.clipboard.writeText(t.value).then(ok,function(){"
     "t.select();});}else{t.select();}});});"
+    "var requestToggle=document.getElementById('request-toggle'),"
+    "requestHelp=document.getElementById('request-help');"
+    "if(requestToggle&&requestHelp){requestToggle.hidden=false;requestHelp.hidden=true;"
+    "requestToggle.addEventListener('click',function(){requestHelp.hidden=!requestHelp.hidden;"
+    "requestToggle.setAttribute('aria-expanded',String(!requestHelp.hidden));});}"
     "var f=document.getElementById('server'),d=document.getElementById('dest-host'),"
     "p=document.getElementById('dest'),w=document.getElementById('password'),"
     "g=document.getElementById('gdpr');"
@@ -74,28 +83,96 @@ SCRIPT = (
     "d.textContent=h;p.hidden=!h;});}"
     "var b=document.getElementById('gdpr-box'),c=document.getElementById('consent-given'),"
     "t=document.getElementById('consent-text');"
-    "['server','company','user'].forEach(function(n){var e=document.getElementById(n);"
-    "if(e){e.addEventListener('input',function(){"
-    "if(w){w.value='';}if(g){g.checked=false;}"
-    "if(b){b.hidden=false;}if(c){c.hidden=true;}if(t){t.open=true;}});}});"
+    "if(b){b.hidden=true;}"
+    "function resetConsent(){if(g){g.checked=false;}"
+    "if(b){b.hidden=false;}if(c){c.hidden=true;}if(t){t.open=true;}}"
+    "['server','user'].forEach(function(n){var e=document.getElementById(n);"
+    "if(e){e.addEventListener('input',function(){if(w){w.value='';}resetConsent();});}});"
+    "var rows=document.getElementById('company-rows'),add=document.querySelector('[data-company-add]');"
+    "if(rows&&add){"
+    "var last=rows.lastElementChild;"
+    "if(rows.children.length>1&&!Array.from(last.querySelectorAll('input')).some(function(input){"
+    "return input.value.trim();})&&!last.querySelector('[aria-invalid]')){last.remove();}"
+    "function labelRemoveButtons(){"
+    "rows.querySelectorAll('[data-company-remove]').forEach(function(button,index){"
+    "button.setAttribute('aria-label',button.getAttribute('data-company-remove')+' '+(index+1));"
+    "button.hidden=false;});}"
+    "labelRemoveButtons();"
+    "add.hidden=false;"
+    "add.addEventListener('click',function(){"
+    "var spare=Array.from(rows.querySelectorAll('input[name=company_number]')).find(function(input){"
+    "return !input.value.trim();});"
+    "if(spare){spare.focus();return;}"
+    "var maxRows=rows.dataset&&Number(rows.dataset.maxRows);"
+    "if(maxRows&&rows.children.length>=maxRows){return;}"
+    "var row=rows.lastElementChild.cloneNode(true);if(row.classList){row.classList.remove('failed');}"
+    "row.querySelectorAll('input').forEach(function(input){"
+    "input.defaultValue='';input.value='';input.removeAttribute('aria-invalid');"
+    "input.setAttribute('aria-describedby','company-hint');});"
+    "rows.appendChild(row);labelRemoveButtons();row.querySelector('input').focus();});"
+    "rows.addEventListener('click',function(event){"
+    "if(!event.target.matches('[data-company-remove]')){return;}"
+    "var row=event.target.parentElement,inputs=Array.from(row.querySelectorAll('input'));"
+    "var next=row.nextElementSibling||row.previousElementSibling;"
+    "if(next){row.remove();labelRemoveButtons();next.querySelector('input').focus();}"
+    "else{inputs.forEach(function(input){input.value='';});inputs[0].focus();}});}"
     "var m=document.getElementById('msg');"
     "if(m&&m.getAttribute('role')==='alert'){m.focus();}")
 _SCRIPT_HASH = b64encode(sha256(SCRIPT.encode("utf-8")).digest()).decode("ascii")
-CSP = _CSP.replace("default-src 'none';",
-                   "default-src 'none'; script-src 'sha256-%s';" % _SCRIPT_HASH)
+CSP = _LOCAL_CSP.replace("default-src 'none';",
+                        "default-src 'none'; script-src 'sha256-%s';" % _SCRIPT_HASH)
 
-_EXTRA_STYLE = (
-    "input[type=text],input[type=password],textarea{width:100%;box-sizing:border-box;"
-    "font:inherit;padding:.5rem;margin-top:.2rem}"
-    "textarea{min-height:9rem}.hint{color:#333;font-size:.95rem;margin:.2rem 0}"
-    "label.tick{display:flex;gap:.5rem;align-items:center;min-height:44px}"
-    "label.tick input{flex:none;width:1.25rem;height:1.25rem;margin:0}"
-    ".consent{border:1px solid #777;padding:.2rem .8rem;margin:1rem 0}"
-    ".dest{overflow-wrap:anywhere}nav p{margin:0}"
-    # Touch targets at least 44 px high at phone width (customer test 2026-11-24).
-    "nav a{display:inline-block;min-height:44px;line-height:44px;padding:0 .5rem}"
-    "input[type=text],input[type=password],button{min-height:44px}"
-    "summary{min-height:44px;box-sizing:border-box;padding:.65rem 0}")
+_EXTRA_STYLE = """
+.lang {display:flex; flex-wrap:wrap; gap:.25rem; padding:3px; border:1px solid var(--lb);
+       border-radius:999px; background:#fff}
+.lang a {display:inline-flex; align-items:center; justify-content:center; min-height:44px;
+         min-width:44px; padding:0 .9rem; border-radius:999px; color:var(--dk);
+         text-decoration:none; font-weight:700}
+.lang a[aria-current] {background:var(--dk); color:#fff}
+.lang a:hover {text-decoration:underline}
+.field,.companies {margin:0 0 1.15rem}
+.field label,.companies legend {margin:0 0 .3rem}
+.hint {display:block; color:var(--muted); font-size:.98rem; margin:.3rem 0 0}
+.tip {background:var(--lb); border-radius:8px; padding:.55rem .75rem; color:var(--dk)}
+.connection-summary p {margin:0; font-weight:700}
+.companies {border:0; padding:0}
+.companies legend {padding:0}
+.company-head,.company-row {
+  display:grid; grid-template-columns:minmax(0,min(30%,6.5rem)) minmax(0,1fr) 48px;
+  gap:.5rem; align-items:center;
+}
+.company-head {color:var(--muted); font-size:.95rem; margin:0 0 .2rem}
+.company-row {margin:0 0 .5rem}
+.company-row.failed input[name=company_number] {border-color:var(--err)}
+.company-row button {width:100%; padding:0; border-color:var(--line); font-size:1.4rem}
+.company-row button:hover {border-color:var(--err); color:var(--err)}
+[data-company-add] {width:100%; margin-top:.1rem; background:var(--lb); border:1px dashed var(--bb)}
+[data-company-add]:hover {border-style:solid}
+.consent .tick {margin-top:1rem}
+.scrolltext {max-height:12.5rem; overflow:auto; background:#fff; border-radius:8px;
+             padding:.8rem 1rem; font-size:1rem}
+.scrolltext p {margin:0 0 .6rem}
+.scrolltext p:last-child {margin-bottom:0}
+.switch {display:flex; gap:.9rem; align-items:flex-start; min-height:44px;
+         padding:.6rem 0; cursor:pointer}
+.switch input {
+  appearance:none; flex:none; width:46px; height:28px; margin:.1rem 0 0;
+  border-radius:999px; background:var(--line); position:relative; cursor:pointer;
+}
+.switch input::after {content:""; position:absolute; top:3px; left:3px; width:22px; height:22px;
+                      border-radius:50%; background:#fff}
+.switch input:checked {background:var(--dk)}
+.switch input:checked::after {left:21px}
+.switch .hint {font-weight:400; margin:0}
+@media (max-width:30rem) {
+  .company-head,.company-row {grid-template-columns:minmax(0,min(30%,5rem)) minmax(0,1fr) 44px}
+  .scrolltext {max-height:none}
+}
+@media (forced-colors:active) {
+  .switch input {appearance:auto}
+  .switch input::after {content:none}
+}
+"""
 
 # What "Copy support details" may say: the version, the build, the last step and the failure
 # category of this connector process. No host, user, password or Books text ever goes in. The
@@ -174,8 +251,8 @@ def _cookie_read(session, timeout):
 def sign_in_test(cfg, deadline=None):
     """One Basic login without redirects, then one read on its HSESSION cookie. Returns
     (category, build): category None when it worked, else one of credentials, company_missing,
-    unreachable, not_books, rest_off, control_unreachable, unavailable. Never raises; never keeps
-    the password.
+    unreachable, not_books, rest_off, control_unreachable, unavailable. A CompanyAccessError
+    is passed to the caller so it can name the company. No failure keeps the password.
     `deadline`: a time.monotonic() value both requests' timeouts stay inside."""
     from . import control
 
@@ -205,6 +282,8 @@ def sign_in_test(cfg, deadline=None):
         return _category(exc.code), None
     except erp.SignInAgain:
         return "credentials", None
+    except erp.CompanyAccessError:
+        raise
     except (erp.RedirectRefused, erp.ErpError):
         return "not_books", None
     except (urllib.error.URLError, OSError, TimeoutError):
@@ -219,20 +298,69 @@ def sign_in_test(cfg, deadline=None):
     return None, (build if isinstance(build, str) and _BUILD.fullmatch(build) else None)
 
 
+def _signs_in_elsewhere(cfg, deadline):
+    """Whether the same login signs in to the next listed company. Called only after the first
+    company refused it: ONE more Basic login, so a typo costs two failed logins however many
+    companies are listed (a lockout or fail2ban in front of Books counts them; Kaia's review of
+    PR #5). A user outside the first two listed companies is told the password is wrong."""
+    if time.monotonic() >= deadline:
+        return False
+    try:
+        category, _build = sign_in_test(cfg.for_company(cfg.companies[1].number), deadline)
+    except erp.CompanyAccessError:
+        return False
+    if time.monotonic() >= deadline:
+        return False                         # a late answer does not count
+    return category is None
+
+
 def _sign_in_within_deadline(cfg):
-    """sign_in_test with a total deadline (recheck, point 8): it runs in its own thread, and when
-    the deadline passes the answer is "unreachable" and its late result is thrown away. The
-    thread holds no lock and writes nothing, so the settings lock is released on this path too."""
-    box = {}
-    deadline = time.monotonic() + SIGN_IN_DEADLINE
+    """Test each company under the same deadline. The worker holds no lock and writes nothing,
+    so if a server stalls the settings lock is released and the late result is discarded."""
+    budget = min(SIGN_IN_DEADLINE + SIGN_IN_EXTRA_COMPANY_SECONDS * (len(cfg.companies) - 1),
+                 SIGN_IN_MAX_DEADLINE)
+    deadline = time.monotonic() + budget
+    timed_out = ("company_timeout", None, cfg.companies[0].number)
+    result = None
+
+    def _set_timed_out(value):
+        nonlocal timed_out
+        timed_out = value
 
     def run():
-        box["result"] = sign_in_test(cfg, deadline)
+        nonlocal timed_out, result
+        build = None
+        for earlier, company in enumerate(cfg.companies):
+            number = company.number
+            timed_out = ("company_timeout_after_sign_in" if earlier else "company_timeout",
+                         None, number)
+            if time.monotonic() >= deadline:
+                return
+            try:
+                category, company_build = sign_in_test(cfg.for_company(number), deadline)
+            except erp.CompanyAccessError as exc:
+                category, company_build, number = "company_access", None, exc.company
+            if time.monotonic() >= deadline:
+                return
+            if category is not None:
+                if earlier and category == "credentials":
+                    category = "company_access"
+                elif category == "credentials" and len(cfg.companies) > 1:
+                    # If the next company stalls, the answer is this refusal.
+                    _set_timed_out(("credentials", None, number))
+                    if _signs_in_elsewhere(cfg, deadline):
+                        # A non-global user outside this company gets a wrong password's answer
+                        # (probe 2026-11-25): the login works elsewhere, so name the company.
+                        category = "company_access"
+                result = (category, None, number)
+                return
+            build = build or company_build
+        result = (None, build, None)
 
     worker = threading.Thread(target=run, name="ebmcp-settings-sign-in", daemon=True)
     worker.start()
-    worker.join(SIGN_IN_DEADLINE)
-    return box.get("result", ("unreachable", None))
+    worker.join(max(0, deadline - time.monotonic()))
+    return result or timed_out
 
 
 # -- drawing the page ---------------------------------------------------------------------------
@@ -293,7 +421,7 @@ def _keep_result(authority, token, result):
 
 
 def _copy(language):
-    return page_texts.SETTINGS_TEXTS[language]
+    return page_texts.settings_texts(language)
 
 
 def _language(handler, authority, query=""):
@@ -315,43 +443,54 @@ def _host(address):
         return ""
 
 
-def _identity(server, company, user):
-    """The connection a page shows, compared with the saved one: the server root, the company
-    number and the user case-folded like config.connection_id (Books logins are
-    case-insensitive). An address or company that does not parse is compared as typed. None when
-    all three are empty."""
-    server, company, user = server.strip(), company.strip(), user.strip()
-    if not (server or company or user):
-        return None
+def _company_numbers(companies):
+    return frozenset(company.number for company in companies)
+
+
+def _login_identity(server, user):
+    """Compare the server root, company numbers and case-folded user like connection_id."""
+    server = server.strip()
     try:
         root = config.plugin_server_root(server)
     except config.ConfigError:
         root = "typed:" + server
+    return root, user.strip().casefold()
+
+
+def _saved_companies(values):
     try:
-        number = str(config._company_number(company))
-    except config.ConfigError:
-        number = "typed:" + company
-    return (root, number, user.casefold())
+        return config._plugin_companies(values)
+    except (KeyError, ValueError):
+        return ()
+
+
+def _saved_config(values):
+    """The saved identity without its password, or None when the file names none."""
+    try:
+        return config.Config(
+            api_base=config.plugin_api_base(values), user=values["EBMCP_USER"], password="",
+            companies=config._plugin_companies(values))
+    except (KeyError, ValueError):
+        return None
 
 
 def _connection(values):
     """The saved connection's id, or None when the file names none."""
     try:
-        return config.connection_id(config.Config(
-            api_base=config.plugin_api_base(values), user=values["EBMCP_USER"], password=""))
-    except (KeyError, config.ConfigError):
+        cfg = _saved_config(values)
+        return config.connection_id(cfg) if cfg is not None else None
+    except config.ConfigError:
         return None
 
 
-def _connections(values):
-    """Every id the saved login's consent may have been recorded under (recheck, MUST 3): the
-    current one, and for a root saved before the fix (ending in /api/<n>) the two ids the older
-    code used: the stored root as it was, and that root cleaned once."""
+def _consent_keys(values):
+    """The saved login's consent keys, including roots saved before /api/<n> cleanup."""
     found = []
     try:
         server, user = values["EBMCP_SERVER_URL"].strip(), values["EBMCP_USER"]
-        company = config._company_number(values["EBMCP_COMPANY"])
-    except (KeyError, config.ConfigError):
+        companies = config._plugin_companies(values)
+        company = companies[0].number
+    except (KeyError, ValueError):
         return found
     bases = []
     try:
@@ -368,8 +507,8 @@ def _connections(values):
         pass
     for base in bases:
         try:
-            found.append(config.connection_id(config.Config(api_base=base, user=user,
-                                                            password="")))
+            found.append(consent.key(config.Config(api_base=base, user=user, password="",
+                                                   companies=companies)))
         except config.ConfigError:
             continue
     return list(dict.fromkeys(found))
@@ -384,7 +523,7 @@ def _invalid(name, faults, hint_id=None):
 
 def _field(name, label, value, copy, *, kind="text", autocomplete="off", hint=None, faults=()):
     hint_id = f"{name}-hint"
-    parts = [f'<p><label for="{name}">{_text(copy[label])}</label>'
+    parts = [f'<p class="field"><label for="{name}">{_text(copy[label])}</label>'
              f'<input id="{name}" name="{name}" type="{kind}" value="{_text(value)}" '
              f'autocomplete="{autocomplete}" spellcheck="false"'
              + _invalid(name, faults, hint_id if hint else None) + ">"]
@@ -394,108 +533,163 @@ def _field(name, label, value, copy, *, kind="text", autocomplete="off", hint=No
     return "".join(parts)
 
 
+# A typing limit for the company name: the browser stops the typing, so a long name never pushes
+# a form past its body limit (Kaupo's live check 2026-11-26). Not checked again on the server. The
+# number has none: maxlength cuts a pasted value, and "0000012" would become company 1 (Sol).
+COMPANY_NAME_MAX = 60
+
+
+def _company_fields(rows, copy, faults, failed_company, *, max_rows=None):
+    limit = f' data-max-rows="{max_rows}"' if max_rows is not None else ""
+    parts = [f'<fieldset class="companies" aria-describedby="company-hint">'
+             f'<legend>{_text(copy["company"])}</legend><div class="company-head" aria-hidden="true">'
+             f'<span>{_text(copy["company_number_heading"])}</span>'
+             f'<span>{_text(copy["company_name_heading"])}</span></div>'
+             f'<div id="company-rows"{limit}>']
+    rows = [(number or "", name or "") for number, name in rows
+            if (number or "").strip() or (name or "").strip()]
+    remove_label = _text(copy["company_remove"])
+    if max_rows is None or len(rows) < max_rows:
+        rows.append(("", ""))
+    for index, (number, name) in enumerate(rows):
+        failed = failed_company is not None and bool(number.strip()) and (
+            config._company_number(number.strip()) == failed_company)
+        # The blank row is for the next company, except where the field was left empty.
+        marked = failed if failed_company is not None else bool(number or name) or index == 0
+        invalid = _invalid("company", faults if marked else (), "company-hint")
+        row_class = "company-row failed" if failed else "company-row"
+        parts.append(f'<div class="{row_class}">'
+                     f'<input name="company_number" type="text" value="{_text(number)}" '
+                     f'inputmode="numeric" autocomplete="off" '
+                     f'aria-label="{_text(copy["company_number"])}"{invalid}>'
+                     f'<input name="company_name" type="text" value="{_text(name)}" '
+                     f'autocomplete="off" maxlength="{COMPANY_NAME_MAX}" aria-describedby="company-hint" '
+                     f'aria-label="{_text(copy["company_name"])}">'
+                     f'<button type="button" data-company-remove="{remove_label}" hidden '
+                     f'aria-label="{remove_label} {index + 1}">&#215;</button></div>')
+    parts.append(f'</div><button type="button" data-company-add hidden>'
+                 f'{_text(copy["company_add"])}</button>'
+                 f'<p class="hint tip" id="company-hint">{_text(copy["company_hint"])}</p></fieldset>')
+    return "".join(parts)
+
+
 # The field a message is about (fix 6): it gets aria-invalid and points at the message.
 _FAULTS = {"address_invalid": ("server",), "https_only": ("server",), "unreachable": ("server",),
            "not_books": ("server",), "company_invalid": ("company",),
-           "company_missing": ("company",), "user_invalid": ("user",), "rest_off": ("user",),
+           "company_missing": ("company",), "company_access": ("company",),
+           "user_invalid": ("user",), "rest_off": ("user",),
            "credentials": ("user", "password"), "password_needed": ("password",),
            "password_invalid": ("password",), "gdpr_required": ("gdpr",)}
 # Messages that report success; every other one is an alert that takes the focus.
 _DONE = frozenset({"connected", "options_saved", "forgotten", "forgotten_login"})
 
 
-def _message(copy, message):
+def _message(copy, message, failed_company=None):
+    text = copy[message]
+    if message in ("company_access", "company_missing", "company_timeout",
+                   "company_timeout_after_sign_in"):
+        text = text.format(company=failed_company)
     if message in _DONE:
-        return f'<p id="msg" role="status" class="status">{_text(copy[message])}</p>'
-    return f'<p id="msg" role="alert" tabindex="-1" class="status">{_text(copy[message])}</p>'
+        return f'<p id="msg" role="status" class="status">{_STATUS_ICON}{_text(text)}</p>'
+    return f'<p id="msg" role="alert" tabindex="-1" class="status">{_STATUS_ICON}{_text(text)}</p>'
 
 
-def render(page_id, authority, language, *, message=None, typed=None):
+def render(page_id, authority, language, *, message=None, typed=None, failed_company=None):
     """The whole page. Draws only saved or just-typed values, never a password, and never a
     ticked consent box; each drawn form gets a token bound to this read's revision and the
     consent text drawn."""
     copy = _copy(language)
-    title = copy["title"]
     path = f"/s/{page_id}"
-    parts = [f'<!doctype html><html lang="{_text(language)}"><meta charset="utf-8">',
-             '<meta name="viewport" content="width=device-width,initial-scale=1">',
-             f'<title>{_text(title)}</title><style>{_STYLE}{_EXTRA_STYLE}</style>',
-             '<body><nav aria-label="%s"><p>' % _text(copy["language"])]
-    parts.append(" | ".join(
+    pills = "".join(
         (f'<a href="{path}?lang={code}" lang="{code}" hreflang="{code}"'
          + (' aria-current="page"' if code == language else "") + f'>{_text(name)}</a>')
-        for code, name in (("en", "English"), ("et", "Eesti"))))
-    parts.append(f'</p></nav><h1>{_text(title)}</h1>')
+        for code, name in (("en", "English"), ("et", "Eesti")))
+    parts = _page_start(language, copy["title"], extra_style=_EXTRA_STYLE, local=True,
+                        navigation=f'<nav class="lang" aria-label="{_text(copy["language"])}">'
+                                   f'{pills}</nav>',
+                        intro=copy["intro"])
     try:
         saved, version, _forgotten = config.read_plugin_state()
     except (config.ConfigError, OSError):
         parts.append(_message(copy, "unreadable"))
-        return "".join(parts) + "</body></html>"
+        return "".join(parts) + _LOCAL_END
     configured = all(saved.get(key, "").strip() for key in config.PLUGIN_REQUIRED)
+    companies = _saved_companies(saved)
     shown = typed if typed is not None else {
-        "server": saved.get("EBMCP_SERVER_URL", ""), "company": saved.get("EBMCP_COMPANY", ""),
-        "user": saved.get("EBMCP_USER", "")}
-    # The choices, Forget and the consent on record belong to the saved connection: a page that
-    # shows another connection shows only that one (fix 3).
-    own = configured and _identity(
-        shown.get("server", ""), shown.get("company", ""), shown.get("user", "")) == _identity(
-        saved["EBMCP_SERVER_URL"], saved["EBMCP_COMPANY"], saved["EBMCP_USER"])
-    consented = own and consent.status("gdpr", _connection(saved)) == "given"
-    if consented:
-        parts.append('<p class="dest">%s</p>' % _text(copy["connected_to"].format(
-            host=_host(saved["EBMCP_SERVER_URL"]), company=saved["EBMCP_COMPANY"],
-            user=saved["EBMCP_USER"])))
+        "server": saved.get("EBMCP_SERVER_URL", ""), "user": saved.get("EBMCP_USER", ""),
+        "company_rows": [(str(company.number), company.name) for company in companies],
+        "companies": companies}
+    same_login = configured and _login_identity(shown["server"], shown["user"]) == _login_identity(
+        saved["EBMCP_SERVER_URL"], saved["EBMCP_USER"])
+    own = same_login and companies and _company_numbers(shown.get("companies", ())) == _company_numbers(companies)
+    cfg = _saved_config(saved) if same_login else None
+    consented = cfg is not None and consent.given("gdpr", consent.key(cfg))
     if message:
-        parts.append(_message(copy, message))
+        parts.append(_message(copy, message, failed_company))
+    if own and consented:
+        key = "connected_to_companies" if len(companies) > 1 else "connected_to"
+        company_names = ", ".join(
+            company_display_name(company) if company.name else str(company.number)
+            for company in companies
+        )
+        summary = copy[key].format(
+            host=_host(saved["EBMCP_SERVER_URL"]), company=company_names,
+            user=saved["EBMCP_USER"])
+        parts.append(f'<div class="card connection-summary"><p class="dest">{_text(summary)}</p></div>')
     faults = _FAULTS.get(message, ())
     if message == "missing":
-        faults = tuple(name for name in ("server", "company", "user")
-                       if not shown.get(name, "").strip())
+        faults = tuple(name for name in ("server", "user") if not shown[name])
+        if not shown.get("companies"):
+            faults += ("company",)
         if shown.get("password_missing"):
             faults += ("password",)
     text = consent.plugin_gdpr_texts()[language]
     digest = sha256(text.encode("utf-8")).hexdigest()
     token = _text(_new_form(authority, version, digest))
-    parts.append(f"<p>{_text(copy['intro'])}</p>")
-    parts.append(f'<form method="post" action="{path}/save">'
+    parts.append(f'<form class="card" method="post" action="{path}/save">'
                  f'<input type="hidden" name="csrf" value="{token}">'
                  f'<input type="hidden" name="text" value="{digest}">')
     parts.append(_field("server", "server", shown.get("server", ""), copy,
                         hint=copy["server_hint"], faults=faults))
-    parts.append(_field("company", "company", shown.get("company", ""), copy, faults=faults))
+    parts.append(_company_fields(shown["company_rows"], copy, faults, failed_company))
     parts.append(_field("user", "user", shown.get("user", ""), copy, autocomplete="username",
                         faults=faults))
     # new-password: a browser must not fill a remembered password in for a changed destination
-    # (Astra review of slice 3, SHOULD); the script also clears it when the destination changes.
+    # (Astra review of slice 3, SHOULD); the script also clears it on server or user edits.
     parts.append(_field("password", "password", "", copy, kind="password",
                         autocomplete="new-password",
                         hint=copy["password_keep"] if configured else None, faults=faults))
     host = _host(shown.get("server", ""))
     parts.append(f'<p class="dest" id="dest"{"" if host else " hidden"}>'
                  f'{_text(copy["destination"])} <strong id="dest-host">{_text(host)}</strong></p>')
-    parts.append(f'<section class="consent"><h2>{_text(copy["consent_heading"])}</h2>')
+    parts.append(f'<section class="consent"><h2 id="consent-heading">'
+                 f'{_text(copy["consent_heading"])}</h2>')
     paragraphs = "".join(f"<p>{_text(para)}</p>" for para in text.split("\n\n") if para.strip())
+    scrolltext = ('<div class="scrolltext" tabindex="0" role="region" '
+                  f'aria-labelledby="consent-heading">{paragraphs}</div>')
     # Never ticked in advance: a yes is given on this form, in this post.
     box = ('<label class="tick"><input type="checkbox" id="gdpr" name="gdpr" value="yes"'
            + _invalid("gdpr", faults) + f'> <span>{_text(copy["consent_yes"])}</span></label></p>')
     if consented:
-        # The consent on record is shown as given; the box appears when a destination field
-        # changes (the page's script) or on a page for another connection (fix 2).
+        # The script hides the box until a destination is edited. Without it the same box stays
+        # available, so a changed connection can be submitted with consent in one Save.
         parts.append(f'<p id="consent-given">{_text(copy["consent_given"])}</p>'
                      f'<details id="consent-text"><summary>{_text(copy["consent_show"])}'
-                     f'</summary>{paragraphs}</details><p id="gdpr-box" hidden>{box}')
+                     f'</summary>{scrolltext}</details><p id="gdpr-box">{box}')
     else:
-        parts.append(f"{paragraphs}<p>{box}")
+        parts.append(f"{scrolltext}<p>{box}")
     parts.append("</section>")
-    parts.append(f'<div class="buttons"><button type="submit">{_text(copy["save"])}</button>'
-                 "</div></form>")
-    parts.append(f'<details><summary>{_text(copy["dont_know"])}</summary>'
+    parts.append(f'<div class="buttons"><button type="submit" class="primary">{_text(copy["save"])}</button>'
+                 f'<button type="button" class="secondary" id="request-toggle" '
+                 f'aria-controls="request-help" aria-expanded="false" hidden>'
+                 f'{_text(copy["dont_know"])}</button></div>')
+    parts.append('<div id="request-help">'
                  f'<p>{_text(copy["dont_know_help"])}</p>'
                  + _copy_area("request", copy["dont_know"], copy["request_text"],
-                              copy["copy_request"], copy) + "</details>")
+                              copy["copy_request"], copy) + "</div></form>")
     if own:
         parts.extend(_more(path, token, saved, copy))
-    parts.append(f'<script>{SCRIPT}</script></body></html>')
+    parts.append(f'<script>{SCRIPT}</script>{_LOCAL_END}')
     return "".join(parts)
 
 
@@ -510,26 +704,28 @@ def _more(path, token, saved, copy):
     writes = config._said_yes(saved.get(config.WRITES_KEY))
     chat = config._is_chat(config._approval_word(saved.get(config.APPROVE_IN_KEY, "")), "plugin")
     return [
-        f'<h2>{_text(copy["more_heading"])}</h2>',
+        f'<section class="card"><h2>{_text(copy["more_heading"])}</h2>',
         f'<form method="post" action="{path}/options"><input type="hidden" name="csrf" '
         f'value="{token}">',
-        '<p><label class="tick"><input type="checkbox" name="writes" value="yes"'
-        + (" checked" if writes else "") + f'> <span>{_text(copy["writes"])}</span></label></p>',
-        f'<p class="hint">{_text(copy["writes_help"])}</p>',
-        '<p><label class="tick"><input type="checkbox" name="chat" value="yes"'
-        + (" checked" if chat else "") + f'> <span>{_text(copy["chat"])}</span></label></p>',
-        f'<p class="hint">{_text(copy["chat_help"])}</p>',
+        '<label class="switch"><input type="checkbox" name="writes" value="yes"'
+        + (" checked" if writes else "") + f'><span>{_text(copy["writes"])}'
+        f'<span class="hint">{_text(copy["writes_help"])}</span></span></label>',
+        '<label class="switch"><input type="checkbox" name="chat" value="yes"'
+        + (" checked" if chat else "") + f'><span>{_text(copy["chat"])}'
+        f'<span class="hint">{_text(copy["chat_help"])}</span></span></label>',
         f'<p class="hint">{_text(copy["restart_note"])}</p>',
-        f'<div class="buttons"><button type="submit">{_text(copy["options_save"])}</button></div>'
-        "</form>",
-        f'<h2>{_text(copy["forget_heading"])}</h2><p>{_text(copy["forget_help"])}</p>',
+        f'<div class="buttons"><button type="submit" class="primary">{_text(copy["options_save"])}'
+        '</button></div></form></section>',
+        f'<section class="card"><h2>{_text(copy["forget_heading"])}</h2><p>{_text(copy["forget_help"])}</p>',
         f'<form method="post" action="{path}/forget"><input type="hidden" name="csrf" '
         f'value="{token}"><p><label class="tick"><input type="checkbox" name="confirm" '
         f'value="yes"> <span>{_text(copy["forget_confirm"])}</span></label></p>'
-        f'<div class="buttons"><button type="submit">{_text(copy["forget"])}</button></div></form>',
-        f'<h2>{_text(copy["support_heading"])}</h2><p>{_text(copy["support_help"])}</p>',
+        f'<div class="buttons"><button type="submit">{_text(copy["forget"])}</button></div></form></section>',
+        f'<section class="card"><h2>{_text(copy["support_heading"])}</h2>'
+        f'<p>{_text(copy["support_help"])}</p>',
         _copy_area("support", copy["support_heading"], support_details(saved),
                    copy["copy_support"], copy),
+        "</section>",
     ]
 
 
@@ -604,6 +800,24 @@ def _one(form, name):
     return values[0] if len(values) == 1 else ""
 
 
+def _posted_company_rows(form):
+    if "company_number" not in form and "company_name" not in form:
+        return [(_one(form, "company"), "")]
+    return list(zip_longest(form.get("company_number", ()), form.get("company_name", ())))
+
+
+def _parse_company_rows(rows):
+    entries = []
+    for number, name in rows:
+        # A row is exactly one company. Refuse separators before joining to the stored line.
+        if number is None or name is None or any(char in number + name for char in ",;\r\n\x00"):
+            raise config.ConfigError(config.BAD_COMPANY)
+        number, name = number.strip(), name.strip()
+        if number or name:
+            entries.append(f"{config._company_number(number)} {name}")
+    return config.parse_companies("; ".join(entries)) if entries else []
+
+
 def _current(page_id, authority, language, version):
     """Under the settings lock: (saved values, forgotten, None) when the file is still the
     revision the form was drawn from, else (None, None, the answer to send). Nothing is sent
@@ -617,7 +831,7 @@ def _current(page_id, authority, language, version):
     return saved, forgotten, None
 
 
-def _take_back(connection, before, previous):
+def _take_back(decision, before, previous):
     """A consent this Save recorded for a connection that did not have one: put back as it was
     (`previous`, from consent.snapshot) after the settings write failed, so the page's "nothing
     was changed" stays true (recheck, NEW MUST 2). A missing or stale consent stays missing or
@@ -625,25 +839,26 @@ def _take_back(connection, before, previous):
     if before == "given":
         return True                 # record() changed nothing
     try:
-        consent.restore("gdpr", connection, previous)
+        consent.restore("gdpr", decision, previous)
     except (OSError, config.ConfigError):
         return False
-    return consent.status("gdpr", connection) == before
+    return consent.status("gdpr", decision) == before
 
 
 def _save(page_id, authority, language, form, version, digest):
     """Test connection and save, under the settings lock. Every refusal before the sign-in sends
     nothing at all."""
-    typed = {"server": _one(form, "server").strip(), "company": _one(form, "company").strip(),
-             "user": _one(form, "user").strip()}
+    typed = {"server": _one(form, "server").strip(), "user": _one(form, "user").strip(),
+             "company_rows": _posted_company_rows(form)}
     if any(char in typed["server"] for char in "@?#"):
         # An address with a login, a query or a fragment in it is never drawn back: it may hold a
         # password or a token (Astra review of slice 3, SHOULD, and its recheck, SHOULD 2).
         typed["server"] = ""
         return 400, render(page_id, authority, language, message="address_invalid", typed=typed)
 
-    def again(message, status=400):
-        return status, render(page_id, authority, language, message=message, typed=typed)
+    def again(message, status=400, failed_company=None):
+        return status, render(page_id, authority, language, message=message, typed=typed,
+                              failed_company=failed_company)
 
     posted = _one(form, "text")
     shown = consent.plugin_text_language(digest)
@@ -654,7 +869,11 @@ def _save(page_id, authority, language, form, version, digest):
     if refused is not None:
         return refused
     password = _one(form, "password")
-    if not (typed["server"] and typed["company"] and typed["user"]):
+    try:
+        companies = typed["companies"] = _parse_company_rows(typed["company_rows"])
+    except ValueError:
+        return again("company_invalid")
+    if not (typed["server"] and companies and typed["user"]):
         typed["password_missing"] = not password   # a flag for aria-invalid, never the password
         return again("missing")
     raw = typed["server"]
@@ -666,69 +885,77 @@ def _save(page_id, authority, language, form, version, digest):
         return again("address_invalid")
     if urlsplit(server).scheme != "https":
         return again("https_only")
-    try:
-        company = config._company_number(typed["company"])
-    except config.ConfigError:
-        return again("company_invalid")
+    company = companies[0].number
     if not erp.login_user_ok(typed["user"]):
         return again("user_invalid")
-    # The stored values are the root, company and user that passed the last sign-in: compared
-    # as stored, never cleaned again (MUST 1). Forget's tombstone has no login: only a full Save
-    # with a typed password and the consent replaces it (recheck, NEW MUST 2). The user is
-    # case-folded like config.connection_id: "Mari" and "mari" are one Books login.
-    same = (not forgotten and saved.get("EBMCP_SERVER_URL") == server
-            and saved.get("EBMCP_COMPANY") == str(company)
-            and saved.get("EBMCP_USER", "").casefold() == typed["user"].casefold())
-    # The consent is the box ticked in this post, for this post's connection (fix 1). Saving the
-    # saved connection again needs no tick while its consent is on record (fix 2).
+    # Compare the saved root as stored (MUST 1) and the user case-folded like connection_id.
+    # The password and consent belong to this login. Write settings also cover the company set.
+    same_login = (not forgotten and saved.get("EBMCP_SERVER_URL") == server
+                  and saved.get("EBMCP_USER", "").casefold() == typed["user"].casefold())
+    same = same_login and _company_numbers(_saved_companies(saved)) == _company_numbers(companies)
+    if not password and same_login:
+        password = saved.get(_PASSWORD_KEY, "")
+    cfg = config.Config(api_base="%s/api/%d" % (server, company), user=typed["user"],
+                        password=password, companies=companies)
+    decision = consent.key(cfg)
+    if same_login and not same:
+        old = _saved_config(saved)
+        if old is not None:
+            # The old list can hold decisions for companies removed by this Save.
+            aliases = dict.fromkeys((*consent.key(old).legacy_ids, *decision.legacy_ids))
+            decision = replace(decision, legacy_ids=tuple(aliases))
     ticked = _one(form, "gdpr") == "yes"
-    if not ticked and not (same and consent.status("gdpr", _connection(saved)) == "given"):
+    before = consent.status("gdpr", decision)
+    # The consent skips the tick only for the saved login, compared like the page compares it
+    # (a root saved as ".../" is the same login; Sol re-check of 2317d23).
+    consent_login = not forgotten and _login_identity(
+        saved.get("EBMCP_SERVER_URL", ""), saved.get("EBMCP_USER", "")) == _login_identity(
+        server, typed["user"])
+    if not ticked and not (consent_login and before == "given"):
         return again("gdpr_required")
     if not password:
-        # The saved password belongs to the saved connection only (Review change 1).
-        if not same or not saved.get(_PASSWORD_KEY):
-            return again("password_needed")
-        password = saved[_PASSWORD_KEY]
+        return again("password_needed")
     if any(char in password for char in "\r\n\x00"):
         return again("password_invalid")
-    cfg = config.Config(api_base="%s/api/%d" % (server, company), user=typed["user"],
-                        password=password)
     connection = config.connection_id(cfg)
-    category, build = _sign_in_within_deadline(cfg)
+    category, build, failed_company = _sign_in_within_deadline(cfg)
     cfg = None
     if category is not None:
         password = None
         _note("sign_in_failed", category)
-        return again(category, 401 if category == "credentials" else 502)
+        return again(category, 401 if category == "credentials" else 502, failed_company)
     values = {"EBMCP_SERVER_URL": server, "EBMCP_COMPANY": str(company),
+              config.COMPANIES_KEY: config.format_companies(companies),
               "EBMCP_USER": typed["user"], _PASSWORD_KEY: password,
               # A new connection starts with writing off and browser approval (Review change 6).
               config.WRITES_KEY: saved.get(config.WRITES_KEY, "no") if same else "no",
               config.APPROVE_IN_KEY: saved.get(config.APPROVE_IN_KEY, "browser") if same
               else "browser"}
     password = None
-    before, previous = consent.status("gdpr", connection), None
+    previous = None
     try:
         # The consent first: without it nothing is saved, so no login is ever usable with a
         # missing consent (MUST 3). Without a tick the consent on record stands.
         if ticked:
-            previous = consent.snapshot("gdpr", connection)
-            consent.record("gdpr", connection, consent.plugin_gdpr_texts()[shown])
+            previous = consent.snapshot("gdpr", decision)
+            consent.record("gdpr", decision, consent.plugin_gdpr_texts()[shown])
     except (OSError, config.ConfigError):
         values = None
         _note("consent_failed", "consent_failed")
         return again("consent_failed", 500)
+    if same_login and not same:
+        consent.status("hr", decision)  # Carry forward a legacy HR decision before replacing the list.
     try:
         config.save_plugin_settings(values, expected_version=version)
     except config.StaleSettings:
         # Only a hand edit gets past the settings lock; the sign-in was sent by then.
         _note("save_refused_stale", "stale")
-        if not _take_back(connection, before, previous):
+        if ticked and not _take_back(decision, before, previous):
             return again("consent_kept", 500)
         return 409, render(page_id, authority, language, message="stale_after_test")
     except (config.ConfigError, OSError):
         _note("save_failed", "save_failed")
-        if not _take_back(connection, before, previous):
+        if ticked and not _take_back(decision, before, previous):
             return again("consent_kept", 500)
         return again("save_failed", 500)
     finally:
@@ -766,14 +993,13 @@ def _forget(page_id, authority, language, form, version, digest):
     the login is gone, the revision goes on), then write the GDPR withdrawal for every id the old
     login had, without reading the consent store first (recheck, MUST 3 and NEW MUST 2; customer
     test fix 4). A failed tombstone changes nothing; "withdrawn" is said only when a withdrawal
-    was written. The HR decision stays its own (it is asked separately and stays per
-    connection)."""
+    was written. The separate HR decision stays on record."""
     if _one(form, "confirm") != "yes":
         return 400, render(page_id, authority, language, message="forget_needs_confirm")
     saved, _forgotten, refused = _current(page_id, authority, language, version)
     if refused is not None:
         return refused
-    connections = _connections(saved)
+    decisions = _consent_keys(saved)
     saved = None
     try:
         config.forget_plugin_settings(expected_version=version)
@@ -783,9 +1009,9 @@ def _forget(page_id, authority, language, form, version, digest):
         _note("forget_failed", "forget_failed")
         return 500, render(page_id, authority, language, message="forget_failed")
     had = failed = False
-    for connection in connections:
+    for decision in decisions:
         try:
-            had = consent.withdraw("gdpr", connection) or had
+            had = consent.withdraw("gdpr", decision) or had
         except (OSError, config.ConfigError):
             failed = True
     if failed:

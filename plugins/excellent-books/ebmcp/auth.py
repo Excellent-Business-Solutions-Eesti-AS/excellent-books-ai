@@ -15,18 +15,21 @@ secret that fails to load therefore stops the server instead of opening it.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
 import os
 import secrets
 import sqlite3
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
@@ -42,6 +45,8 @@ from mcp.server.auth.provider import (
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+
+from . import apps, config
 
 if TYPE_CHECKING:
     from .hosted import BooksConnection, BooksSessions
@@ -210,7 +215,7 @@ def load_auth_config(env: dict | None = None) -> AuthConfig | None:
 def decide_startup(env: dict | None = None) -> tuple[str, str]:
     """Return the startup mode and reason. HTTP defaults to deny.
 
-    Desktop uses stdio. Hosted has its own HTTP startup policy. Local HTTP never returns
+    Plugin mode uses stdio. Hosted has its own HTTP startup policy. Local HTTP never returns
     "open" by omission.
 
     The HTTP branch order is the security control. `allow_open and any_oidc` is tested
@@ -222,28 +227,32 @@ def decide_startup(env: dict | None = None) -> tuple[str, str]:
     raises — cannot pre-empt the one refusal that matters most.
     """
     env = os.environ if env is None else env
+    try:
+        run_mode = config.mode(env)
+    except config.ConfigError as exc:
+        return ("refuse", str(exc))
+    if run_mode == "plugin":
+        try:
+            apps.from_env(env)
+        except config.ConfigError as exc:
+            return ("refuse", str(exc))
     open_setting = (env.get("EBMCP_ALLOW_OPEN") or "").strip()
     any_oidc = any((env.get(k) or "").strip() for k in OIDC_KEYS)
 
-    if env.get("EBMCP_MODE") == "hosted":
+    if run_mode == "hosted":
         if open_setting or any(key.startswith("OIDC_") and (value or "").strip()
                                for key, value in env.items()):
             return ("refuse", "Hosted mode cannot be combined with EBMCP_ALLOW_OPEN or "
                               "OIDC_* settings. Unset those settings to start in hosted mode.")
         return ("hosted", "Hosted mode selected.")
 
-    if env.get("EBMCP_MODE") in ("desktop", "plugin"):
-        # The ChatGPT/Codex plugin is stdio too, with the same refusals (Review change 5).
-        name = "Desktop" if env.get("EBMCP_MODE") == "desktop" else "Plugin"
-        if name == "Plugin":
-            # Any OIDC_* setting at all, as hosted (Astra review of slice 2, SHOULD 1); Desktop
-            # keeps its three-key rule.
-            any_oidc = any_oidc or any(key.startswith("OIDC_") and (value or "").strip()
-                                       for key, value in env.items())
+    if run_mode == "plugin":
+        any_oidc = any(key.startswith("OIDC_") and (value or "").strip()
+                       for key, value in env.items())
         if open_setting or any_oidc:
-            return ("refuse", "%s mode cannot be combined with EBMCP_ALLOW_OPEN or "
-                              "OIDC settings. Unset those settings to start over stdio." % name)
-        return ("stdio", "%s mode uses stdio without an HTTP listener." % name)
+            return ("refuse", "Plugin mode cannot be combined with EBMCP_ALLOW_OPEN or "
+                              "OIDC settings. Unset those settings to start over stdio.")
+        return ("stdio", "Plugin mode uses stdio without an HTTP listener.")
 
     allow_open = open_setting.lower() in ("1", "true", "yes")
     if allow_open and any_oidc:
@@ -290,7 +299,7 @@ class BooksAuthCode(AuthorizationCode):
 _GRANT_ROWS = (("auth_codes", "ac_json"), ("access_tokens", "at_json"),
                ("refresh_tokens", "rt_json"))
 _PENDING_TTL = 600
-_MAX_CLIENTS = 200
+_MAX_CLIENTS = 5000
 
 
 class ClientCapacityError(ValueError):
@@ -362,8 +371,9 @@ class OAuthStore:
                 c.execute("PRAGMA user_version=1")
 
     @staticmethod
-    def _prune(c: sqlite3.Connection) -> None:
-        now = int(time.time())
+    def _prune(c: sqlite3.Connection, now: int | None = None) -> None:
+        if now is None:
+            now = int(time.time())
         c.execute("DELETE FROM pending WHERE created_at <= ?", (now - _PENDING_TTL,))
         for table, payload in _GRANT_ROWS:
             c.execute(f"DELETE FROM {table} WHERE "
@@ -537,8 +547,12 @@ class OAuthStore:
 
     def drop_all_grants(self) -> None:
         with self._conn(write=True) as c:
-            for table, _ in _GRANT_ROWS:
-                c.execute(f"DELETE FROM {table}")
+            self._drop_grant_rows(c)
+
+    @staticmethod
+    def _drop_grant_rows(c: sqlite3.Connection) -> None:
+        for table, _ in _GRANT_ROWS:
+            c.execute(f"DELETE FROM {table}")
 
     def purge_expired(self) -> None:
         """Drop expired OAuth credentials and stale pending logins."""
@@ -850,6 +864,29 @@ class BooksOAuthProvider(
             refresh_token=refresh.token)
 
 
+# A sign-in callback on the person's own computer (RFC 8252 section 7.3): MCP Inspector, Claude Code
+# and Cursor register http://127.0.0.1:<port>/... or http://localhost:<port>/... Live accepts these
+# (Kaupo, 2026-11-28, directory listing); the person still signs in with MyStandard on our page and
+# PKCE binds the code to the app that asked. Plain http, the three usual names, no credentials or
+# fragment in the address. Not [::1]: CSP has no host source for an IPv6 literal, so the sign-in
+# page could never send the browser back to it (Sol review of 23bf572).
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+LOOPBACK_FORM_SOURCES = ("http://127.0.0.1:*", "http://localhost:*")
+
+
+def loopback_redirect(uri: str) -> bool:
+    if not isinstance(uri, str) or "\\" in uri or any(ord(c) < 33 or ord(c) == 127 for c in uri):
+        return False
+    try:
+        parts = urlsplit(uri)
+        parts.port                      # raises ValueError on a port that is not one
+    except ValueError:
+        return False
+    return (parts.scheme.lower() == "http" and parts.hostname in LOOPBACK_HOSTS
+            and parts.username is None and parts.password is None
+            and "#" not in uri and not parts.fragment)
+
+
 @dataclass(frozen=True)
 class HostedAuthConfig:
     issuer_url: str
@@ -857,33 +894,38 @@ class HostedAuthConfig:
     redirect_uris: frozenset[str]
     access_ttl: int
     refresh_ttl: int
-    max_session_days: int
 
     @classmethod
     def from_env(cls, env, issuer_url: str, resource_url: str,
                  redirect_uris: frozenset[str]) -> HostedAuthConfig:
+        from .hosted_store import UNUSED_SECONDS
+
         return cls(
             issuer_url, resource_url, redirect_uris,
             access_ttl=_int_env(env, "OAUTH_ACCESS_TOKEN_TTL", 3600),
-            refresh_ttl=_int_env(env, "OAUTH_REFRESH_TOKEN_TTL", 2592000),
-            max_session_days=_positive(_int_env(env, "OAUTH_MAX_SESSION_DAYS", 30),
-                                       "OAUTH_MAX_SESSION_DAYS"),
+            refresh_ttl=UNUSED_SECONDS,
         )
 
 
+_books_signin_browser = ContextVar("books_signin_browser", default="")
+
+
 class HostedProvider(BooksOAuthProvider):
-    """OAuth grants backed by this process's live Books connections."""
+    """OAuth grants backed by sealed Books connections."""
 
     def __init__(self, cfg: HostedAuthConfig, store: OAuthStore, sessions: BooksSessions):
         ClientRegistry.__init__(self, store)
         self.cfg = cfg
         self.sessions = sessions
 
+    def _session_end(self, login_at: int) -> int:
+        return sys.maxsize
+
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         if params.resource is not None and params.resource != self.cfg.resource_url:
             raise AuthorizeError("invalid_request", "The requested resource is not this server.")
         redirect_uri = str(params.redirect_uri)
-        if redirect_uri not in self.cfg.redirect_uris:
+        if redirect_uri not in self.cfg.redirect_uris and not loopback_redirect(redirect_uri):
             raise AuthorizeError("invalid_request", "The redirect URI is no longer allowed.")
         state = secrets.token_urlsafe(32)
         self.store.save_pending(state, {
@@ -894,24 +936,57 @@ class HostedProvider(BooksOAuthProvider):
             "client_state": params.state,
             "scopes": params.scopes or DEFAULT_SCOPES,
             "resource": self.cfg.resource_url,
+            "browser_hash": _h(browser) if (browser := _books_signin_browser.get()) else "",
         })
         return f"{self.cfg.issuer_url}/auth/books?{urlencode({'state': state})}"
 
-    def has_pending_books_login(self, state: str) -> bool:
+    def has_pending_books_login(self, state: str, browser: str | None = None) -> bool:
         pending = self.store.get_pending(state)
-        return pending is not None and pending.get("resource") == self.cfg.resource_url
+        return (pending is not None and pending.get("resource") == self.cfg.resource_url
+                and (browser is None or hmac.compare_digest(pending.get("browser_hash", ""),
+                                                            _h(browser))))
+
+    def park_signin(self, state: str, sid_state: str, form: dict) -> bool:
+        """Renew the client login and park its StandardID return leg in one transaction."""
+        key = "sid:" + hashlib.sha256(sid_state.encode()).hexdigest()
+        with self.store._conn(write=True) as c:
+            now = int(time.time())
+            renewed = c.execute(
+                "UPDATE pending SET created_at=? WHERE entra_state=? AND created_at>? "
+                "AND json_extract(data_json, '$.resource')=?",
+                (now, state, now - _PENDING_TTL, self.cfg.resource_url),
+            )
+            if not renewed.rowcount:
+                return False
+            c.execute("INSERT INTO pending(entra_state, data_json, created_at) VALUES(?,?,?)",
+                      (key, json.dumps({**form, "state": state}), now))
+        return True
+
+    def take_signin(self, sid_state: str, browser: str) -> dict | None:
+        key = "sid:" + hashlib.sha256(sid_state.encode()).hexdigest()
+        form = self.store.pop_pending(key)
+        if form is not None and hmac.compare_digest(
+            form["browser_hash"], hashlib.sha256(browser.encode()).hexdigest()
+        ):
+            return form
+        return None
+
+    def books_client_name(self, state: str) -> str:
+        # The AI app as it registered itself, for display only.
+        from .hosted import CLIENT_NAME_CHARS
+        pending = self.store.get_pending(state)
+        client_id = pending.get("client_id") if pending else None
+        client = self.store.get_client(client_id) if client_id else None
+        name = getattr(client, "client_name", None)
+        return name[:CLIENT_NAME_CHARS] if isinstance(name, str) else ""
 
     def complete_books_login(self, state: str, connection: BooksConnection) -> str:
         pending = self.store.pop_pending(state)
         if pending is None or pending.get("resource") != self.cfg.resource_url:
             raise ValueError("Unknown or expired Books sign-in state.")
-        if self.sessions.get(connection.grant_id) is not connection:
+        live = self.sessions.get(connection.grant_id)
+        if live is None or (live is not connection and not connection.session.tokens.evicted):
             raise ValueError("The Books connection is no longer active.")
-        # The AI app as it registered itself: shown on the approval page, never compared.
-        from .hosted import CLIENT_NAME_CHARS
-        client = self.store.get_client(pending["client_id"])
-        name = getattr(client, "client_name", None)
-        connection.client = name[:CLIENT_NAME_CHARS] if isinstance(name, str) else ""
         code = secrets.token_urlsafe(32)
         login_at = int(time.time())
         self.store.save_auth_code(BooksAuthCode(
@@ -932,6 +1007,7 @@ class HostedProvider(BooksOAuthProvider):
     def _valid_session(self, credential: BooksAuthCode | BooksRefreshToken | BooksAccessToken) -> bool:
         # Inherited code and refresh paths check here both before and during exchange.
         if not super()._valid_session(credential):
+            self.store.purge_expired()
             return False
         if self.sessions.get(credential.grant_id) is None:
             self.store.delete_grant(credential.grant_id)
@@ -945,4 +1021,3 @@ class HostedProvider(BooksOAuthProvider):
     async def revoke_token(self, token: AccessToken | BooksRefreshToken) -> None:
         if isinstance(token, (BooksAccessToken, BooksRefreshToken)):
             self.sessions.drop(token.grant_id)
-        await super().revoke_token(token)

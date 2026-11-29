@@ -29,9 +29,9 @@ from . import control, report_html
 # Every answer from the log says what it holds (Task 21 step 3). Measured 2026-11-16 (P2): a
 # personal REST user without Technics reads the whole log, so Books lets anyone who may run this
 # report see other people's logins. Kaupo decided: no gate, a disclosure.
-LOGINS_NOTICE = ("This is the Books server's own log: it shows other users' logins, IP addresses "
-                 "and some usage statistics, not only this user's. Books lets every user who may "
-                 "run this report read it.")
+LOGINS_NOTICE = ("This log covers the whole Books server, including all companies on it. "
+                 "It shows other users' logins, IP addresses and some usage statistics. "
+                 "Books lets every user who may run this report read it.")
 
 # What an empty `long1` makes the ERP read is unmeasured, and the whole file is hundreds of
 # thousands of tokens — so the connector always sends a size, and never a huge one.

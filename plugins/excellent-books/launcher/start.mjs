@@ -715,6 +715,7 @@ export function runCommand({ uv, root, data, lockHash, python, env }) {
   // Bytecode goes to the data folder, never into the plugin's own ebmcp/ folder.
   clean.PYTHONPYCACHEPREFIX = path.join(data, 'pycache');
   clean.PYTHONNOUSERSITE = '1';
+  clean.EBMCP_APP = 'codex';
   return {
     command: uv,
     // --project, not --directory: the connector runs from the data folder, so the plugin folder

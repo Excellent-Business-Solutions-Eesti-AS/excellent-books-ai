@@ -3,8 +3,8 @@
 Session rule, measured in the HUGE database project and confirmed here: `Authorization: Basic`
 goes out ONCE, to log in; every later call carries the `HSESSION` cookie. Each Basic login makes
 the ERP build a whole server session (login plus user-context load), so per-call Basic hammers
-it. The ERP drops idle sessions, so a 401/403 triggers exactly one re-login and retry — one, so
-bad credentials cannot loop.
+it. The ERP drops idle sessions, so a 401/403 triggers one re-login and retry. A 401 that says
+"no access to company" is an access refusal and stops the request immediately.
 
 WebExcellentAPI honours the same cookie (measured 2026-09-14), so one login serves both APIs.
 """
@@ -13,7 +13,9 @@ from __future__ import annotations
 import base64
 import html
 import json
+import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -22,6 +24,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from http.client import HTTPException
+from io import BytesIO
 from threading import Event
 from typing import Callable, Optional
 
@@ -31,14 +34,32 @@ from . import approval
 
 # A form without a charset is read as Latin-1 by the ERP: "OÜ" is stored as "OÃ" (measured 15.10).
 FORM_CONTENT_TYPE = "application/x-www-form-urlencoded; charset=UTF-8"
+MYSTANDARD_USER = "MyStandard"
 
 
 class ErpError(Exception):
     pass
 
 
+class CompanyAccessError(ErpError):
+    """Books refused access to the session's configured company."""
+
+    _message = "Excellent Books denied access to company {company}."
+
+    def __init__(self, company: int):
+        self.company: int = company
+        super().__init__(self._message.format(company=company))
+
+
 class SignInAgain(ErpError):
     """A hosted connection needs a fresh sign-in from the user."""
+
+
+class MyStandardUnavailable(OSError):
+    """MyStandard could not complete the current token request."""
+
+    def __init__(self, message: str = "MyStandard did not answer. Try again in a minute."):
+        super().__init__(message)
 
 
 class CallerTokenExpired(SignInAgain):
@@ -48,8 +69,18 @@ class CallerTokenExpired(SignInAgain):
 
 
 class NotSent(ErpError):
-    """Stopped before any write left this connector: an executor reports it `not_attempted`
-    (write_outcome.send_failure). A failed login before a write is one; so is a refused write."""
+    """No write was processed: an executor reports it `not_attempted`.
+
+    The connector stopped before dispatch, or Books rejected the first send before processing it.
+    """
+
+
+class MyStandardReportRefused(NotSent):
+    """This Books build is not enabled for MyStandard reports."""
+
+
+class _MyStandardUnavailableNotSent(MyStandardUnavailable, NotSent):
+    """The bearer could not be obtained before sending the requested operation."""
 
 
 class UnapprovedWrite(NotSent):
@@ -57,7 +88,13 @@ class UnapprovedWrite(NotSent):
 
 
 class WritePolicyRefused(NotSent):
-    """A write safety check stopped dispatch, with a reason safe to show to the person."""
+    """A write was stopped before processing, with a reason safe to show to the person."""
+
+
+class _CompanyAccessWriteRefused(CompanyAccessError, WritePolicyRefused):
+    """Books denied the company before a write could be processed."""
+
+    _message = CompanyAccessError._message + " Nothing was saved."
 
 
 WRITE_CHECK_FAILED = ("The write settings could not be checked before this change was sent. "
@@ -357,18 +394,14 @@ class Response:
 #
 # `getreportfilters` declares a checkbox as `flags[0]` — its real name on the RcVc spec record,
 # and the name the catalogue carries and the model uses. The report endpoint does not accept it
-# that way. Its parser (ExcellentAPI.hal, ParseReportSpecValues) does, for any key beginning
-# "flags", the equivalent of:
-#
-#     specIndex = mid(spec, 5, len(spec) - 5)      # "flags0"  -> "0"
-#     specName  = "flags[" & specIndex & "]"       #           -> "flags[0]"
-#
-# so it wants the index BARE and re-brackets it itself. Handed `flags[0]` it builds
+# that way. Measured: for any key beginning "flags" it takes the rest of the name as the
+# index and adds the brackets itself ("flags0" is read as "flags[0]"),
+# so it wants the index BARE. Handed `flags[0]` it builds
 # `flags[[0]]`, and that restarted the ERP: three reports sat as `do-not-run` because of it,
 # and no flag this tool advertised had ever actually been applied.
 #
-# `sflags[...]` must NOT be rewritten. The parser's test is `left(spec,5) == "flags"`, which
-# "sflag" fails, so an sflags name falls through and is used verbatim — the convention is
+# `sflags[...]` must NOT be rewritten. Only names that START with "flags" get the brackets
+# added, so an sflags name is used verbatim — the convention is
 # inverted between the two, which is worth knowing before "tidying" this.
 
 _FLAG = re.compile(r"^flags\[(\d+)\]$")
@@ -379,7 +412,7 @@ _FLAG = re.compile(r"^flags\[(\d+)\]$")
 _BARE_SFLAG = re.compile(r"^sflags\d+$")
 # 2026-10-01: the parser takes what follows "flags" as the index, so plain `flags` (declared by
 # two Panama VAT windows, label "Lines") would go in as `flags[]` — the malformed-name class
-# that restarts the ERP (correction 1). Inferred from the code, not measured.
+# that restarts the ERP (correction 1). Inferred, not measured.
 _NO_INDEX_FLAG = re.compile(r"^s?flags$")
 
 
@@ -433,6 +466,16 @@ class RestApiNotAllowed(ErpError):
 
 class VersionChanged(ErpError):
     """The ERP build changed during authentication; no non-GET is resent."""
+
+
+def _inspect_unauthorized(exc: urllib.error.HTTPError) -> tuple[bytes, bool]:
+    """Read a 401 once. An unreadable body leaves the ordinary auth retry available."""
+    try:
+        with exc:
+            body = exc.read()
+    except (OSError, HTTPException):
+        body = b""
+    return body, b"no access to company" in body.lower()
 
 
 class Session:
@@ -494,7 +537,7 @@ class Session:
         self._resolve_login_user()
 
     def _login_again(self) -> None:
-        """After a 401/403: drop the cookie and log in again (the one re-login of `request`)."""
+        """Drop the cookie and log in again for the single authentication retry in `request`."""
         self.cookie = None
         self.login()
 
@@ -521,13 +564,22 @@ class Session:
                        else desktop_read_timeout(self.timeout))
             response = _OPENER.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
+            error_body = None
+            if exc.code == 401:
+                error_body, company_denied = _inspect_unauthorized(exc)
+                if company_denied:
+                    raise CompanyAccessError(self.cfg.company) from None
             if exc.code == 405 and _API_OFF.fullmatch(exc.read().decode("utf-8", "replace")):
                 raise RestApiNotAllowed(REST_API_NOT_ALLOWED) from None
             if withholds_books_wording():
-                # Desktop and the plugin keep the status only: Books' reason phrase can echo the
+                # Plugin mode keeps the status only: Books' reason phrase can echo the
                 # login or a cookie, and a re-login failure reaches report results (Astra
                 # recheck of the slice 2 fix, MUST 4). Hosted sign-in does the same.
                 raise _hosted_transport_error(exc) from None
+            if error_body is not None:
+                # Local callers can still read the ordinary sign-in response.
+                raise urllib.error.HTTPError(exc.url, exc.code, exc.msg, exc.headers,
+                                             BytesIO(error_body)) from None
             raise
         finally:
             # The login header holds the password in base64: gone before anything is raised or
@@ -587,7 +639,7 @@ class Session:
 
     def _first_code(self, path, *, only_row: bool = False, equals: Optional[str] = None,
                     **params) -> Optional[str]:
-        """The `Code` a user-register read returns, or None. Never raises. Only `Code` is ever
+        """The `Code` a user-register read returns, or None. Only `Code` is ever
         read from these registers (they hold password material).
 
         A row is never taken on position alone (opus review of 45d, S1): the code found here
@@ -596,6 +648,8 @@ class Session:
         that is not the one asked for, case-insensitively."""
         try:
             response = self.rest_get(path, timeout=15.0, fields="Code", **params)
+        except CompanyAccessError:
+            raise
         except Exception:
             return None
         if getattr(response, "status", 200) >= 400:
@@ -728,6 +782,10 @@ class Session:
                 self.login()
             except NotSent:
                 raise
+            except CompanyAccessError as exc:
+                if protected:
+                    raise _CompanyAccessWriteRefused(exc.company) from None
+                raise
             except RestApiNotAllowed as exc:
                 if protected:      # nothing was sent: not_attempted, in its own words (round 2)
                     raise NotSent(REST_API_NOT_ALLOWED + " Nothing was sent.") from exc
@@ -827,6 +885,15 @@ class Session:
                         return Response(r.status, r.read(), time.time() - started,
                                         r.headers.get("Content-Type", ""))
                 except urllib.error.HTTPError as exc:
+                    error_body = None
+                    mystandard_write = protected and isinstance(self, MyStandardSession)
+                    if exc.code == 401:
+                        error_body, company_denied = _inspect_unauthorized(exc)
+                        if company_denied and not mystandard_write:
+                            # A refusal on the retry cannot establish what the first write did.
+                            if protected and attempt == 1:
+                                raise _CompanyAccessWriteRefused(self.cfg.company) from None
+                            raise CompanyAccessError(self.cfg.company) from None
                     if exc.code in (401, 403) and attempt == 1 and not self._in_login:
                         before = self.system_version
                         try:
@@ -855,8 +922,13 @@ class Session:
                                 and (method != "GET" or "action=report" in url):
                             raise VersionChanged(VERSION_CHANGED % (
                                 version_text(before), version_text(self.system_version)))
+                        if mystandard_write:
+                            raise ErpError("Excellent Books returned an access error after this "
+                                           "write was sent. Check in Books before trying again.") from None
                         continue
-                    return Response(exc.code, exc.read(), time.time() - started,
+                    if error_body is None:
+                        error_body = exc.read()
+                    return Response(exc.code, error_body, time.time() - started,
                                     exc.headers.get("Content-Type", "") if exc.headers else "")
             except (OSError, HTTPException) as exc:
                 if budget and isinstance(getattr(exc, "reason", exc), TimeoutError):
@@ -990,6 +1062,9 @@ def _hosted_transport_error(exc: Exception) -> Exception:
     elif isinstance(exc, SignInAgain):
         error = (SignInAgainNotSent if isinstance(exc, NotSent) else SignInAgain)(
             "Sign in to Excellent Books again.")
+    elif isinstance(exc, MyStandardUnavailable):
+        error = (_MyStandardUnavailableNotSent if isinstance(exc, NotSent)
+                 else MyStandardUnavailable)()
     elif isinstance(exc, RedirectRefused):
         error = RedirectRefused("Excellent Books redirected the request to a disallowed address.")
     else:
@@ -1008,39 +1083,16 @@ def _hosted_transport_error(exc: Exception) -> Exception:
 
 
 class HostedSession(Session):
-    """A Books session established by one password sign-in and kept by its cookie."""
+    """A hosted Books session with guarded requests and sanitized transport errors."""
 
     _write_reset = "sign out and sign in again"
 
-    @classmethod
-    def sign_in(cls, cfg: Config, timeout: float = 20.0) -> HostedSession:
-        """Establish a Books cookie in an already admitted sign-in worker."""
-        from . import control
+    @property
+    def alive(self) -> bool:
+        return self.cookie is not None
 
-        session = cls(cfg, timeout)
-        session.guard = control.hosted_guard       # its writes obey stop.hosted_writes too
-        try:
-            try:
-                session._basic_login(follow_redirects=False)
-            finally:
-                session.cfg = replace(cfg, password="")
-                cfg = None                  # this frame stays in a failure's traceback
-            session._resolve_login_user()
-        except BaseException as exc:
-            if session.cookie:
-                try:
-                    session.logout()
-                finally:
-                    session.cookie = None
-            scrub_traceback(exc)
-            if not isinstance(exc, _HOSTED_TRANSPORT_ERRORS):
-                raise
-            error = _hosted_transport_error(exc)
-        else:
-            # The short timeout was for the login only; later calls get the normal one (N5).
-            session.timeout = Session.__init__.__defaults__[0]
-            return session
-        raise error
+    def end(self) -> None:
+        self.cookie = None
 
     def request(self, url: str, body: Optional[bytes] = None, headers: Optional[dict] = None,
                 timeout: Optional[float] = None, method: Optional[str] = None,
@@ -1053,27 +1105,13 @@ class HostedSession(Session):
         # A suppressed context still carries the original error object. Raise after handling it.
         raise error
 
-    def login(self) -> None:
-        raise SignInAgain("Sign in to Excellent Books again.")
-
-    def _login_again(self) -> None:
-        """No password is kept, so a 401/403 cannot be answered with a login. Books also answers a
-        register this user may not read with HTTP 401 on a LIVE cookie (docs/probes/2026-11-P1-P2.md),
-        so one read of what the sign-in itself read tells the two apart (Task 42): still answered,
-        the call is resent once and its refusal returned as the person's own rights; refused too,
-        the Books session has ended and the person signs in again."""
-        if self.cookie and self._still_signed_in():
-            return
-        self.cookie = None
-        raise SignInAgain("Sign in to Excellent Books again.")
-
     def _before_send(self) -> None:
         """A call resolves its connection, may wait for its turn, then sends: the connection is
-        asked again here, so a revoke, a drop or the 12-hour end that came in between sends
+        asked again here, so a revoke, a drop or inactivity expiry that came in between sends
         nothing, not even the dead cookie (Sol review of 59de990, MUST 2). `ended` is set by
         hosted.BooksConnection."""
         ended = getattr(self, "ended", None)
-        if not self.cookie or (ended is not None and ended()):
+        if not self.alive or (ended is not None and ended()):
             self.cookie = None
             raise SignInAgain("Sign in to Excellent Books again.")
         # The bearer is checked when the request arrives; a call that waited for its turn past
@@ -1088,6 +1126,211 @@ class HostedSession(Session):
         Source: https://api-docs.excellent.ee/rest-api-docs.html
         """
         return False
+
+
+class MyStandardSession(HostedSession):
+    """An HSESSION minted with a StandardID bearer for one Books company."""
+
+    def __init__(self, cfg: Config, tokens):
+        from . import control
+
+        self._root = self
+        super().__init__(cfg)
+        self.tokens = tokens
+        self.guard = control.hosted_guard
+        self.ended = None
+        self.grant_id = None
+        self.on_suspend_writes: Optional[Callable[[], None]] = None
+        self._company_sessions = {cfg.company: self}
+
+    def suspend_writes(self) -> None:
+        super().suspend_writes()
+        if persist := self._root.on_suspend_writes:
+            persist()
+
+    @property
+    def guard(self) -> Optional[Callable[..., None]]:
+        return self._root._guard_callback
+
+    @guard.setter
+    def guard(self, check: Optional[Callable[..., None]]) -> None:
+        self._root._guard_callback = check
+
+    @property
+    def ended(self) -> Optional[Callable[[], bool]]:
+        return self._root._ended
+
+    @ended.setter
+    def ended(self, check: Optional[Callable[[], bool]]) -> None:
+        self._root._ended = check
+
+    @property
+    def grant_id(self) -> Optional[str]:
+        return self._root._grant_id
+
+    @grant_id.setter
+    def grant_id(self, grant_id: Optional[str]) -> None:
+        self._root._grant_id = grant_id
+
+    @classmethod
+    def open(cls, cfg: Config, tokens, timeout: float = 20.0) -> MyStandardSession:
+        session = cls.restored(cfg, tokens)
+        normal_timeout, session.timeout = session.timeout, timeout
+        session.login(initial=True)
+        session.timeout = normal_timeout
+        return session
+
+    @classmethod
+    def restored(cls, cfg: Config, tokens) -> MyStandardSession:
+        return cls(cfg, tokens)
+
+    @property
+    def alive(self) -> bool:
+        return not self.tokens.dead
+
+    def end(self, *, evict: bool = False) -> None:
+        self.tokens.end(evict=evict)
+        for session in tuple(self._company_sessions.values()):
+            session.cookie = None
+
+    def logout_companies(self) -> None:
+        for session in tuple(self._company_sessions.values()):
+            if session.cookie:
+                session.logout()
+
+    def _before_send(self) -> None:
+        super()._before_send()
+        # A different company can still have a live cookie after a rotation save failed.
+        try:
+            if self.cookie:
+                self.tokens.refresh_expired()
+            else:
+                self.tokens.retry_pending_rotation()
+        except MyStandardUnavailable:
+            raise _MyStandardUnavailableNotSent() from None
+
+    def login(self, *, initial: bool = False) -> None:
+        self.cookie = None
+        url = self.cfg.api_base + "/CUVc?fields=Code&limit=1"
+        token = None
+        try:
+            for _ in range(2):
+                self._before_send()
+                self._guard("GET", url, login=True)
+                token = (self.tokens.bearer() if token is None
+                         else self.tokens.bearer(not_this=token))
+                if self._bearer_login(url, token):
+                    return
+                if initial:
+                    # A Books user outside a company can get the same refusal as an
+                    # unknown login. Let the callback check the other listed companies
+                    # with the fresh bearer before deciding whether to end the grant.
+                    raise SignInAgain("Sign in to Excellent Books again.")
+            self.end()
+            raise SignInAgain("Sign in to Excellent Books again.")
+        except MyStandardUnavailable:
+            error = _MyStandardUnavailableNotSent()
+        except CallerTokenExpired:
+            error = CallerTokenExpiredNotSent("This call's sign-in token expired while it waited.")
+        except SignInAgain:
+            error = SignInAgainNotSent("Sign in to Excellent Books again.")
+        finally:
+            token = None
+        # Session.request preserves these on first login and accounts for an earlier write send
+        # when re-authentication fails.
+        raise error
+
+    def _bearer_login(self, url: str, token: str) -> bool:
+        request = urllib.request.Request(url, method="GET")
+        setattr(request, _NO_REDIRECT, True)
+        setattr(request, _BEFORE_SEND, self._before_send)
+        request.add_header("Authorization", "Bearer " + token)
+        try:
+            try:
+                with _OPENER.open(request, timeout=desktop_read_timeout(self.timeout)) as response:
+                    cookie = None
+                    for header, value in response.getheaders():
+                        if header.lower() == "set-cookie" and "HSESSION=" in value:
+                            cookie = value.split("HSESSION=", 1)[1].split(";", 1)[0]
+                    version = data_attrs(response.read()).get("systemversion") or None
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401:
+                    _, company_denied = _inspect_unauthorized(exc)
+                    if not company_denied:
+                        return False
+                    error = CompanyAccessError(self.cfg.company)
+                else:
+                    with exc:
+                        if exc.code == 403:
+                            return False
+                        if exc.code == 405 and _API_OFF.fullmatch(exc.read().decode("utf-8", "replace")):
+                            error = RestApiNotAllowed(REST_API_NOT_ALLOWED)
+                        else:
+                            error = _hosted_transport_error(exc)
+            else:
+                if not cookie:
+                    raise ErpError("login did not return an HSESSION cookie")
+                self.cookie, self.system_version = cookie, version
+                return True
+        except _HOSTED_TRANSPORT_ERRORS + (HTTPException,) as exc:
+            error = _hosted_transport_error(exc)
+        finally:
+            request.remove_header("Authorization")
+            token = None
+        raise error
+
+    def _login_again(self) -> None:
+        # Session.request is still handling the rejected cookie call. A failure
+        # during re-login can inherit its HTTP reason in the exception context.
+        rejected = sys.exception()
+        if isinstance(rejected, urllib.error.HTTPError) and rejected.code in (401, 403):
+            rejected.msg = "Excellent Books refused the session."
+        if self.cookie and self._still_signed_in():
+            return
+        self.login()
+
+    def resolve_usercode(self) -> None:
+        self.usercode = None
+        self.usercode_resolved = False
+
+    def reports_allowed(self) -> bool:
+        from . import hosted
+
+        builds = hosted.report_builds(os.environ)
+        # Sign-in learns the build for restored and company sessions. An empty list needs no login.
+        if builds and (not self.cookie or self.system_version is None):
+            self.login()
+        return hosted.report_build_allowed(self.system_version, builds)
+
+    def web_api(self, action: str, body: Optional[dict] = None, timeout: Optional[float] = None,
+                **params) -> Response:
+        if action == "report" and not self.reports_allowed():
+            from .reports import MYSTANDARD_REPORTS_OFF
+
+            raise MyStandardReportRefused(MYSTANDARD_REPORTS_OFF)
+        if action == "report":
+            from .reports import MYSTANDARD_COUNTER_REFUSAL, mystandard_counter_report
+
+            if mystandard_counter_report([(body or {}).get("repname", "")], self.system_version):
+                raise MyStandardReportRefused(MYSTANDARD_COUNTER_REFUSAL)
+        if not _read_action(action, {"register": [params.get("register", "")]}):
+            raise UnapprovedWrite("This WebExcellentAPI action is not read-only. Nothing was sent.")
+        params = {name: value for name, value in params.items() if name.casefold() != "usercode"}
+        params = {"action": action, **params, "compno": self.cfg.company}
+        url = "%s/WebExcellentAPI.hal?%s" % (self.cfg.server_root, urllib.parse.urlencode(params))
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else None
+        return self.request(url, data, headers, timeout)
+
+    def for_company(self, number: int) -> MyStandardSession:
+        if number not in self._company_sessions:
+            session = self.restored(self.cfg.for_company(number), self.tokens)
+            # BooksConnection can attach the grant after the company sessions have logged in.
+            session._root = self._root
+            session._company_sessions = self._company_sessions
+            session._writes_suspended = self._writes_suspended
+            self._company_sessions[number] = session
+        return self._company_sessions[number]
 
 
 # -- reading REST list responses --------------------------------------------------------------
@@ -1212,12 +1455,12 @@ def _structured_problem(kind: str, found: dict) -> dict:
 
 
 def withholds_books_wording() -> bool:
-    """Hosted, Desktop and the plugin pass on only Books' codes, field names and row numbers: a
+    """Hosted and plugin mode pass on only Books' codes, field names and row numbers: a
     Books diagnostic can echo the session cookie (Astra review of slice 2, MUST 4). The local
     developer install keeps Books' own words."""
     from . import config
     try:
-        return config.mode() in ("hosted", "desktop", "plugin")
+        return config.mode() in ("hosted", "plugin")
     except config.ConfigError:
         return False
 

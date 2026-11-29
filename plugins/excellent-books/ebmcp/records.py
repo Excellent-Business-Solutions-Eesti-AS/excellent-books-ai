@@ -39,7 +39,7 @@ from typing import Optional
 import yaml
 
 from . import control, privacy, register_fields, remote_catalog, reports
-from .erp import data_attrs, list_lines, list_records
+from .erp import CompanyAccessError, data_attrs, list_lines, list_records
 
 MAX_ROWS = 200
 # The page when nothing was filtered, summed or grouped (project review 2026-10-04, Kaupo: yes).
@@ -300,14 +300,33 @@ def _balance_date(span: str):
     return end if _DATE.match(end) else None
 
 
-def _balance_report(report_id: str) -> dict:
+def _balance_report(report_id: str, session=None) -> dict:
     """The catalogue entry of the report a block's balances come from, or the refusal: the same
-    gate as run_report, because a fetched catalogue decides what the entry says."""
+    gate as run_report (with the session: what this sign-in may run), because a fetched
+    catalogue decides what the entry says."""
     doc = remote_catalog.report(report_id)
     if doc is None:
         return {"error": "unknown_report", "id": report_id,
                 "why": "the catalogue has no %s, so the balances cannot be read." % report_id}
-    return reports.gate(doc) or doc
+    return reports.gate(doc, session) or doc
+
+
+def _balance_source(balances: dict, session) -> tuple:
+    """(entry or refusal, report id, extra spec, the report that was refused or None).
+
+    The entry may name a second report (`fallback`: report + spec) for a sign-in the first does
+    not run on: over MyStandard the Trial Balance restarts Books, and the Balance Sheet with
+    every account listed gives the same balances (pkorea 1377, 2026-11-28). The second report
+    passes the same gate; with none that may run, the first refusal stands."""
+    first = _balance_report(balances["report"], session)
+    second = balances.get("fallback")
+    second = second if isinstance(second, dict) else {}
+    if "error" not in first or not second.get("report"):
+        return first, balances["report"], {}, None
+    other = _balance_report(second["report"], session)
+    if "error" in other:
+        return first, balances["report"], {}, None
+    return other, second["report"], dict(second.get("spec") or {}), balances["report"]
 
 
 def read_block(session, register: str, entry: dict, span: str = "",
@@ -346,9 +365,10 @@ def read_block(session, register: str, entry: dict, span: str = "",
     for mode in modes:
         if mode.get("AccNr"):
             accounts.setdefault(mode["AccNr"], []).append(mode)
-    doc = _balance_report(balances["report"])
+    doc, source, extra, instead_of = _balance_source(balances, session)
     got = doc if "error" in doc else reports.run(
-        doc, session, {"sStartDate": date, "sEndDate": date}, raw=True, timeout=timeout or 60.0)
+        doc, session, dict(extra, sStartDate=date, sEndDate=date), raw=True,
+        timeout=timeout or 60.0)
     if "error" in got:
         answer.update(error=got["error"], why=got.get("why"))
         return answer
@@ -369,14 +389,19 @@ def read_block(session, register: str, entry: dict, span: str = "",
                   seconds=round((getattr(response, "seconds", 0) or 0) + (got["seconds"] or 0),
                                 2))
     answer["notes"].append("Each payment-mode account appears once. Balances are from %s at %s."
-                           % (balances["report"], date))
+                           % (source, date))
+    if instead_of:
+        answer["notes"].append("%s does not run with this sign-in, so the balances were read from "
+                               "%s. An account that is not on the company's balance sheet has no "
+                               "balance here." % (instead_of, source))
     if unknown and known:
         answer["notes"].append("The total covers %d of %d accounts. It excludes %s because their "
                                "balances were unavailable."
                                % (len(known), len(lines), ", ".join(unknown)))
     elif unknown:
-        answer["notes"].append("No total is available. The Trial Balance gave no balance for %s."
-                               % ", ".join(unknown))
+        answer["notes"].append("No total is available. %s gave no balance for %s."
+                               % ("The Trial Balance" if not instead_of else source,
+                                  ", ".join(unknown)))
     answer["notes"].extend(entry.get("always_say") or [])
     return answer
 
@@ -557,6 +582,8 @@ def _earlier_count(session, register: str, sort: str, span: str,
             # ARVc and APVc (pkorea 2026-11-18), so a missing one is no count either.
             return None
         found = list_records(response.body, register)
+    except CompanyAccessError:
+        raise
     except Exception:                       # noqa: BLE001 - a timeout or a parse: say nothing
         return None
     undated = sum(1 for r in found if not str(r.get("DueDate") or "").strip())
@@ -624,7 +651,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # The fields this customer's OWN ERP declares for the register (register_fields.py, Kaupo
     # 2026-10-05), or None: cannot tell, and then everything below is as it was before it. A
     # register the listing lacks is None too: absence proves nothing, and nothing is refused for it.
-    declared = register_fields.declared(session, register)
+    declared = register_fields.declared_for_read(session, register)
     explicit = list(fields or []) + list(where or {}) + list(sums or []) + \
         ([group_by] if group_by else []) + list(match or {})
     if entry is None and declared is not None:
@@ -857,6 +884,13 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if hidden:
         notes.append("%d stored secret%s (password, token or key fields) left out: they are not "
                      "report material." % (hidden, "s" if hidden != 1 else ""))
+    # A private key is withheld from ALL the rows read, before anything narrows them, as reports
+    # do (reports.run): a key stored one line per row loses its BEGIN and END rows to a filter or
+    # a page, and server._finish could no longer tell a body line from data (Astra 2026-11-28, B4).
+    rows, keys = privacy.mask_private_keys(rows)
+    if keys:
+        notes.append("%d private key%s withheld: a key is never report material."
+                     % (keys, "s" if keys != 1 else ""))
     if by_line:
         notes.append("One row per line of each %s record, its own fields repeated on every line "
                      "— count the records by their number, not by rows." % register)

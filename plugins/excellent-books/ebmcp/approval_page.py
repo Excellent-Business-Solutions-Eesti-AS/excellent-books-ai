@@ -17,12 +17,13 @@ import time
 import unicodedata
 from urllib.parse import parse_qs
 
-from . import consent, page_texts, privacy
+from . import config, consent, page_texts, privacy
 from .approval import (ApprovalError, ConnectionChanged, Declined, Expired, Finished, InProgress,
                        NotApproved, OwnerUnknown, UnfinishedWriteCheckRequired,
                        UnfinishedWriteUnavailable)
 from .config import ConfigError
-from .consent import consent_text
+from .consent import hr_text
+from .fonts import FONT_CSS
 
 
 BOOTSTRAP_SECONDS = 120
@@ -38,6 +39,7 @@ _DRAIN_BYTES = 65536
 _DRAIN_SECONDS = 1
 _CSP = ("default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
         "frame-ancestors 'none'; base-uri 'none'")
+_LOCAL_CSP = _CSP.replace("form-action", "font-src data:; form-action", 1)
 # same-origin, not no-referrer: under no-referrer a browser sends "Origin: null" with the
 # page's own form POST, and the strict Origin check refused every real click (review M1,
 # measured in Edge 157 on 2026-11-17). A cross-origin request still sends no Referer.
@@ -51,7 +53,6 @@ HEADERS = {
 }
 _POST_ACTIONS = {"p": ("approve", "decline", "decline-all"), "c": ("on", "off"),
                  "s": ("save", "options", "forget")}
-CONSENT_KINDS = ("hr", "gdpr")
 # A loaded consent page answers for this long after its last request, on either clock: long
 # enough to read the warnings, not a switch-on capability that outlives a closed tab for days
 # (Task 27 review S3).
@@ -63,6 +64,21 @@ def _text(value):
     return escape(str(value), quote=True).replace("://", "&#58;//")
 
 
+def company_display_name(company, label="Company"):
+    if company.name:
+        return f"{company.name} ({company.number})"
+    return f"{label} {company.number}"
+
+
+def plan_company_name(envelope, cfg, label):
+    companies = getattr(cfg, "companies", ())
+    if len(companies) > 1:
+        for company in companies:
+            if company.number == envelope.company:
+                return company_display_name(company, label)
+    return ""
+
+
 def _equal(left, right):
     return secrets.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
@@ -70,7 +86,9 @@ def _equal(left, right):
 @dataclass(frozen=True)
 class _Consent:
     kind: str
-    connection_id: str
+    decision: consent.ConsentKey | str
+    # Display metadata travels with the page and is independent of the consent key.
+    companies: tuple[config.Company, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -253,10 +271,10 @@ class PageServer:
         return (self._clock() - mono >= CONSENT_PAGE_SECONDS
                 or self._wall() - wall >= CONSENT_PAGE_SECONDS)
 
-    def consent_waiting(self, kind, connection_id):
-        """True while a consent window for this kind and connection can still be used: its
+    def consent_waiting(self, kind, decision):
+        """True while a consent window for this decision can still be used: its
         bootstrap is alive or its page was loaded and has not expired (Task 27 review S2)."""
-        target = _Consent(kind, connection_id)
+        target = _Consent(kind, decision)
         with self._lock:
             if any(item.target == target and self._bootstrap_alive(item)
                    for item in self._bootstraps.values()):
@@ -273,11 +291,11 @@ class PageServer:
         language = self._language(language)
         return language, self.texts.TEXTS[language]
 
-    def consent_bootstrap_url(self, kind, connection_id):
-        if kind not in CONSENT_KINDS or not connection_id:
+    def consent_bootstrap_url(self, kind, decision, *, companies=()):
+        if kind != "hr" or not decision:
             raise ValueError("Consent requires a supported kind and a connection.")
         with self._lock:
-            return self._bootstrap_url(_Consent(kind, connection_id))
+            return self._bootstrap_url(_Consent(kind, decision, companies))
 
     def settings_bootstrap_url(self):
         """A one-time address for the plugin's settings page; only the launcher sees it."""
@@ -337,7 +355,7 @@ class PageServer:
         language = self._language(language)
         copy = self.texts.TEXTS[language]
         if plan is None:
-            return render_message(message, language=language, copy=copy)
+            return render_message(message, language=language, copy=copy, local=True)
         csrf = None
         queued = []
         refresh = None
@@ -353,14 +371,18 @@ class PageServer:
             # A refresh after a local POST must use an explicit GET target.
             refresh = f"1;url={path}"
         marker = self.store.unfinished_marker(plan) if plan.state == "pending" else None
+        cfg = config.read_snapshot().cfg
+        company = (f'{copy["company"]} {plan.envelope.company}' if cfg is None
+                   else plan_company_name(plan.envelope, cfg, copy["company"]))
         return render_plan(plan, path, language=language, copy=copy, message=message,
-                           csrf=csrf, queued=queued, refresh=refresh, unfinished=marker)
+                           csrf=csrf, queued=queued, refresh=refresh, unfinished=marker,
+                           company=company)
 
 
 _STYLE = (
     "body{font:1rem/1.4 system-ui,sans-serif;max-width:52rem;margin:0 auto;padding:1rem;"
     "background:#fff;color:#111}"
-    "h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:1.4rem}h3{font-size:1rem}"
+    "h1{font-size:1.4rem;overflow-wrap:anywhere}h2{font-size:1.1rem;margin-top:1.4rem}h3{font-size:1rem}"
     "pre{white-space:pre-wrap;overflow-wrap:anywhere}"
     ".spaces{white-space:pre-wrap;background:#ffe08a;outline:1px dotted #8a5a00}"
     "dl{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:.2rem 1rem}"
@@ -384,6 +406,114 @@ _STYLE = (
     "form.needs-ack:not(:has(input[name=ack]:checked)) button.approve"
     "{pointer-events:none;opacity:.4}")
 
+_LOCAL_FONTS = FONT_CSS + """
+:root {--page-font:"Barlow Semi Condensed","Roboto Condensed",system-ui,sans-serif}
+"""
+_LOCAL_STYLE = r"""
+:root {
+  --dk:#090C42; --bb:#5390FF; --lb:#DEE7FF; --lp:#F2E7FF; --rx:#4D29F1;
+  --line:#7D80A6; --muted:#3A3D6B; --err:#A1112E; --errbg:#FDEEF1;
+}
+* {box-sizing:border-box}
+[hidden] {display:none !important}
+html {-webkit-text-size-adjust:100%}
+body {
+  margin:0; background:#F6F8FF; color:var(--dk); overflow-wrap:anywhere;
+  font:400 1.0625rem/1.55 var(--page-font,system-ui,sans-serif);
+}
+.wrap {max-width:44rem; margin:0 auto; padding:0 1rem 2rem}
+.top {display:flex; flex-wrap:wrap; gap:.5rem; align-items:center;
+      justify-content:space-between; padding:1.2rem 0}
+.top svg {display:block; width:auto; max-width:100%; height:60px}
+.hero {background:var(--lb); border-radius:14px; padding:1.8rem 1.6rem}
+.hero p {font-weight:700; font-size:1.15rem; margin:.5rem 0 0; max-width:34rem}
+h1,h2,h3 {font-weight:900; line-height:1.15; margin:0 0 .6rem}
+h1 {font-size:clamp(1.9rem,5vw,2.6rem); line-height:1.1; margin:0}
+h2 {font-size:1.45rem}
+h3 {font-size:1.15rem}
+.card {background:#fff; border-radius:14px; padding:1.6rem; margin:1.2rem 0;
+       box-shadow:0 1px 2px rgba(9,12,66,.06),0 6px 24px rgba(9,12,66,.06)}
+a {color:var(--rx)}
+:focus-visible {outline:2px solid var(--rx); outline-offset:2px}
+input[type=text],input[type=password],textarea {
+  width:100%; min-width:0; min-height:48px; padding:.6rem .8rem; font:inherit;
+  color:var(--dk); background:#fff; border:1px solid var(--line); border-radius:8px;
+}
+input[type=text]:focus,input[type=password]:focus,textarea:focus {border-color:var(--rx)}
+textarea {min-height:9rem; resize:vertical}
+label,legend {font-weight:700}
+label {display:block}
+.tick {display:flex; gap:.75rem; align-items:flex-start; min-height:44px; cursor:pointer}
+.tick input {flex:none; width:1.4rem; height:1.4rem; margin:.15rem 0 0; accent-color:var(--dk)}
+fieldset {min-width:0; border:1px solid var(--line); border-radius:8px; margin:1rem 0}
+.buttons {display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; margin-top:1.4rem}
+button {
+  min-height:48px; max-width:100%; padding:.6rem 1.4rem; font:inherit; font-weight:700;
+  overflow-wrap:anywhere; color:var(--dk); background:#fff; border:1px solid var(--dk);
+  border-radius:8px; cursor:pointer;
+}
+button:hover {border-color:var(--rx); color:var(--rx)}
+button.primary,button.approve {color:#fff; background:var(--dk)}
+button.primary:hover,button.approve:hover {color:#fff; background:var(--rx); border-color:var(--rx)}
+button:disabled,form.needs-ack:not(:has(input[name=ack]:checked)) button.approve {
+  pointer-events:none; color:var(--muted); background:var(--lb); border-color:var(--line);
+}
+.status {display:flex; align-items:flex-start; gap:.8rem; margin:1.2rem 0;
+         padding:1rem 1.2rem; font-weight:700; border:1px solid var(--bb);
+         border-radius:12px; background:#fff}
+.status[role=alert],section.warning {
+  color:var(--err); background:var(--errbg); border-color:var(--err);
+}
+.status[role=alert]:focus {outline:2px solid var(--rx); outline-offset:2px}
+.status-icon {flex:none; width:28px; height:28px; display:grid; place-items:center;
+              border-radius:50%; background:var(--bb); color:var(--dk)}
+.status-icon::after {content:""; width:11px; height:6px; border:solid currentColor;
+                    border-width:0 0 2px 2px; transform:translateY(-1px) rotate(-45deg)}
+[role=alert] .status-icon {color:#fff; background:var(--err)}
+[role=alert] .status-icon::after {content:"!"; width:auto; height:auto; border:0; transform:none}
+input[aria-invalid=true],input[aria-invalid=true]:focus {border-color:var(--err)}
+.tick input[aria-invalid=true] {outline:1px solid var(--err); outline-offset:2px}
+.tick input[aria-invalid=true]:focus-visible {outline:2px solid var(--rx)}
+.consent {background:var(--lp); border-radius:12px; padding:1.2rem 1.3rem; margin:1.4rem 0}
+.consent h2 {font-size:1.25rem}
+.consent-full {margin-top:0}
+.consent-full p {margin:0 0 .6rem}
+.consent-full p:last-child {margin-bottom:0}
+.consent-full ol {margin:.6rem 0 0; padding-inline-start:1.4rem}
+.consent-full li + li {margin-top:.6rem}
+details {border-top:1px solid var(--lb); padding:.2rem 0}
+details:last-child {border-bottom:1px solid var(--lb)}
+summary {cursor:pointer; font-weight:700; min-height:48px; display:flex; gap:.5rem;
+         align-items:center; list-style:none}
+summary::-webkit-details-marker {display:none}
+summary::after {content:"+"; margin-left:auto; font-weight:900; font-size:1.3rem}
+details[open] > summary::after {content:"\2212"}
+pre {white-space:pre-wrap; overflow-wrap:anywhere}
+.spaces {white-space:pre-wrap; background:#ffe08a; outline:1px dotted #8a5a00}
+dl {display:grid; grid-template-columns:fit-content(45%) minmax(0,1fr);
+    gap:.35rem 1.2rem; margin:0 0 1.4rem}
+dt {color:var(--muted)}
+dd {margin:0; font-weight:700}
+table {border-collapse:collapse; width:100%; table-layout:fixed; margin:.4rem 0}
+th,td {border:1px solid var(--lb); padding:.3rem .4rem; text-align:left; vertical-align:top}
+th {background:var(--lb)}
+.scroll {overflow-x:auto; max-width:100%}
+table.grid {width:auto; table-layout:auto}
+table.grid th {white-space:nowrap}
+table.grid td {overflow-wrap:break-word; min-width:3rem; max-width:20rem}
+section.warning,section.confirm {border:1px solid var(--err); border-radius:12px;
+                                padding:.6rem .8rem; margin:1rem 0}
+section.confirm {border-color:var(--lb); background:var(--lb)}
+section.warning p:first-child,section.confirm p:first-child {margin-top:0}
+section.warning p:last-child,section.confirm p:last-child {margin-bottom:0}
+@media (max-width:30rem) {
+  .top svg {height:42px}
+  .hero {border-radius:0; margin:0 -1rem; padding:1.5rem 1rem}
+  .card {padding:1.2rem 1rem; border-radius:12px}
+  .buttons button {width:100%}
+}
+"""
+
 # Use a native disabled button until checked, with no script or CSP exception. Browsers which
 # lack :has keep the approval disabled.
 _UNFINISHED_STYLE = (
@@ -392,40 +522,84 @@ _UNFINISHED_STYLE = (
     "body:has(#unfinished-checked:checked) #approval-form .approve-disabled{display:none}")
 
 
-def _page_start(language, title, refresh=None, form_referrer=False, extra_style=""):
+# The official deploy/start/excellent-books-logo.svg. Inline HTML supplies the SVG namespace.
+_LOGO = (
+    '<svg role="img" id="excellent-books-logo" viewBox="0 0 388.35 184.25" aria-label="Excellent Books">'
+    '<defs>'
+    '<style>.b{fill:#5390ff;}.c{fill:#fff;}.d{fill:#090c42;}</style>'
+    '</defs>'
+    '<path class="d" d="M68.8,76.11c0-3.99-.63-6.78-1.9-8.37-1.27-1.59-3.41-2.38-6.43-2.38s-5.21.84-6.59,2.5c-1.38,1.67-2.09,4.42-2.14,8.25h17.05ZM73.65,92.11l2.26-.24.16,6.55c-6.14,1.24-11.59,1.86-16.33,1.86-5.98,0-10.28-1.64-12.89-4.93-2.61-3.29-3.92-8.54-3.92-15.76,0-14.33,5.85-21.5,17.54-21.5s16.97,6.17,16.97,18.51l-.57,6.3h-25.06c.05,3.34.78,5.79,2.18,7.35,1.4,1.56,4.01,2.34,7.84,2.34s7.76-.16,11.8-.49"/>'
+    '<path class="d" d="M137.02,58.08c2.86,0,6.22.38,10.1,1.13l2.02.4-.32,6.95c-4.26-.43-7.41-.65-9.46-.65-4.1,0-6.84.92-8.24,2.75-1.4,1.83-2.1,5.28-2.1,10.35s.67,8.57,2.02,10.51c1.35,1.94,4.15,2.91,8.41,2.91l9.46-.65.24,7.03c-5.44.97-9.54,1.45-12.29,1.45-6.14,0-10.47-1.66-12.97-4.97-2.5-3.31-3.76-8.74-3.76-16.29s1.32-12.92,3.96-16.13c2.64-3.21,6.95-4.81,12.93-4.81"/>'
+    '<path class="d" d="M180.5,76.11c0-3.99-.63-6.78-1.9-8.37-1.27-1.59-3.41-2.38-6.43-2.38s-5.21.84-6.59,2.5c-1.38,1.67-2.09,4.42-2.14,8.25h17.05ZM185.35,92.11l2.26-.24.16,6.55c-6.14,1.24-11.59,1.86-16.33,1.86-5.98,0-10.28-1.64-12.89-4.93-2.61-3.29-3.92-8.54-3.92-15.76,0-14.33,5.85-21.5,17.54-21.5s16.97,6.17,16.97,18.51l-.57,6.3h-25.06c.05,3.34.78,5.79,2.18,7.35,1.4,1.56,4.01,2.34,7.84,2.34s7.76-.16,11.8-.49"/>'
+    '<rect class="d" x="197.5" y="42.16" width="8.81" height="57.23"/>'
+    '<rect class="d" x="216.58" y="42.16" width="8.81" height="57.23"/>'
+    '<path class="d" d="M259.86,76.11c0-3.99-.63-6.78-1.9-8.37-1.27-1.59-3.41-2.38-6.43-2.38s-5.21.84-6.59,2.5c-1.38,1.67-2.09,4.42-2.14,8.25h17.05ZM264.71,92.11l2.26-.24.16,6.55c-6.14,1.24-11.59,1.86-16.33,1.86-5.98,0-10.28-1.64-12.89-4.93-2.61-3.29-3.92-8.54-3.92-15.76,0-14.33,5.85-21.5,17.54-21.5s16.97,6.17,16.97,18.51l-.57,6.3h-25.06c.05,3.34.78,5.79,2.18,7.35,1.4,1.56,4.01,2.34,7.84,2.34s7.76-.16,11.8-.49"/>'
+    '<path class="d" d="M285.37,99.39h-8.81v-40.41h8.73v2.51c3.93-2.26,7.65-3.39,11.15-3.39,5.39,0,9.07,1.52,11.03,4.57,1.97,3.05,2.95,8.07,2.95,15.07v21.66h-8.73v-21.42c0-4.36-.47-7.46-1.41-9.3-.94-1.83-2.87-2.75-5.78-2.75-2.75,0-5.39.54-7.92,1.62l-1.21.49v31.36Z"/>'
+    '<path class="d" d="M343.92,66.49h-13.55v17.78c0,3.29.24,5.47.73,6.55.49,1.08,1.72,1.62,3.72,1.62l5.74.06-.99,7.78c-3.61.7-4.07,0-5.96,0-4.58,0-7.72-1.05-9.42-3.15-1.7-2.1-2.55-6.06-2.55-11.88v-18.75h-6.54l.83-7.52h5.71v-11.72h8.73v11.72h14.49l-.94,7.52Z"/>'
+    '<polygon class="d" points="79.62 58.97 92.24 79.18 79.62 99.39 89.13 99.39 101.75 79.18 89.13 58.97 79.62 58.97"/>'
+    '<polygon class="d" points="118.36 58.97 108.85 58.97 100.98 71.57 104.79 77.68 105.68 79.11 105.78 79.11 118.36 58.97"/>'
+    '<polygon class="d" points="105.69 79.25 104.79 80.68 100.98 86.79 108.85 99.39 118.36 99.39 105.78 79.25 105.69 79.25"/>'
+    '<polygon class="b" points="338.68 107.24 246.36 108 242.24 140.17 334.47 140.17 338.68 107.24"/>'
+    '<path class="c" d="M262.62,132.89c-1.41,1.04-3.13,1.56-5.16,1.56h-6.99c-.1,0-.18-.04-.25-.11s-.08-.16-.06-.26l2.56-20.83c.02-.1.07-.19.14-.26.07-.07.16-.11.26-.11h6.47c4.23,0,6.35,1.64,6.35,4.93,0,.47-.02.83-.06,1.08-.25,1.97-1.12,3.41-2.62,4.31-.1.06-.12.12-.06.18,1.29.92,1.94,2.27,1.94,4.04,0,.19-.02.48-.06.89-.23,2.01-1.04,3.54-2.45,4.58ZM259.54,129.32c.44-.48.66-1.17.66-2.05,0-.6-.16-1.05-.48-1.37s-.77-.48-1.34-.48h-2.06c-.1,0-.15.05-.15.15l-.52,4.31c-.04.1,0,.15.12.15h2.03c.72,0,1.3-.24,1.74-.72ZM257.15,117.41l-.46,3.91c-.04.1,0,.15.12.15h1.76c.76,0,1.36-.22,1.79-.66s.65-1.06.65-1.86c0-.53-.16-.95-.49-1.25-.33-.3-.8-.45-1.42-.45h-1.76c-.08,0-.14.05-.18.15Z"/>'
+    '<path class="c" d="M268.69,133.1c-1.16-1.11-1.74-2.59-1.74-4.44,0-.25.02-.62.06-1.11l.96-7.76c.16-1.42.62-2.67,1.36-3.74.74-1.08,1.69-1.92,2.87-2.51s2.47-.89,3.91-.89c1.99,0,3.57.55,4.73,1.65,1.16,1.1,1.74,2.57,1.74,4.42,0,.23-.02.58-.06,1.08l-.96,7.76c-.18,1.44-.65,2.7-1.39,3.79-.74,1.09-1.7,1.93-2.87,2.53-1.17.59-2.48.89-3.91.89-1.97,0-3.54-.55-4.7-1.66ZM275.7,129.63c.49-.48.78-1.11.86-1.89l.99-8.07c.02-.1.03-.25.03-.43,0-.66-.18-1.19-.54-1.6-.36-.41-.85-.62-1.46-.62-.7,0-1.28.24-1.76.72s-.76,1.12-.86,1.93l-1.02,8.07c-.02.1-.03.26-.03.46,0,.66.18,1.18.55,1.57.37.39.86.59,1.48.59.68,0,1.26-.24,1.76-.72Z"/>'
+    '<path class="c" d="M285.11,133.1c-1.16-1.11-1.74-2.59-1.74-4.44,0-.25.02-.62.06-1.11l.96-7.76c.16-1.42.62-2.67,1.36-3.74.74-1.08,1.69-1.92,2.87-2.51s2.47-.89,3.91-.89c1.99,0,3.57.55,4.73,1.65,1.16,1.1,1.74,2.57,1.74,4.42,0,.23-.02.58-.06,1.08l-.96,7.76c-.18,1.44-.65,2.7-1.39,3.79-.74,1.09-1.7,1.93-2.87,2.53-1.17.59-2.48.89-3.91.89-1.97,0-3.54-.55-4.7-1.66ZM292.12,129.63c.49-.48.78-1.11.86-1.89l.99-8.07c.02-.1.03-.25.03-.43,0-.66-.18-1.19-.54-1.6-.36-.41-.85-.62-1.46-.62-.7,0-1.28.24-1.76.72s-.76,1.12-.86,1.93l-1.02,8.07c-.02.1-.03.26-.03.46,0,.66.18,1.18.55,1.57.37.39.86.59,1.48.59.68,0,1.26-.24,1.76-.72Z"/>'
+    '<path class="c" d="M299.42,134.34c-.06-.07-.08-.16-.06-.26l2.56-20.83c.02-.1.07-.19.14-.26.07-.07.16-.11.26-.11h4.25c.1,0,.18.04.25.11.06.07.08.16.06.26l-.92,7.49c-.02.08,0,.13.05.14.05.01.1-.02.14-.08l5.51-7.67c.08-.16.23-.25.43-.25h4.65c.19,0,.28.06.28.18,0,.06-.03.14-.09.25l-6.47,9s-.03.11-.03.22l4.25,11.49.03.12c0,.21-.12.31-.37.31h-4.62c-.17,0-.3-.09-.4-.28l-2.77-7.7c-.06-.1-.13-.1-.22,0l-1.23,1.66c-.04.08-.06.14-.06.18l-.71,5.76c-.02.1-.07.19-.14.26s-.16.11-.26.11h-4.25c-.1,0-.18-.04-.25-.11Z"/>'
+    '<path class="c" d="M317.44,133.23c-1.15-.98-1.73-2.29-1.73-3.93,0-.16.02-.43.06-.8l.12-.8c.02-.1.07-.19.14-.26.07-.07.16-.11.26-.11h4.19c.1,0,.19.04.25.11.06.07.08.16.06.26l-.06.55c-.08.58.07,1.06.46,1.46.39.4.96.6,1.69.6.68,0,1.2-.19,1.56-.57.36-.38.54-.83.54-1.34,0-.47-.21-.87-.62-1.2-.41-.33-1.2-.81-2.37-1.45-.99-.53-1.82-1.04-2.51-1.53-.69-.48-1.28-1.11-1.77-1.89-.49-.78-.74-1.7-.74-2.74,0-1.36.34-2.56,1.02-3.62.68-1.06,1.6-1.88,2.77-2.46,1.17-.58,2.46-.88,3.88-.88,1.93,0,3.48.51,4.64,1.54,1.16,1.03,1.74,2.38,1.74,4.07,0,.17-.02.45-.06.86l-.06.58c-.02.1-.07.19-.15.26-.08.07-.17.11-.28.11h-4.16c-.23,0-.34-.12-.34-.37l.09-.52c.06-.6-.09-1.1-.46-1.53-.37-.42-.91-.63-1.63-.63-.55,0-1.01.15-1.37.46-.36.31-.58.73-.66,1.26-.04.39.03.73.22,1.03s.49.59.92.88c.43.29,1.1.68,2,1.17l.86.52c.92.58,1.65,1.07,2.17,1.48.52.41.97.93,1.34,1.57.37.64.55,1.39.55,2.25,0,.17-.02.43-.06.8-.25,1.93-1.08,3.46-2.51,4.58-1.43,1.12-3.19,1.68-5.28,1.68s-3.56-.49-4.71-1.46Z"/>'
+    '</svg>'
+)
+_LOCAL_END = "</main></div></body></html>"
+
+
+def _page_start(language, title, refresh=None, form_referrer=False, extra_style="", *, local=False,
+                navigation="", intro="", referrer_policy=_REFERRER_POLICY):
     parts = [f'<!doctype html><html lang="{_text(language)}"><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width,initial-scale=1">']
     if refresh is not None:
         parts.append(f'<meta http-equiv="refresh" content="{_text(refresh)}">')
     if form_referrer:
-        # Keep the same-origin form POST's Origin header, and withhold cross-origin referrers.
-        parts.append(f'<meta name="referrer" content="{_REFERRER_POLICY}">')
-    parts.extend([f'<title>{_text(title)}</title><style>{_STYLE}{extra_style}</style>',
-                  f'<body><h1>{_text(title)}</h1>'])
+        # Keep the same-origin form POST's Origin header even behind a proxy.
+        parts.append(f'<meta name="referrer" content="{_text(referrer_policy)}">')
+    style = _LOCAL_STYLE if local else _STYLE
+    if local and refresh is None:
+        style = _LOCAL_FONTS + style
+    parts.append(f'<title>{_text(title)}</title><style>{style}{extra_style}</style>')
+    if local:
+        parts.append(f'<body><div class="wrap"><header class="top">{_LOGO}{navigation}</header>'
+                     f'<main><div class="hero"><h1 id="page-title">{_text(title)}</h1>')
+        if intro:
+            parts.append(f'<p>{_text(intro)}</p>')
+        parts.append("</div>")
+    else:
+        parts.append(f'<body><h1>{_text(title)}</h1>')
     return parts
 
 
-def _status(text):
-    return f'<p role="status" class="status">{_text(text)}</p>'
+_STATUS_ICON = '<span class="status-icon" aria-hidden="true"></span>'
+_APPROVAL_ALERTS = frozenset({
+    "error", "connection_changed", "connection_changed_result", "settings_unreadable",
+    "consent_needed", "expired", "unfinished_required", "unfinished_unavailable",
+})
 
 
-def render_message(message, *, language="en", copy=None, fields=(), sign_in=None,
-                   plan_id="", csrf="", refresh=None):
+def _status(text, *, alert=False, success=False):
+    role = "alert" if alert else "status"
+    icon = _STATUS_ICON if alert or success else ""
+    return f'<p role="{role}" class="status">{icon}{_text(text)}</p>'
+
+
+def render_message(message, *, language="en", copy=None, refresh=None, local=False):
     copy = page_texts.hosted_copy(language) if copy is None else copy
-    title = copy["title"] if sign_in is None else copy["signin_title"]
-    parts = _page_start(language, title, refresh, form_referrer=sign_in is not None)
+    parts = _page_start(language, copy["title"], refresh, local=local)
     if message:
-        parts.append(_status(copy[message]))
-    if sign_in is not None:
-        parts.append(f'<form method="post" action="{escape(sign_in)}">')
-        parts.append(f'<input type="hidden" name="plan" value="{escape(plan_id)}">')
-        parts.append(f'<input type="hidden" name="csrf" value="{escape(csrf)}">')
-        for name, label, kind, autocomplete in fields:
-            parts.append(f'<p><label>{_text(copy[label])} '
-                         f'<input name="{name}" type="{kind}" autocomplete="{autocomplete}" '
-                         'required></label></p>')
-        parts.append(f'<button type="submit">{_text(copy["signin_submit"])}</button></form>')
-    return "".join(parts) + "</body></html>"
+        parts.append(_status(copy[message], alert=local and message in _APPROVAL_ALERTS))
+    return "".join(parts) + (_LOCAL_END if local else "</body></html>")
+
+
+def render_open_where_connected(language, copy):
+    parts = _page_start(language, copy["hosted_open_where_connected_title"], local=True)
+    parts.append(f'<p class="card"><span role="status">'
+                 f'{_text(copy["hosted_open_where_connected"])}</span></p>')
+    return "".join(parts) + _LOCAL_END
 
 
 def _queued(queued, copy):
@@ -460,15 +634,21 @@ def render_list(queued, *, language="en", copy=None, decline_all=None):
 
 
 def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None, queued=(),
-                refresh=None, who=(), blocked=None, decline_all=None, hosted=False, unfinished=None):
+                refresh=None, who=(), blocked=None, decline_all=None, hosted=False, unfinished=None,
+                company=""):
     copy = page_texts.TEXTS[language] if copy is None else copy
     check_unfinished = unfinished is not None and csrf is not None and blocked is None
-    parts = _page_start(language, copy["title"], refresh, form_referrer=hosted and csrf is not None,
+    title = f'{copy["title"]} - {company}' if company else copy["title"]
+    parts = _page_start(language, title, refresh, form_referrer=hosted and csrf is not None,
+                        local=not hosted,
                         extra_style=_UNFINISHED_STYLE if check_unfinished else "")
     if message:
-        parts.append(_status(copy[message]))
+        alert = not hosted and (message in _APPROVAL_ALERTS or message.startswith("ack_required"))
+        parts.append(_status(copy[message], alert=alert))
     if blocked is not None:
         parts.append(_status(blocked))
+    if not hosted:
+        parts.append('<div class="card">')
     if unfinished is not None:
         number = "one" if unfinished.count == 1 else "many"
         description = copy.get(f"unfinished_description_{unfinished.kind}_{number}",
@@ -479,7 +659,8 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
             time=unfinished.local_time or copy["unfinished_time_unknown"])
         parts.append(f'<section class="warning"><p>{_text(warning)}</p>')
         if check_unfinished:
-            parts.append('<label><input type="checkbox" id="unfinished-checked" '
+            label = "<label>" if hosted else '<label class="tick">'
+            parts.append(label + '<input type="checkbox" id="unfinished-checked" '
                          'form="approval-form" name="unfinished_checked" value="1"> '
                          f'{_text(copy["unfinished_checked"])}</label>')
         parts.append("</section>")
@@ -514,8 +695,9 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
                          f'value="{_text(unfinished.token)}">')
         if show_ack:
             kind = _ack_kind(envelope)
+            label = "<label>" if hosted else '<label class="tick">'
             parts.append(f'<fieldset><legend>{_text(copy["ledger" + kind])}</legend>'
-                         f'<label><input type="checkbox" name="ack" value="1"> '
+                         f'{label}<input type="checkbox" name="ack" value="1"> '
                          f'{_text(copy["ack" + kind])}</label></fieldset>')
         # CSS dims Approve until the tick. The server also requires the tick for keyboard submits.
         parts.append('<div class="buttons">')
@@ -535,41 +717,39 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
         parts.append("</div></form>")
     if decline_all is not None:
         parts.append(_decline_all_form(*decline_all, copy))
+    if not hosted:
+        parts.append("</div>")
+        if queued:
+            parts.append('<div class="card">')
     parts.extend(_queued(queued, copy))
-    return "".join(parts) + "</body></html>"
+    if not hosted and queued:
+        parts.append("</div>")
+    return "".join(parts) + ("</body></html>" if hosted else _LOCAL_END)
 
 
 def _render_consent(page_id, authority, enabled, message, language, copy, buttons=True):
-    kind = authority.target.kind
-    title = copy["consent_title_" + kind]
-    parts = [f'<!doctype html><html lang="{_text(language)}"><meta charset="utf-8">',
-             '<meta name="viewport" content="width=device-width,initial-scale=1">',
-             f'<title>{_text(title)}</title><style>{_STYLE}</style>',
-             f'<body><h1>{_text(title)}</h1>']
-    if kind == "hr":
-        parts.append(f"<p>{_text(copy['consent_hr_intro'])}</p><ol>")
-        parts.extend(f"<li><p><strong>{_text(copy['consent_hr_%d_head' % n])}:</strong> "
-                     f"{_text(copy['consent_hr_%d_body' % n])}</p></li>" for n in range(1, 5))
-        parts.append("</ol>")
-    else:
-        # A text in another language than the page is marked so (Sol review of 849e1ca, MUST-FIX
-        # 1); since Task 53 every page language has its own.
-        text_lang = copy.get("consent_gdpr_lang", language)
-        marked = f' lang="{_text(text_lang)}"' if text_lang != language else ""
-        # One <p> per paragraph: the texts are three paragraphs joined by a blank line.
-        parts.append(f"<div{marked}>" + "".join(
-            f"<p>{_text(para)}</p>" for para in copy['consent_gdpr_text'].split("\n\n")
-            if para.strip()) + "</div>")
+    parts = _page_start(language, copy["consent_title_hr"], local=True)
+    parts.append('<div class="card"><div class="consent consent-full">')
+    parts.append(f"<p>{_text(copy['consent_hr_intro'])}</p><ol>")
+    parts.extend(f"<li><p><strong>{_text(copy['consent_hr_%d_head' % n])}:</strong> "
+                 f"{_text(copy['consent_hr_%d_body' % n])}</p></li>" for n in range(1, 5))
+    parts.append("</ol>")
+    parts.append("</div>")
     status = message or copy["consent_on" if enabled else "consent_off"]
-    parts.append(f'<p role="status" class="status">{_text(status)}</p>')
+    parts.append(_status(status, alert=not buttons, success=False))
     if buttons:
         # The 500 page draws none: after a failed save the state is unknown (review S4).
+        companies = getattr(authority.target, "companies", ())
+        if len(companies) > 1:
+            label = page_texts.SETTINGS_TEXTS[language]["company"]
+            names = ", ".join(company_display_name(company, copy["company"]) for company in companies)
+            parts.append(f"<p>{_text(label)}: {_text(names)}</p>")
         path = f"/c/{page_id}"
         # The hash of the text drawn above: a yes records exactly that wording, whatever the
         # browser asks for by the time it posts (Sol review of 14fbad6, MUST-FIX).
         parts.append(f'<form method="post" action="{path}/off">'
                      f'<input type="hidden" name="csrf" value="{authority.csrf}">'
-                     f'<input type="hidden" name="text" value="{consent.page_digest(copy, kind)}">'
+                     f'<input type="hidden" name="text" value="{consent.page_digest(copy)}">'
                      '<div class="buttons">')
         if enabled:
             parts.append(f'<button type="submit" formaction="{path}/off">'
@@ -580,7 +760,7 @@ def _render_consent(page_id, authority, enabled, message, language, copy, button
                          f'<button type="submit" formaction="{path}/off" name="later" value="1">'
                          f'{_text(copy["consent_not_now"])}</button>')
         parts.append("</div></form>")
-    parts.append("</body></html>")
+    parts.extend(["</div>", _LOCAL_END])
     return "".join(parts)
 
 
@@ -784,7 +964,7 @@ def _preview(text, copy, *, kind="", hide_secrets=False):
                      + "".join(f"<p>{_value(w)}</p>" for w in warnings) + "</section>")
     notes = [data[k] for k in _NOTES if data.get(k)]
     # A note telling the AI to call apply_approved or hand over approve_url is not for the person,
-    # who is already on this page: hosted since the Sol re-check of 17277f4, local and Desktop
+    # who is already on this page: hosted since the Sol re-check of 17277f4, local and plugin mode
     # since the Task 33 run (2026-11-23). Item notes keep their one sentence for the person.
     # Sol review of 3b75f1f, MUST 1: only the AI's sentences go; the person's stay ("The receipt
     # is created already OK'd, so stock moves immediately.").
@@ -906,7 +1086,7 @@ def _pure_approval(envelope, data) -> bool:
                for field in fields)
 
 
-def chat_confirmation(envelope, register, language):
+def chat_confirmation(envelope, register, language, *, company=""):
     """Summarise the stored preview and identify the existing document being approved."""
     try:
         data = json.loads(envelope.preview)
@@ -919,7 +1099,10 @@ def chat_confirmation(envelope, register, language):
         return None
 
     copy = page_texts.TEXTS[language]
-    parts = [f"{copy['chat_register']}: {_chat_value(register)}"]
+    parts = []
+    if company:
+        parts.append(f"{copy['company']}: {_chat_value(company)}")
+    parts.append(f"{copy['chat_register']}: {_chat_value(register)}")
     if envelope.kind in ("items", "contacts"):
         for record in data[envelope.kind]:
             parts.append(f"{copy['chat_record']}: {_chat_value(record['code'])}")
@@ -1026,7 +1209,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         # `csp`: the settings page's own policy (its one inline script, by hash).
         for name, value in {**HEADERS, "Referrer-Policy": _REFERRER_POLICY,
-                            "Content-Security-Policy": csp or _CSP,
+                            "Content-Security-Policy": csp or _LOCAL_CSP,
                             "Content-Length": str(len(body))}.items():
             self.send_header(name, value)
         if cookie:
@@ -1097,7 +1280,7 @@ class _Handler(BaseHTTPRequestHandler):
             authority.csrf = ""
         language = self.owner._language(self._language())
         self._respond(code, render_message(
-            message, language=language, copy=self.owner.texts.TEXTS[language],
+            message, language=language, copy=self.owner.texts.TEXTS[language], local=True,
             refresh=f"1;url=/p/{page_id}" if progress else None))
 
     def _shown_now(self, page_id, authority, plan, consent_needed=True):
@@ -1142,10 +1325,10 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if action == "on":
                 # The hash of the text this page showed, in its language.
-                consent.record(target.kind, target.connection_id, consent_text(copy, target.kind))
+                consent.record(target.kind, target.decision, hr_text(copy))
             elif action == "off":
-                consent.withdraw(target.kind, target.connection_id)
-            enabled = consent.given(target.kind, target.connection_id)
+                consent.withdraw(target.kind, target.decision)
+            enabled = consent.given(target.kind, target.decision)
         except (OSError, ConfigError):
             self._respond(500, _render_consent(page_id, authority, False, copy["consent_error"],
                                                language, copy, buttons=False))
@@ -1216,8 +1399,10 @@ class _Handler(BaseHTTPRequestHandler):
             if len(raw) != length:
                 self._respond(400)
                 return
+            # The settings Save form has two fields per company. Its body is already bounded.
+            limit = None if parts[1] == "s" and parts[3] == "save" else 32
             form = parse_qs(raw.decode("utf-8"), keep_blank_values=True,
-                            errors="strict", max_num_fields=32)
+                            errors="strict", max_num_fields=limit)
         except (UnicodeError, ValueError):
             self._respond(400)
             return
@@ -1241,7 +1426,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # The text the page drew, by its hash: "on" needs it, and a form naming a text no
                 # page draws (or one not current) is refused. A switch-off needs no wording.
                 shown = form.get("text")
-                language = (consent.page_language(authority.target.kind, shown[0])
+                language = (consent.page_language(shown[0])
                             if shown is not None and len(shown) == 1 else None)
                 if language is None and (action == "on" or shown is not None):
                     self._respond(400)

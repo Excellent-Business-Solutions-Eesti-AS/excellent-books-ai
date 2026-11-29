@@ -1,6 +1,126 @@
 # Excellent Books MCP: guide for users
 
-Ask questions about your own Excellent Books data in plain language. The connector is tested with Claude Desktop on Windows. It runs on your own computer, signs in to Excellent Books as your own Excellent Books user, and passes the answers to Claude.
+Ask questions about your own Excellent Books data in plain language. There are three ways to connect, all from https://booksmcp.excellent.ee/start:
+
+- **Claude on the web and on your phone**: nothing to install. You sign in with MyStandard. This is the easiest way.
+- **ChatGPT, through the Codex app** (Windows): a plugin you install in the Codex app.
+- **Claude Desktop** (Windows, macOS): an extension you install in Claude Desktop.
+
+Whichever way you connect, the connector signs in to Excellent Books as your own Excellent Books user and passes the answers to your AI.
+
+## claude.ai and your phone: nothing to install
+
+### Before you sign in: which browser
+
+The approval page works in the browser where you connected until the service restarts. After a restart, such as a deploy, reconnect the connector to use the approval page again. If you switched on chat approval, it keeps working across restarts. You stay signed in until you sign out. To sign out, tell your AI: “Sign me out of Excellent Books.” If you do not use it for 30 days, you are signed out automatically.
+
+Before you sign in:
+
+- Use a browser profile of your own, or a private window that you close when you leave.
+- On a shared computer, use a private window only. To end the approval access at once, close every private window of that session (they share its cookies, so one window left open keeps the access), or delete this browser's cookies for booksmcp.excellent.ee.
+- Anyone using the same browser profile while the access lasts can approve your changes.
+
+### Signing in
+
+1. At [claude.ai](https://claude.ai), open **Settings → Connectors** and add `https://booksmcp.excellent.ee/mcp` once. The connector then appears in the Claude app on your phone when you use the same account. On a Claude Team or Enterprise plan, the organization owner adds the connector once under **Organization settings → Connectors**; members then connect.
+2. On the **Excellent Books sign-in** page, enter your Books server address and the numbers of the companies you want to use. Sign in with MyStandard. Your Books user's login e-mail address must match the one in MyStandard. You can connect to the companies on that server that your Books user can access. The connector connects only to Excellent Books servers that Excellent has enabled for it; if your address is refused, ask your Excellent consultant.
+3. Tick the personal data box (required). The HR and payroll tick is a separate choice on the same page. The writing tick appears only where Excellent has switched hosted writing on: your tick decides whether your connection can write. One switch covers every kind of write, supplier payments included: with writing on, the AI can also prepare a supplier payment order, and where your bank integration sends payments on ordering, approving it may send the money.
+4. To read the personal data text again, or to change the HR, writing or chat approval choice, first tell your AI: “Sign me out of Excellent Books.” Then disconnect the connector in your AI client and connect it again: the sign-in page asks again. A new sign-in makes a new connection, and the old one keeps its choices until it is signed out. If you already removed the connector, withdraw the access in MyStandard.
+
+The AI sees four tools with hosted writing switched off and nine with it switched on. Without your own writing tick, your connection cannot use the write tools. Some reports do not run on this connection, on some Books versions none do: the AI then says so and can try to answer from your registers instead.
+
+Use the Claude Desktop extension on your computer and the hosted connector on your phone. If both are available in Claude Desktop, switch off the one you are not using in that chat.
+
+### What leaves your computer
+
+You sign in with MyStandard. Excellent never sees your Books password. You stay signed in until you sign out. To sign out, tell your AI: “Sign me out of Excellent Books.” Removing the connector from your AI app alone does not sign you out. If you do not use it for 30 days, you are signed out automatically. Tool requests from your connected AI provider and answers from your Excellent Books pass through the hosted connector; Claude at claude.ai is the AI client it is tested with. If you also add the Excellent Knowledge connector, your AI can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words.
+
+What Excellent's server records about your use (usage lines, sign-in records, the write audit trail) is listed in the personal data text on the sign-in page and in the [privacy policy](https://booksmcp.excellent.ee/privacy/en.html). To sign out, see also the [sign-out help page](https://booksmcp.excellent.ee/signout).
+
+### Approving a change
+
+Chat approval is off by default, so you approve changes on the approval page unless you switch it on at sign-in and say yes in the chat.
+
+When you use the approval page:
+
+1. The AI prepares a change and shows you a preview with a link to that change's approval page. Nothing is written.
+2. Open the approval page. **Check the address first: it must start with `https://booksmcp.excellent.ee/approve`.**
+3. The page shows the stored preview: where it goes (server, company, your Books user), which AI app asked, and every field that will be set or changed. A change that posts to the ledger, moves stock or changes a payment asks you to tick that you understand before Approve goes through.
+4. Press **Approve** or **Decline**. Then go back to the chat. The click alone does not send the write: the AI carries out the approved change and reads it back. If the AI has stopped waiting, ask it to continue.
+
+Once this browser has approval access, bookmark `https://booksmcp.excellent.ee/approve`: it lists every change waiting for your approval in this browser, so you can use the bookmark instead of the link. **Decline all** there declines the changes still waiting in this browser; changes already approved are not affected. To give a different browser approval access, disconnect the hosted connector in your AI client and sign in with MyStandard again using that browser.
+
+With browser approval, nothing is saved until Approve is pressed in the approval window. Anyone using the browser profile that holds the approval window can press it, so approve only in a profile of your own. A chat-only AI client, with no tool that controls your browser, your screen or a command line on this computer, cannot press it. An AI with such a tool (a browser extension, computer use, or a command line as in Claude Code) acts as you and could press Approve too; the connector cannot tell its click from yours.
+
+If you switch on approval in the chat, a change is saved after you say yes in the chat. A change that posts to the ledger, moves stock or changes a payment says so before you answer. Your AI passes that yes on, and the connector cannot check that it came from you. Include the approval code from the preview when you say yes. Some changes, such as very long ones, cannot be approved in the chat; the AI then says so.
+
+Limits:
+
+- A preview can be approved for up to 15 minutes after the AI made it. After you approve, the AI must start carrying the change out within five minutes of your click and before those 15 minutes end; otherwise the approval lapses and nothing is written. Once saving has started, these limits no longer stop it. If the service stops meanwhile (an update or a restart), the record being sent gets time to finish, the rest of a batch is not attempted, and the AI is told which ones where it can be; if the outcome is missing or unclear, check in Excellent Books before you ask again.
+- The AI waits for at most three changes of one connection at a time. The approval page lists every change waiting for you, which can be more than three. One click approves one change; there is no "approve all".
+- The approval page needs the browser you used to sign in. The AI client's access to the connector does not give it access to that page.
+- If you are not sure a change was saved, check in Excellent Books before you ask again.
+
+## ChatGPT: the Codex app (Windows)
+
+1. Download the package (zip) from https://booksmcp.excellent.ee/start.
+2. Right-click the downloaded file, choose **Extract All…** and extract it into a folder you keep, for example `Documents\Excellent Books for Codex`.
+3. Open Codex: **Settings › Plugins › Add** and choose that folder. Press **+** next to **Excellent Books**.
+4. Start a new chat and ask a question about Books. The first start takes a minute or two. A **Connect Excellent Books** page opens in your browser: fill in the details, tick the personal-data box and press **Test connection and save**.
+5. When the page says **Connected**, go back to Codex and type `continue`.
+
+The plugin runs on your own computer. In Codex, ask for the Excellent Books guide: the plugin has its own, with what leaves your computer and how writing works there.
+
+## Claude Desktop (Windows, macOS)
+
+The extension runs on your own computer, signs in to Excellent Books as your own Excellent Books user, and passes the answers to Claude.
+
+### Get started in Claude Desktop
+
+1. Download the extension from https://booksmcp.excellent.ee/start and drag the file into **Settings → Desktop app → Extensions** in Claude Desktop. Press **Install**.
+2. Start a new chat and ask a question about Books. The **Connect Excellent Books** page opens in your browser.
+3. Enter the server address, each company on its own row, and your Books user and password. Read the personal data text and tick the box if you agree. Press **Test connection and save**.
+4. When the page says **Connected**, go back to Claude and type `continue`.
+
+### Whose rights apply in Claude Desktop
+
+The connector works as the Excellent Books user saved on the Connect Excellent Books page. It sees and changes only what that user may see and change, and Excellent Books checks those rights on every call.
+
+- Each person uses their own Excellent Books user. Do not share one login between people.
+- What your user cannot open in Excellent Books, the connector cannot open either.
+- To check the server address, companies and user, ask Claude to open the Excellent Books settings. The approval window also names the server, company and Books user a change goes to.
+
+### What leaves your computer
+
+Answers from your Excellent Books go to Claude (Anthropic) through Claude Desktop. The connector itself exchanges data from your Excellent Books only with Claude and with your own Excellent Books server (run by Excellent if Excellent hosts it). The connector asks Excellent's server for its report catalogue and a small control file. Those requests carry no data from your Excellent Books; Excellent's server sees the usual request details, such as the network address they came from. The connector's own usage log (which tool ran, when, how long it took, whether it worked, the connector and Books versions and the kind of AI app) stays on this computer. If you also add the Excellent Knowledge connector, Claude can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words.
+
+You cannot see which of the two searches the AI used. If a question must not reach Excellent, switch the Excellent Knowledge connector off in Claude before you ask it; the AI can then still read your registers, but cannot look a report up. A file you attach to the chat, such as a supplier's delivery note, goes to Claude whether writing is on or off.
+
+### Writing to Excellent Books from Claude Desktop
+
+Ask Claude to open the Excellent Books settings. On the **Connect Excellent Books** page, open **More settings**, select **Allow saving changes**, and press **Save these choices**. Quit Claude Desktop and open it again to turn writing on. Switching it off takes effect as soon as you save the choice. When writing is off, the connector only reads.
+
+When writing is on:
+
+- The AI can prepare new records and changes in the supported registers and fields, within your Excellent Books rights: quotations, orders, sales invoices, deliveries, purchase orders, purchase invoices, payments, contacts, items and more. One switch covers every kind of write, supplier payments included: with writing on, the AI can also prepare a supplier payment order, and where your bank integration sends payments on ordering, approving it may send the money.
+- By default, the connector opens an approval window in your browser on this computer. The window shows what will be saved. Decline throws that preview away. Anything approved before it, such as a new supplier or item made for a delivery, stays in Excellent Books.
+- With browser approval, nothing is saved until Approve is pressed in the approval window. Anyone using the browser profile that holds the approval window can press it, so approve only in a profile of your own. A chat-only AI client, with no tool that controls your browser, your screen or a command line on this computer, cannot press it.
+- If you switch on approval in the chat, a change is saved after you say yes in the chat. A change that posts to the ledger, moves stock or changes a payment says so before you answer. Your AI passes that yes on, and the connector cannot check that it came from you. Include the approval code from the preview when you say yes. To turn on this option, select **Approve in chat** under **More settings** on the Connect Excellent Books page. Press **Save these choices**, then quit Claude Desktop and open it again. Switching it off takes effect as soon as you save the choice. Long previews and changes that need a check for an unfinished write still open the approval window.
+- An AI with such a tool (a browser extension, computer use, or a command line as in Claude Code) acts as you and could press Approve too; the connector cannot tell its click from yours. Do not let such an AI work with Excellent Books while writing is on.
+- Claude Code can run commands on this computer, so with Claude Code, leave writing off.
+- A preview stays open for 15 minutes. If you have not pressed Approve after about two minutes, the AI is told the window is still waiting. Once you have pressed it, ask the AI to continue. If saving has not started within five minutes of your approval, and within those 15 minutes, the approval lapses and nothing is saved. A save that has started is finished.
+- If you are not sure a change was saved, check in Excellent Books before you ask again. If the connection dropped during the write, check the result first. Then restart Claude Desktop.
+- Keep Claude Desktop's own confirmation for the connector's write tool switched on. It is a second check, not the one the connector relies on.
+
+### Personal data and HR in Claude Desktop
+
+The connector reads Excellent Books only after you accept the current personal data text on the Connect Excellent Books page. If the wording changes, the page asks you to decide again. To withdraw consent, ask Claude to open the Excellent Books settings. On the page, tick **Yes, remove the saved login** and press **Remove saved login**. This removes the login from this computer and withdraws consent for this connection. Answers already sent stay with Claude under your agreements with Anthropic.
+
+HR and payroll data can be read once you say yes to them after four warnings: data protection, the GDPR, the EU AI Act and accuracy. To check which Books connection the decision applies to, ask Claude to open the Excellent Books settings and check the server and user on the Connect Excellent Books page. Then ask Claude to switch HR data on. The connector opens a separate browser window with the four warnings and **Switch on** and **Not now**. Only a click there switches HR data on. Anyone using that browser profile can click it; a chat-only AI client, with no tool that controls your browser, your screen or a command line on this computer, cannot.
+
+In Claude Desktop, say "Switch HR data off" at any time. In the window that opens, click **Switch off** and check that it says **Consent is off.** If the warnings you accepted change, HR and payroll data are off again until you read the new warnings in that window and choose again.
+
+To change the saved login, ask Claude to open the Excellent Books settings and enter the details on the Connect Excellent Books page.
 
 ## What you can ask
 
@@ -14,37 +134,17 @@ Examples:
 
 Ask in any language. The AI finds the right report or register itself, through the free Excellent Knowledge connector (https://knowledge.excellent.ee/mcp): add it too, or the AI can read your registers but cannot look a report up. If an answer looks like it came from the wrong report, ask again and name what you want.
 
+With several companies, the AI names the company in every answer or, if your question leaves it open, lists the configured names and asks which one you mean.
+
 ## Whose rights apply
 
-The connector works as the Excellent Books user entered in its settings. It sees and changes only what that user may see and change, and Excellent Books checks those rights on every call.
+The connector works as your own Excellent Books user: the one you signed in as with MyStandard, or the one saved on the Connect Excellent Books page. It sees and changes only what that user may see and change, and Excellent Books checks those rights on every call. Each person uses their own Excellent Books user.
 
-- Each person uses their own Excellent Books user. Do not share one login between people.
-- What your user cannot open in Excellent Books, the connector cannot open either.
-- If someone else set the connector up for you, check in Claude Desktop > Settings > Extensions > Excellent Books which server address, company and user it uses. The approval window also names the server, company and Books user a change goes to.
+## What approving does
 
-## What leaves your computer
+Approving can do more than save a record. Approving (OK) a document does what approving it in Excellent Books does: an invoice is posted to the ledger, a delivery moves stock out, and an order changes the quantities on order. A goods receipt is saved already approved, so stock moves in at once. Confirming an incoming payment lowers the customer invoice's open amount. Ordering a supplier payment lowers the supplier invoice's open amount at once and, where your bank integration sends payments on ordering, may also send it to the bank; one approval may order a payment and mark it done. The preview warns about each of these, and none can be undone through the connector.
 
-Answers from your Excellent Books go to Claude (Anthropic) through Claude Desktop. The connector itself exchanges data from your Excellent Books only with Claude and with your own Excellent Books server (run by Excellent if Excellent hosts it). The connector asks Excellent's server for its report catalogue and a small control file. Those requests carry no data from your Excellent Books; Excellent's server sees the usual request details, such as the network address they came from. The connector's own usage log (which tool ran, when, how long it took, whether it worked, the connector and Books versions and the kind of AI app) stays on this computer. If you also add the Excellent Knowledge connector, Claude can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words.
-
-You cannot see which of the two searches the AI used. If a question must not reach Excellent, switch the Excellent Knowledge connector off in Claude before you ask it; the AI can then still read your registers, but cannot look a report up. A file you attach to the chat, such as a supplier's delivery note, goes to Claude whether writing is on or off.
-
-## Writing to Excellent Books
-
-Writing is a setting: Claude Desktop > Settings > Extensions > Excellent Books. Restart Claude Desktop after you change it. When writing is off, the connector only reads.
-
-When writing is on:
-
-- The AI can prepare new records and changes in the supported registers and fields, within your Excellent Books rights: quotations, orders, sales invoices, deliveries, purchase orders, purchase invoices, payments, contacts, items and more. One switch covers every kind of write, supplier payments included: with writing on, the AI can also prepare a supplier payment order, and where your bank integration sends payments on ordering, approving it may send the money.
-- By default, the connector opens an approval window in your browser on this computer. The window shows what will be saved. Decline throws that preview away. Anything approved before it, such as a new supplier or item made for a delivery, stays in Excellent Books.
-- With browser approval, nothing is saved until Approve is pressed in the approval window. Anyone using the browser profile that holds the approval window can press it, so approve only in a profile of your own. A chat-only AI client, with no tool that controls your browser, your screen or a command line on this computer, cannot press it.
-- If you switch on approval in the chat, a change is saved after you say yes in the chat. A change that posts to the ledger, moves stock or changes a payment says so before you answer. Your AI passes that yes on, and the connector cannot check that it came from you. Enable **Approve changes in the chat** in the extension settings. Long previews and changes that need a check for an unfinished write still open the approval window.
-- An AI with such a tool (a browser extension, computer use, or a command line as in Claude Code) acts as you and could press Approve too; the connector cannot tell its click from yours. Do not let such an AI work with Excellent Books while writing is on.
-- Claude Code can run commands on this computer, so with Claude Code, leave writing off.
-- Approving can do more than save a record. Approving (OK) a document does what approving it in Excellent Books does: an invoice is posted to the ledger, a delivery moves stock out, and an order changes the quantities on order. A goods receipt is saved already approved, so stock moves in at once. Confirming an incoming payment lowers the customer invoice's open amount. Ordering a supplier payment lowers the supplier invoice's open amount at once and, where your bank integration sends payments on ordering, may also send it to the bank; one approval may order a payment and mark it done. The preview warns about each of these, and none can be undone through the connector.
 - An approval (OK), a payment step or a goods receipt does not go through until you confirm that you understand: by the tick in the approval window or, with chat approval on, by your yes to the preview that shows the warning. The connector does not take the approval off a document or mark one invalid.
-- A preview stays open for 15 minutes. If you have not pressed Approve after about two minutes, the AI is told the window is still waiting. Once you have pressed it, ask the AI to continue. If saving has not started within five minutes of your approval, and within those 15 minutes, the approval lapses and nothing is saved. A save that has started is finished.
-- If you are not sure a change was saved, check in Excellent Books before you ask again. If the connection dropped during the write, check the result first. Then restart the connector if it runs on your computer, or sign out and back in if you use the hosted connector.
-- Keep Claude Desktop's own confirmation for the connector's write tool switched on. It is a second check, not the one the connector relies on.
 - It does not delete anything. Delete in Excellent Books.
 - It does not change settings blocks, access rights, logins, licences, timed jobs, queues, server registers, histories, or the registers Books keeps itself (transactions, open invoices, prepayments, stock status).
 - It does not set or clear posting and status ticks other than the approval, such as a stock movement's sent tick or a production's finished tick. Set those in Excellent Books.
@@ -61,21 +161,15 @@ When writing is on:
 
 ## Personal data and the GDPR
 
-Answers can contain personal data, such as names, personal ID codes, e-mail addresses, phone numbers and messages. Your company is the controller of that data and decides whether Anthropic may receive it, under the GDPR and your agreements with Anthropic. If you do not know whether your company has decided this, ask whoever handles data protection there before you accept.
-
-The connector reads Excellent Books only after you accept the current personal data text. In Claude Desktop, tick the personal data box in Settings > Extensions > Excellent Books and restart Claude Desktop. If the wording you accepted changes, the connector opens a consent window. To withdraw, untick the box and restart Claude Desktop; answers already sent stay with Claude under your agreements with Anthropic.
+Answers can contain personal data, such as names, personal ID codes, e-mail addresses, phone numbers and messages. Your company is the controller of that data and decides whether your AI provider may receive it, under the GDPR and your agreements with that provider. If you do not know whether your company has decided this, ask whoever handles data protection there before you accept. You accept the personal data text on the sign-in page (claude.ai and phone) or, for an installed connector, on the Connect Excellent Books page.
 
 ## HR and payroll data
 
-HR and payroll data can be read once you say yes to them after four warnings: data protection, the GDPR, the EU AI Act and accuracy. To choose, ask the AI to switch HR data on: the connector opens a window on this computer with the four warnings and **Switch on** and **Not now**. Only a click there switches HR data on. Anyone using that browser profile can click it; a chat-only AI client, with no tool that controls your browser, your screen or a command line on this computer, cannot.
+HR and payroll data are off until you say yes to them after four warnings: data protection, the GDPR, the EU AI Act and accuracy. On claude.ai and your phone, that is the HR tick on the sign-in page; in Claude Desktop, see above.
 
 The HR yes covers the employee, payroll, absence and HR registers and reports on the connector's own list. Contacts, items and invoices that Excellent Books files under the payroll or HR modules, salary postings in the general ledger, and personal data in other registers and reports are readable without it.
 
-Every HR or payroll answer repeats the four warnings. A single tool result never shows more than 12 HR or payroll rows, so in a company of 12 employees or fewer one result can show every one of them. A result covering more withholds its rows but still shows its count and totals, up to 12 named group totals (for example per department or per employee) and each document's header with its party. This does not limit what the AI puts together from several narrower questions, and a total over one or two people can still show their pay.
-
-In Claude Desktop, say "Switch HR data off" at any time. In the window that opens, click **Switch off** and check that it says **Consent is off.**
-
-If the warnings you accepted change, HR and payroll data are off again until you read the new warnings in that window and choose again.
+Every answer from the HR and payroll registers and reports on that list repeats the four warnings, and the row limit below applies to the same list. A single tool result never shows more than 12 HR or payroll rows, so in a company of 12 employees or fewer one result can show every one of them. A result covering more withholds its rows but still shows its count and totals, up to 12 named group totals (for example per department or per employee) and each document's header with its party. This does not limit what the AI puts together from several narrower questions, and a total over one or two people can still show their pay.
 
 ## The AI can be wrong
 
@@ -83,29 +177,11 @@ Like every language model, the AI can misread a question or a report. Ask it whi
 
 ## Never paste a password into the chat
 
-The connector reads your login from its own settings. The AI never needs it. If a password reaches a chat, deleting the message is not enough: change the password in Excellent Books.
+The hosted connector never asks for your Books password. An installed connector takes it only in its own settings, never in the chat. If a password reaches a chat, change the password in Excellent Books.
 
-## Developer ZIP and Claude Code
+## Developers
 
-The ZIP from https://booksmcp.excellent.ee/download is the developer route: Python on your own computer and Claude Code. INSTALL.md in the ZIP has every step and a table of error messages.
-
-1. Install Python 3.11 or newer from https://www.python.org/downloads/. On Windows, tick "Add python.exe to PATH" on the first screen.
-2. Unzip the download to a folder that OneDrive or Dropbox does not sync.
-3. Open a terminal in that folder and run `pip install -r requirements.txt`.
-4. Run `python -m ebmcp.setup`. It asks for the server address with its port and company number, your own Excellent Books user code and its password, without showing the password. It writes `.env`, then asks you to accept the personal data text and, separately, the four HR warnings.
-5. Start the connector with `python -m ebmcp.server` and leave that window open. It should say `Uvicorn running on http://127.0.0.1:8005`: the connector has started. Once the personal data text is accepted, it signs in to Excellent Books right away to read which report and register fields your Books has; a sign-in problem shows at your first question. `Refusing to start an unauthenticated server` means `.env` is missing (run step 4) or its line `EBMCP_ALLOW_OPEN=1` was deleted. That line runs the connector without a sign-in of its own, so it starts only on this computer's own address: it refuses to start if `EBMCP_HOST` names a network address.
-6. In Claude Code, in another terminal: `claude mcp add --transport http excellent-books http://127.0.0.1:8005/mcp`
-7. Add the free Excellent Knowledge connector too: `claude mcp add --transport http excellent-knowledge https://knowledge.excellent.ee/mcp`
-
-### What leaves your computer
-
-Answers from your Excellent Books go to the AI service you connected. The connector itself exchanges data from your Excellent Books only with that service and with your own Excellent Books server (run by Excellent if Excellent hosts it). The connector asks Excellent's server for its report catalogue and a small control file. Those requests carry no data from your Excellent Books; Excellent's server sees the usual request details, such as the network address they came from. The connector's own usage log (which tool ran, when, how long it took, whether it worked, the connector and Books versions and the kind of AI app) stays on this computer. If you also add the Excellent Knowledge connector, your AI can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words.
-
-### Settings in the ZIP
-
-- Writing: `EBMCP_WRITES=yes` in `.env` and a restart switch it on. The approval window opens in your browser by default. Set `EBMCP_APPROVE_IN=chat` to approve changes in the chat. Claude Code can run commands on this computer, so with Claude Code, leave writing off.
-- Personal data: to accept later or review changed wording, run `python -m ebmcp.setup --consent`. To withdraw, set `EBMCP_GDPR_CONSENT=no` in `.env`; if your AI app's connector settings also set `EBMCP_GDPR_CONSENT` as an environment variable, that value wins, so change it there too.
-- HR and payroll: run `python -m ebmcp.setup --hr-consent` to review the warnings or change your answer, or set `EBMCP_HR_CONSENT=no` in `.env` to turn access off.
+The developer ZIP from https://booksmcp.excellent.ee/download runs the connector with Python on your own computer, for Claude Code. Its INSTALL.md has every step, the settings and a table of error messages.
 
 ## Help
 

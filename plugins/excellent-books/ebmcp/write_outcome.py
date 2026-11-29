@@ -117,7 +117,7 @@ def access_refusal(status: int, body) -> Optional[list]:
     if "not allowed" not in description.casefold() or len(description) > ACCESS_TEXT_MAX:
         return None
     if erp.withholds_books_wording():
-        # Hosted, Desktop and the plugin: the same code/field/row-only rule as every other Books reply (Sol re-check of
+        # Hosted and plugin mode: the same code/field/row-only rule as every other Books reply (Sol re-check of
         # eadb7c1, B3); plain words can still name a user or echo a session.
         return erp.reply_problems(body)
     if not _PLAIN_WORDS.fullmatch(description.strip()):

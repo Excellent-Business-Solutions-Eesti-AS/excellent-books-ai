@@ -67,6 +67,12 @@ REFUSED_RUN_NAMES = frozenset({
     "EbayGetInventoryLocationsRn", "HalSpecRn", "CashFlowRn", "VATInfRn", "VAT2Rn", "VAT3Rn",
     "XBRLReportRn", "HTSOPStatRn", "POSZRn", "ProdOperationsRn", "AgedRecRn", "IntraStaRn",
     "InvoiceRn", "SLVATBaseSLVRn", "SLVATSLVRn", "LinkListRn",
+    # 2026-11-27 (OAuth sweep on 1377): POS/chd-end-of-day starts the fiscal printer program and
+    # waits for the device, an action outside Books like POSZRn.
+    "CHDVFPReconcileRn",
+    # 2026-11-27 (OAuth sweep, 1370 and 1377): Integ/check-amazon-submission-result asks Amazon for a
+    # feed result and held a Books connection 300 s, an action outside Books (Kaupo: refuse).
+    "AmazonCheckSubmissionResultRn",
 })
 RUN_NAME_REFUSAL = ("%s runs as %s, a run name this connector does not run: it restarts the ERP, "
                     "writes, or answers wrongly over the API.")
@@ -129,7 +135,7 @@ def _hosted() -> bool:
 
 
 def _stdio() -> bool:
-    """Desktop and the plugin (config.stdio_mode); an unreadable mode reads as local."""
+    """True in plugin mode. An unreadable mode uses local behavior."""
     from . import config
     try:
         return config.stdio_mode()
@@ -138,7 +144,7 @@ def _stdio() -> bool:
 
 
 def safe_reason(exc: BaseException) -> str:
-    """A failure's text for a result. Desktop and the plugin keep the HTTP status and the kind of
+    """A failure's text for a result. Plugin mode keeps the HTTP status and the kind of
     failure, never the exception's own words: an HTTP reason phrase or a re-login error can echo
     the login or a cookie (Astra recheck of the slice 2 fix, MUST 4). Local keeps the words;
     hosted sessions already replace them (erp._hosted_transport_error)."""
@@ -257,6 +263,62 @@ def crash_refusal(doc: dict, session=None) -> Optional[dict]:
     return None
 
 
+MYSTANDARD_REPORTS_OFF = (
+    "A report run over a MyStandard sign-in restarts this Excellent Books version, so reports "
+    "are switched off on this connection and nothing was sent. find_records and show_documents "
+    "work here; reports work in the Excellent Books connector on the person's computer "
+    "(the Claude Desktop extension or the Codex plugin)."
+)
+
+
+# 2026-11-27 (gdb + HalCallStack on pkorea 4455): these reports end with HansaWorld's
+# AutomatedSalesOrderly usage counter, whose save into company 0 kills Books ("holding wrong DV")
+# when the report runs over a MyStandard sign-in. MainRn and ResRn skip the counter for web runs
+# (RepSpec.Media mtHttp); MainRn only from build 1370. The fix in the reports goes to 3_dev;
+# until a customer's build has it, these run names stay off on MyStandard sessions.
+# The second line onwards: the OAuth sweep of every catalogue report on pkorea 4455 (plain 1370,
+# 2026-11-27); each one restarted Books with "holding wrong DV". docs/2026-11-27-oauth-report-sweep.md
+MYSTANDARD_COUNTER_RUN_NAMES = frozenset({"TrialRn", "TransRn", "VAT2Rn", "MBARn", "AccListRn",
+                                          "LitiSAFRn",
+                                          "NLRateRn", "TransGenRn", "CorstRn", "RevBudgJRn",
+                                          "TransITARn", "MultiCurAccRn", "Tax100Rn", "ACRecRn",
+                                          "IncExpBookRn", "BudgJRn", "ALLVATRn", "CorspRn",
+                                          "AllCompaniesCorrRn"})
+MYSTANDARD_COUNTER_BEFORE_1370 = frozenset({"MainRn"})
+MYSTANDARD_COUNTER_REFUSAL = (
+    "This report restarts Excellent Books when it runs over a MyStandard sign-in, so the hosted "
+    "connector does not run it and nothing was sent. Other reports work here. This one works in "
+    "the Excellent Books connector on the person's computer (the Claude Desktop extension or the "
+    "Codex plugin), or in Excellent Books itself."
+)
+
+
+def mystandard_counter_report(run_names, build) -> bool:
+    """True when one of the run names ends with the counter on this Books build."""
+    folded = {remote_catalog.fold(n) for n in run_names}
+    blocked = {remote_catalog.fold(n) for n in MYSTANDARD_COUNTER_RUN_NAMES}
+    try:
+        number = tuple(int(part) for part in str(build).split("."))
+    except ValueError:
+        number = ()                      # an unknown build: assume the oldest
+    if number < (8, 5, 56, 1370):
+        blocked |= {remote_catalog.fold(n) for n in MYSTANDARD_COUNTER_BEFORE_1370}
+    return bool(folded & blocked)
+
+
+def mystandard_refusal(doc: dict, session) -> dict | None:
+    from .erp import MyStandardSession
+
+    if isinstance(session, MyStandardSession) and not session.reports_allowed():
+        return {"error": "not_runnable", "id": doc.get("id"), "why": MYSTANDARD_REPORTS_OFF,
+                "alternatives": doc.get("not_for") or []}
+    if isinstance(session, MyStandardSession) and mystandard_counter_report(
+            remote_catalog.run_names(doc), session.system_version):
+        return {"error": "not_runnable", "id": doc.get("id"), "why": MYSTANDARD_COUNTER_REFUSAL,
+                "alternatives": doc.get("not_for") or []}
+    return None
+
+
 def gate(doc: dict, session=None) -> Optional[dict]:
     """`None` when the report may run, otherwise the refusal to hand back."""
     # The signed control file's stops first: by id and by folded run name (Task 18).
@@ -264,6 +326,9 @@ def gate(doc: dict, session=None) -> Optional[dict]:
     if stopped:
         return stopped
     if session is not None:
+        refused = mystandard_refusal(doc, session)
+        if refused:
+            return refused
         # Without a session (the catalogue preflight) the origin cannot be proven yet: the check
         # is DEFERRED to dispatch, which every report passes right before it goes to Books - so a
         # listed server is not refused early, and an unlisted one is still refused before any
@@ -904,8 +969,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     report itself (the bank balance, records.read_block) and must not lose rows to the model's
     row budget. The gate, the crash memory and the error handling are the same."""
     from . import report_html
-    from .erp import (VERSION_CHANGED, ErpError, HTTPException, RestApiNotAllowed, SignInAgain,
-                      VersionChanged, version_text)
+    from .erp import (VERSION_CHANGED, CompanyAccessError, ErpError, HTTPException,
+                      RestApiNotAllowed, SignInAgain, VersionChanged, version_text)
 
     refusal = gate(doc, session)
     if refusal:
@@ -941,7 +1006,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     except control.Stopped as exc:          # before the broad handler: a stop is its own answer
         return dict(exc.refusal)
     except (OSError, ErpError, HTTPException) as exc:
-        if isinstance(exc, (RestApiNotAllowed, SignInAgain)):   # answered as itself (round 2; Task 42)
+        if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError)):
             raise
         if probe_field is not None:
             error = "probe_build_mismatch" if isinstance(exc, VersionChanged) else "probe_date_lookup_failed"
@@ -1037,7 +1102,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
             return _probe_books_refusal(response.body, probe_field) or {"error": "probe_unconfirmed"}
         if exc.errstr is not None:
             hosted = _hosted()
-            # Hosted, Desktop and the plugin pass on neither Books' words nor the login (Astra
+            # Hosted and plugin mode pass on neither Books' words nor the login (Astra
             # review of slice 2, MUST 4): the unconfirmed user code is the saved login itself.
             fixed = hosted or _stdio()
             detail = ("Excellent Books refused this report." if fixed else
@@ -1072,7 +1137,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
             seen["sending"] = False
         return dict(exc.refusal)
     except (OSError, ErpError) as exc:
-        if isinstance(exc, (RestApiNotAllowed, SignInAgain)):   # answered as itself (round 2; Task 42)
+        if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError)):
             raise
         if isinstance(exc, VersionChanged):     # the report was not resent on the new build
             if probe_field is not None:
@@ -1120,7 +1185,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         except control.Stopped as exc:
             return dict(exc.refusal)
         except (OSError, ErpError) as exc:
-            if isinstance(exc, (RestApiNotAllowed, SignInAgain)):   # answered as itself (round 2; Task 42)
+            if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError)):
                 raise
             return {"error": "join_failed", "id": doc.get("id"),
                     "why": "the report ran, but the %s lookup behind the filter failed: %s"
@@ -1204,7 +1269,7 @@ def check_join(spec: dict) -> Optional[dict]:
 
 def _check_join_fields(session, spec: dict) -> Optional[dict]:
     register = spec["register"]
-    declared = register_fields.declared(session, register)
+    declared = register_fields.declared_for_read(session, register)
     if declared is None:
         return None
     missing = sorted({spec["field"], "Code"} - set(declared.get("header") or []))

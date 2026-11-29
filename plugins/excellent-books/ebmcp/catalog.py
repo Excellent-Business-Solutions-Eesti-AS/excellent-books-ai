@@ -73,8 +73,8 @@ def join_reports(filters_json: dict, startup_json: dict, books_windows: Optional
     """One entry per distinct window_class, in first-seen order of `getreportfilters`.
 
     `books_windows` ({window_class: filters}) fills a window the endpoint returned without filters:
-    it reads only productwindows.hal (correction 16), so 74 Books windows came back empty. Those
-    fields are parsed from the Books source and probed on the ERP first (tools/window_fields.py,
+    it covers only part of the Books windows (correction 16), so 74 of them came back empty. Those
+    fields were worked out from how each window behaves and probed on the ERP first (tools/window_fields.py,
     tools/probe_window_fields.py); the endpoint's own filters always win where it has any.
     `branches` (load_branches) picks the Books widget of a field listed twice (books_branch).
     `defaults` ({window_class: {field: value}}, tools/window_defaults.py) are what the window's

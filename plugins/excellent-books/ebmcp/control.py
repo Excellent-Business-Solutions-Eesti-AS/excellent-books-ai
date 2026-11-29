@@ -631,7 +631,7 @@ def may_read() -> Optional[dict]:
 
 def may_write(hosted: bool = False, fetch: bool = True) -> Optional[dict]:
     """`hosted`: the hosted connector asks, and `stop.hosted_writes` stops it too. Local and
-    Desktop read that key and ignore it (hosted writing design, section 9). `fetch=False`: the
+    plugin mode read that key and ignore it (hosted writing design, section 9). `fetch=False`: the
     held policy only, no catch-up fetch, for a caller holding a lock of its own (hosted
     `ConnectionPlans`; Sol re-check of a90dac7)."""
     if fetch:
@@ -794,9 +794,8 @@ def guard(method: str, url: str, api_base: Optional[str] = None, login: bool = F
 
 def hosted_guard(method: str, url: str, api_base: Optional[str] = None,
                  login: bool = False) -> None:
-    """`guard` for a hosted connection's session (erp.HostedSession.sign_in): a hosted stop that
-    arrives after the last check before a write (a record change reads the record again first)
-    still stops it right before the socket (Sol review of 9c12e6c, MUST-FIX 1)."""
+    """Check hosted stops at dispatch for `erp.MyStandardSession`, including when a stop
+    arrives during the read that precedes a write."""
     guard(method, url, api_base, login, hosted=True)
 
 

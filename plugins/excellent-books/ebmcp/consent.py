@@ -1,5 +1,7 @@
-"""Store consent dates and text hashes by kind and Books connection."""
+"""Store consent dates and text hashes by kind, Books server and login."""
 
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import date
 from hashlib import sha256
 import json
@@ -12,13 +14,27 @@ import tempfile
 from . import config, control, page_texts, privacy
 
 
-def consent_text(copy, kind):
-    """The exact text a consent page shows; its sha256 is what consent.record keeps."""
-    if kind == "hr":
-        points = " ".join("%d. %s: %s" % (n, copy["consent_hr_%d_head" % n],
-                                          copy["consent_hr_%d_body" % n]) for n in range(1, 5))
-        return copy["consent_hr_intro"] + " " + points
-    return copy["consent_gdpr_text"]
+@dataclass(frozen=True)
+class ConsentKey:
+    id: str
+    legacy_ids: tuple[str, ...] = field(default=(), compare=False)
+
+
+def key(cfg: config.Config) -> ConsentKey:
+    """A shared decision with the former company keys available for upgrade and withdrawal."""
+    legacy = [config.connection_id(cfg)]
+    if len(cfg.companies) > 1:
+        for number in sorted(company.number for company in cfg.companies):
+            single = replace(cfg.for_company(number), companies=())
+            legacy.append(config.connection_id(single))
+    return ConsentKey(config.consent_id(cfg), tuple(legacy))
+
+
+def hr_text(copy):
+    """The exact wording the HR window shows."""
+    points = " ".join("%d. %s: %s" % (n, copy["consent_hr_%d_head" % n],
+                                      copy["consent_hr_%d_body" % n]) for n in range(1, 5))
+    return copy["consent_hr_intro"] + " " + points
 
 
 def _digest(text: str) -> str:
@@ -29,7 +45,7 @@ PLUGIN_LANGUAGES = ("en", "et")
 
 
 def plugin_gdpr_texts() -> dict:
-    """The plugin's GDPR text per settings-page language (the Estonian approved by Kaupo 2026-11-24)."""
+    """The selected app's GDPR text in each Connect page language."""
     return {language: privacy.gdpr_text("plugin", language) for language in PLUGIN_LANGUAGES}
 
 
@@ -45,45 +61,38 @@ def plugin_text_language(digest) -> str | None:
 
 
 def current_hashes(kind: str) -> frozenset[str]:
-    """Every current wording for this decision, across the setup and page languages. The plugin's
-    GDPR decision is its own text only (design 2026-11-23, Review change 6): the Desktop and ZIP
-    texts name another AI service."""
-    try:
-        plugin = config.mode() == "plugin"
-    except config.ConfigError:
-        plugin = False
-    if plugin and kind == "gdpr":
+    """Current wording hashes for the selected app's consent records."""
+    if kind == "gdpr":
         return frozenset(_digest(text) for text in plugin_gdpr_texts().values())
-    original = {"gdpr": privacy.GDPR_TEXT, "hr": privacy.HR_CONSENT_TEXT}.get(kind)
-    if original is None:
-        return frozenset()
-    return frozenset([_digest(original), *(_digest(consent_text(copy, kind))
-                                           for copy in page_texts.TEXTS.values())])
+    if kind == "hr":
+        return frozenset([_digest(privacy.HR_CONSENT_TEXT),
+                          *(_digest(hr_text(copy)) for copy in page_texts.TEXTS.values())])
+    return frozenset()
 
 
-def page_digest(copy, kind) -> str:
-    """The hash of the text a consent page draws from `copy`; the page's form carries it."""
-    return _digest(consent_text(copy, kind))
+def page_digest(copy) -> str:
+    """The hash of the wording shown on the HR consent form."""
+    return _digest(hr_text(copy))
 
 
-def page_language(kind: str, digest: str) -> str | None:
-    """The page language whose text for this decision has this hash, when that text is current;
-    else None. A consent form names the text it drew, so a yes records exactly that wording
-    (Sol review of 14fbad6, MUST-FIX)."""
-    if not isinstance(digest, str) or digest not in current_hashes(kind):
+def hosted_hashes(language: str) -> tuple[str, str]:
+    """Hash the GDPR and HR wording shown at hosted sign-in."""
+    return (_digest(privacy.hosted_gdpr_text(language)),
+            page_digest(page_texts.hosted_copy(language)))
+
+
+def page_language(digest: str) -> str | None:
+    """The language of the current HR consent text with this hash, if any."""
+    if not isinstance(digest, str):
         return None
     for language, copy in page_texts.TEXTS.items():
-        if secrets.compare_digest(page_digest(copy, kind), digest):
+        if secrets.compare_digest(page_digest(copy), digest):
             return language
     return None
 
 
 def _store() -> Path:
-    """The consent store. The plugin keeps its own file even when EBMCP_DATA_DIR points Desktop
-    and the plugin at one folder: a Desktop HR yes is never a plugin HR yes (Astra review of
-    slice 2, SHOULD 3)."""
-    name = "consent-plugin.json" if config.mode() == "plugin" else "consent.json"
-    return config.data_dir() / name
+    return config.data_dir() / "consent-plugin.json"
 
 
 def _read(path: Path) -> dict:
@@ -112,42 +121,86 @@ def _accepted(entry) -> bool:
         return False
 
 
-def status(kind: str, connection_id: str) -> str:
-    """Read the decision once: "none" (never decided here), "off" (withdrawn, unreadable or
-    malformed), "stale" (accepted an older wording) or "given"."""
-    # "none" only when the store PROVES there is no decision: the file or this connection's key is
-    # absent. A file that cannot be read or parsed, or a malformed entry, may have held a
-    # withdrawal, so it is "off" and never a first consent (Sol re-check of 284f2c8).
-    try:
-        raw = _store().read_bytes()
-    except FileNotFoundError:
-        return "none"
-    except (OSError, config.ConfigError):
-        return "off"
-    try:
-        data = json.loads(raw)
-    except (ValueError, RecursionError):
-        return "off"
-    if not isinstance(data, dict):
-        return "off"
-    entries = data.get(kind, {})
-    if not isinstance(entries, dict):
-        return "off"
-    if connection_id not in entries:
-        # A store that replaced a damaged one cannot prove "never decided" (Sol review of 28b20b2).
-        return "off" if data.get("lost") else "none"
-    entry = entries[connection_id]
+def _row_status(kind: str, entry) -> str:
     if not _accepted(entry):
         return "off"
     return "given" if entry["sha256"] in current_hashes(kind) else "stale"
 
 
-def given(kind: str, connection_id: str) -> bool:
-    return status(kind, connection_id) == "given"
+def _legacy_id(entries: dict, kind: str, decision: ConsentKey) -> str | None:
+    def priority(old_id):
+        row = entries[old_id]
+        day = (row.get("withdrawn") or row.get("date")) if isinstance(row, dict) else None
+        return (day if isinstance(day, str) else "",
+                ("given", "stale", "off").index(_row_status(kind, row)))
+
+    # Separate companies could have separate decisions. Use the most recent, with a withdrawal
+    # or stale wording winning a same-day tie with a current acceptance.
+    return max((old_id for old_id in decision.legacy_ids if old_id in entries),
+               key=priority, default=None)
 
 
-def stale(kind: str, connection_id: str) -> bool:
-    return status(kind, connection_id) == "stale"
+def _known_legacy_ids(entries: dict, decision: ConsentKey) -> list[str]:
+    # A migrated company may have been removed from settings by the time consent is withdrawn.
+    row = entries.get(decision.id)
+    stored = row.get("legacy_ids") if isinstance(row, dict) else None
+    keys = (*decision.legacy_ids, *(stored if isinstance(stored, list) else ()))
+    return list(dict.fromkeys(key for key in keys
+                              if isinstance(key, str) and key != decision.id and key in entries))
+
+
+def _status(data, kind: str, decision: ConsentKey) -> tuple[str, str | None]:
+    if not isinstance(data, dict):
+        return "off", None
+    entries = data.get(kind, {})
+    if not isinstance(entries, dict):
+        return "off", None
+    if decision.id in entries:
+        return _row_status(kind, entries[decision.id]), None
+    old_id = _legacy_id(entries, kind, decision)
+    if old_id is not None:
+        return _row_status(kind, entries[old_id]), old_id
+    # A damaged store may have held a withdrawal, so it never counts as a first consent.
+    return ("off" if data.get("lost") else "none"), None
+
+
+def status(kind: str, decision: ConsentKey | str) -> str:
+    """Read the decision as none, off, stale or given. Copy a legacy decision when writable."""
+    decision = decision if isinstance(decision, ConsentKey) else ConsentKey(decision)
+    try:
+        path = _store()
+        state, old_id = _status(json.loads(path.read_bytes()), kind, decision)
+    except FileNotFoundError:
+        return "none"
+    except (OSError, ValueError, RecursionError):
+        return "off"
+    if old_id is not None:
+        try:
+            with _locked_store(path):
+                # A concurrent decision may have won since the first read.
+                data = json.loads(path.read_bytes())
+                state, old_id = _status(data, kind, decision)
+                if old_id is not None:
+                    entries = data[kind]
+                    row = entries[old_id]
+                    entries[decision.id] = (dict(row, legacy_ids=_known_legacy_ids(entries, decision))
+                                            if isinstance(row, dict) else row)
+                    _save(path, data)
+        except FileNotFoundError:
+            return "none"
+        except (ValueError, RecursionError):
+            return "off"
+        except OSError:
+            pass  # An existing decision still applies in a read-only folder.
+    return state
+
+
+def given(kind: str, decision: ConsentKey | str) -> bool:
+    return status(kind, decision) == "given"
+
+
+def stale(kind: str, decision: ConsentKey | str) -> bool:
+    return status(kind, decision) == "stale"
 
 
 def _save(path: Path, data: dict) -> None:
@@ -177,13 +230,8 @@ def _damaged(raw: bytes) -> bool:
         return True
 
 
-def _update(kind: str, connection_id: str, entry: dict | None) -> bool:
-    """True when this call wrote the store."""
-    path = _store()
-    if entry is None and not path.exists():
-        return False
-    # The folder may not exist yet (a fresh install; found by a real Edge click, 2026-11-18).
-    path.parent.mkdir(parents=True, exist_ok=True)
+@contextmanager
+def _locked_store(path: Path):
     # The per-user folder can be shared by multiple connector processes.
     with path.with_suffix(".lock").open("a+b") as lock:
         if os.fstat(lock.fileno()).st_size == 0:
@@ -191,79 +239,94 @@ def _update(kind: str, connection_id: str, entry: dict | None) -> bool:
             lock.flush()
         control._take_lock(lock)
         try:
-            data = _read(path)
-            if not data and entry is not None and path.exists():
-                raw = path.read_bytes()
-                if _damaged(raw):
-                    # A click replaces a store nobody can read (a withdrawal writes nothing to
-                    # it: it has nothing to withdraw). What it held (a withdrawal, say)
-                    # is unknown: keep the bytes aside and mark the new store, so no connection
-                    # in it counts as "never decided" (Sol review of 28b20b2, MUST-FIX 2).
-                    aside = path.with_name("%s.corrupt-%s-%s" % (
-                        path.name, date.today().isoformat(), secrets.token_hex(4)))
-                    aside.write_bytes(raw)
-                    data = {"lost": date.today().isoformat()}
-            entries = _entries(data, kind)
-            old = entries.get(connection_id)
-            if entry is None:
-                # A withdrawal is DATED, never a deletion: the acceptance it ends stays as the
-                # evidence that consent existed while data was read (Task 26 review S3).
-                if not _accepted(old):
-                    return False
-                entries[connection_id] = dict(old, withdrawn=date.today().isoformat())
-            else:
-                if _accepted(old) and old["sha256"] in current_hashes(kind):
-                    return False
-                if isinstance(old, dict):
-                    history = old.get("history") if isinstance(old.get("history"), list) else []
-                    rows = [_evidence(row) for row in history + [old] if isinstance(row, dict)]
-                    entry = dict(entry, history=[row for row in rows if row])
-                entries[connection_id] = entry
-            data[kind] = entries
-            _save(path, data)
-            return True
+            yield
         finally:
             control._release_lock(lock)
 
 
-def record(kind: str, connection_id: str, text: str) -> None:
+def _update(kind: str, decision: ConsentKey | str, entry: dict | None) -> bool:
+    """True when this call wrote the store."""
+    decision = decision if isinstance(decision, ConsentKey) else ConsentKey(decision)
+    path = _store()
+    if entry is None and not path.exists():
+        return False
+    # The folder may not exist yet (a fresh install; found by a real Edge click, 2026-11-18).
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _locked_store(path):
+        data = _read(path)
+        if not data and entry is not None and path.exists():
+            raw = path.read_bytes()
+            if _damaged(raw):
+                # A click replaces a store nobody can read. Keep the bytes aside and mark the
+                # new store, so an unknown decision never counts as "never decided".
+                aside = path.with_name("%s.corrupt-%s-%s" % (
+                    path.name, date.today().isoformat(), secrets.token_hex(4)))
+                aside.write_bytes(raw)
+                data = {"lost": date.today().isoformat()}
+        entries = _entries(data, kind)
+        old_id = decision.id if decision.id in entries else _legacy_id(entries, kind, decision)
+        old = entries.get(old_id)
+        legacy_ids = _known_legacy_ids(entries, decision)
+        if entry is None:
+            # Date the shared and legacy withdrawals in one write, retaining acceptance evidence.
+            accepted = [k for k in (decision.id, *legacy_ids) if _accepted(entries.get(k))]
+            if not accepted:
+                return False
+            today = date.today().isoformat()
+            for k in accepted:
+                entries[k] = dict(entries[k], withdrawn=today)
+            if decision.id not in entries:
+                entries[decision.id] = entries[old_id]
+        else:
+            if _row_status(kind, old) == "given":
+                if old_id == decision.id:
+                    return False
+                entry = old
+            elif isinstance(old, dict):
+                history = old.get("history") if isinstance(old.get("history"), list) else []
+                rows = [_evidence(row) for row in history + [old] if isinstance(row, dict)]
+                entry = dict(entry, history=[row for row in rows if row])
+            entries[decision.id] = entry
+        if legacy_ids and isinstance(entries[decision.id], dict):
+            entries[decision.id] = dict(entries[decision.id], legacy_ids=legacy_ids)
+        data[kind] = entries
+        _save(path, data)
+        return True
+
+
+def record(kind: str, decision: ConsentKey | str, text: str) -> None:
     """Keep the first acceptance while its wording remains current and consent is active."""
     entry = {"date": date.today().isoformat(), "sha256": _digest(text)}
-    _update(kind, connection_id, entry)
+    _update(kind, decision, entry)
 
 
-def withdraw(kind: str, connection_id: str) -> bool:
+def withdraw(kind: str, decision: ConsentKey | str) -> bool:
     """True when an acceptance was withdrawn (written); False when there was none to withdraw.
     Raises when the store cannot be read or written."""
-    return _update(kind, connection_id, None)
+    return _update(kind, decision, None)
 
 
-def snapshot(kind: str, connection_id: str):
-    """This connection's stored entry as it is (None when there is none), for restore()."""
-    entry = _entries(_read(_store()), kind).get(connection_id)
+def snapshot(kind: str, decision: ConsentKey | str):
+    """The entry record() would change, as it is, for restore()."""
+    decision_id = decision.id if isinstance(decision, ConsentKey) else decision
+    entry = _entries(_read(_store()), kind).get(decision_id)
     return json.loads(json.dumps(entry)) if entry is not None else None
 
 
-def restore(kind: str, connection_id: str, previous) -> None:
+def restore(kind: str, decision: ConsentKey | str, previous) -> None:
     """Put back the entry snapshot() returned, after a record() whose purpose failed (the plugin's
     Save could not write its settings): the record is left as it was, never turned into a
     withdrawal (Kaia's review of PR #4). Raises when the store cannot be read or written."""
+    decision_id = decision.id if isinstance(decision, ConsentKey) else decision
     path = _store()
     if previous is None and not path.exists():
         return
-    with path.with_suffix(".lock").open("a+b") as lock:
-        if os.fstat(lock.fileno()).st_size == 0:
-            lock.write(b"\0")
-            lock.flush()
-        control._take_lock(lock)
-        try:
-            data = _read(path)
-            entries = _entries(data, kind)
-            if previous is None:
-                entries.pop(connection_id, None)
-            else:
-                entries[connection_id] = previous
-            data[kind] = entries
-            _save(path, data)
-        finally:
-            control._release_lock(lock)
+    with _locked_store(path):
+        data = _read(path)
+        entries = _entries(data, kind)
+        if previous is None:
+            entries.pop(decision_id, None)
+        else:
+            entries[decision_id] = previous
+        data[kind] = entries
+        _save(path, data)

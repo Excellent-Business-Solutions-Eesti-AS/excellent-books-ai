@@ -32,3 +32,7 @@ approve too; the connector cannot tell its click from yours.
 figures in Excellent Books before you act on them.
 
 **excellentinfo@excellent.ee**
+
+## Third-party licences
+
+Barlow Semi Condensed is distributed under the [SIL Open Font License 1.1](ebmcp/OFL-Barlow.txt).

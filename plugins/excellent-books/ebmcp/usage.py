@@ -138,7 +138,7 @@ def record(tool: str, **facts) -> None:
 
 def prune(now: datetime) -> int:
     """Remove hosted usage lines older than RETENTION_DAYS, backups included (hosted.py runs it at
-    start and daily). Never in local or Desktop mode: there the usage log is the customer's own."""
+    start and daily). Local and plugin mode leave the customer's own usage log alone."""
     try:
         if config.mode() == "hosted":
             cutoff = now - timedelta(days=RETENTION_DAYS)
