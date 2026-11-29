@@ -202,7 +202,8 @@ _HOSTED_HELD = (
     "than 90 days are deleted when the service starts and once a day; when the trail reaches its "
     "size limit, older lines can be removed sooner. Excellent Books records the write under your "
     "own user. ")
-# Sol review of 849e1ca, SHOULD 4: usage.py (FIELDS; `actor` is the connection label, hosted only),
+# Sol review of 849e1ca, SHOULD 4: usage.py (FIELDS; `actor` is the connection label and `server`
+# is the Books server origin, both hosted only),
 # auth.py (the OAuth store: registered clients, and hashed codes and tokens with the connection
 # label, and sealed Books connections), deploy/booksmcp.conf (Apache's combined access log).
 # Usage retention, Kaupo 2026-11-19 (45f review N5): hosted usage lines are kept 90 days like the
@@ -214,8 +215,9 @@ _HOSTED_HELD = (
 # given.
 _HOSTED_RECORDS = (
     "Excellent's server also keeps a usage line for each tool call, with the time, the tool, the "
-    "outcome, how long it took, the connector version, the kind of AI app and the connection "
-    "label, and a line without connection details when a change is prepared, approved, declined "
+    "outcome, how long it took, the connector version, the kind of AI app, the address of your "
+    "Excellent Books server and the connection label, and a line without connection details when "
+    "a change is prepared, approved, declined "
     "or expires. A cleanup of usage lines older than 90 days runs when the service starts and "
     "about every 24 hours; the log's size limit can remove lines sooner. To keep you signed "
     "in, it stores the AI apps registered with it (their names and return addresses) and, for each "
@@ -342,7 +344,8 @@ _HOSTED_ET = "\n\n".join((
         ' käivitamisel ja kord päevas; kui jälg jõuab suuruse piirini, võib vanemaid ridu '
         'eemaldada varem. Excellent Books salvestab kirjutise Teie enda kasutaja all. Excellenti '
         'server hoiab ka iga tööriistakutse kohta kasutusrida: aeg, tööriist, tulemus, kui kaua '
-        'see kestis, ühenduse versioon, tehisintellekti rakenduse liik ja ühenduse silt. Lisaks '
+        'see kestis, ühenduse versioon, tehisintellekti rakenduse liik, Teie Excellent Booksi '
+        'serveri aadress ja ühenduse silt. Lisaks '
         'tekib rida ilma ühenduse andmeteta, kui muudatus valmistatakse ette, kinnitatakse, '
         'lükatakse tagasi või see aegub. Üle 90 päeva vanuste kasutusridade puhastus käib teenuse'
         ' käivitamisel ja umbes iga 24 tunni järel; logi suuruse piir võib ridu eemaldada varem. '

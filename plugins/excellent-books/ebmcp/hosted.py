@@ -61,6 +61,7 @@ MAX_WAIT_SETTING = 110
 POLL_SECONDS = 0.5
 PROGRESS_SECONDS = 10
 _AUDIT_PRUNE_SECONDS = 24 * 3600
+_PLAN_SWEEP_SECONDS = 30
 # A planned stop (design section 13): running writes get DRAIN_SECONDS from the SIGTERM; uvicorn's
 # own wait for open requests is bounded by GRACEFUL_SHUTDOWN_SECONDS (an MCP stream left open would
 # otherwise hold it forever). The compose service's stop_grace_period must stay above both
@@ -164,11 +165,19 @@ def write_lifespan(app, sessions) -> None:
         await asyncio.to_thread(prune_both, datetime.now(timezone.utc))
 
     async def periodic_prune(stop):
+        next_log_prune = monotonic() + _AUDIT_PRUNE_SECONDS
         while not stop.is_set():
             try:
-                await asyncio.wait_for(stop.wait(), timeout=_AUDIT_PRUNE_SECONDS)
+                await asyncio.wait_for(
+                    stop.wait(), timeout=min(_PLAN_SWEEP_SECONDS, next_log_prune - monotonic()))
             except TimeoutError:
-                await prune_logs()
+                try:
+                    await asyncio.to_thread(sessions.expire_plans)
+                except Exception:  # expiry is still checked on every read of a plan
+                    logging.getLogger(__name__).exception("plan sweep failed")
+                if monotonic() >= next_log_prune:
+                    await prune_logs()
+                    next_log_prune = monotonic() + _AUDIT_PRUNE_SECONDS
 
     @asynccontextmanager
     async def lifespan(app):
@@ -422,6 +431,16 @@ class ConnectionPlans(approval.PlanStore):
         if expired is not plan:
             usage.hosted_plan("expired")
         return expired
+
+    def _closed_plan(self, plan, state):
+        if state == "expired" and plan.state == "approved":
+            state = "approval_expired"
+        return approval.ClosedPlan(plan.plan_id, state)
+
+    def expire_plans(self) -> None:
+        with self._changed:
+            for plan in self._plans.values():
+                self._expire(plan)
 
     def approve(self, plan_id, digest, acknowledged, *, via=None) -> None:
         with self._write_drain.lock:
@@ -933,6 +952,12 @@ class BooksSessions:
         for key in expired:
             self._end_locked(key)
 
+    def expire_plans(self) -> None:
+        with self._lock:
+            stores = [conn.plans for conn in self._connections.values()]
+        for store in stores:
+            store.expire_plans()
+
     def _after_purge(self) -> None:
         with self._lock:
             now = time()
@@ -1024,6 +1049,14 @@ class BooksSessions:
         a Books session (and one of the slots) alive when the AI client no longer uses it
         (opus review of 45b, NIT 3)."""
         return self._live(grant_id, touch=False)
+
+    def usage_origin(self, grant_id: str) -> str | None:
+        """Read the origin of a live, cached grant without restoring or touching the session."""
+        with self._lock:
+            conn = self._connections.get(grant_id)
+            if conn is not None and conn.session.alive and not self._expired(conn, time()):
+                return conn.origin
+        return None
 
     def matching(self, label: str) -> list[BooksConnection]:
         """Return live connections for a proved Books identity without extending their lifetime."""

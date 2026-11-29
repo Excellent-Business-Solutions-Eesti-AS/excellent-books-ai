@@ -417,7 +417,7 @@ def _timestamp(seconds: float) -> str:
 
 
 def _deadline(plan: approval.Plan) -> tuple[str, str]:
-    expires = plan._created_wall + approval.PLAN_SECONDS
+    expires = plan.preview_deadline
     if plan._approved_wall is None:
         return "hosted_preview_until", _timestamp(expires)
     expires = min(expires, plan._approved_wall + approval.APPROVAL_SECONDS)
@@ -524,10 +524,12 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
         return decline_all_url, approvers.csrf(cookies, _DECLINE_ALL, "")
 
     def show_plan(cookies, conn, plan, language, copy, *, message=None, blocked=None, status=200):
-        if plan.state == "expired":
-            status = 410
-            message = "expired" if plan._approved_wall is None else "hosted_approval_expired"
-        elif plan.state == "done" and (plan.outcome or {}).get("error") == "audit_unavailable":
+        if isinstance(plan, approval.ClosedPlan):
+            message = "hosted_approval_expired" if plan.status == "approval_expired" else plan.state
+            return HTMLResponse(approval_page.render_message(message, language=language, copy=copy),
+                                status_code=410 if plan.state == "expired" else status,
+                                headers=_HEADERS)
+        if plan.state == "done" and (plan.outcome or {}).get("error") == "audit_unavailable":
             message = "hosted_audit_unavailable"
         elif plan.state != "pending":
             message = "hosted_approved" if plan.state == "approved" else plan.state
@@ -611,10 +613,18 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             if found is None:
                 return reconnect()
             conn, plan, _ = found
+            if isinstance(plan, approval.ClosedPlan):
+                return show_plan(cookies, conn, plan, language, copy)
             # 45c review N6; in a worker thread: the control lock may wait on a file lock, and an
             # approved page asks again on every refresh (Sol re-check of 1c932f4)
             stopped = (await run_in_threadpool(_write_refusal, conn, plan)
                        if plan.state in ("pending", "approved") else None)
+            latest = conn.plans.get(plan_id)
+            if latest is None:
+                return reconnect()
+            if isinstance(latest, approval.ClosedPlan):
+                return show_plan(cookies, conn, latest, language, copy)
+            plan = latest
             page = show_plan(cookies, conn, plan, language, copy,
                              blocked=_blocked(stopped, copy))
             # WHEN it was first drawn: the call's click phase starts there, not when its poller
@@ -656,14 +666,17 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
         if found is None:
             return refused(404, "gone")
         conn, plan, via = found
+        if isinstance(plan, approval.ClosedPlan):
+            # The old form proves its own digest via CSRF; the plan no longer has one.
+            if not approvers.csrf_ok(cookies, plan_id, form.get("digest", ""), token):
+                return refused(403)
+            return show_plan(cookies, conn, plan, language, copy, status=409)
         digest = plan.envelope.digest()
         if not approvers.csrf_ok(cookies, plan_id, digest, token):
             return refused(403)
         if not hmac.compare_digest(digest.encode(), form.get("digest", "").encode()):
             return refused(400)
         if plan.state != "pending":
-            if plan.state == "expired":
-                return show_plan(cookies, conn, plan, language, copy)
             return answered(409)
 
         acknowledged = form.get("ack") == "1"
@@ -705,7 +718,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             usage.hosted_plan(transition)
         if latest is None:
             return refused(404, "gone")
-        if latest.state == "expired" or stopped is not None:
+        if isinstance(latest, approval.ClosedPlan) or stopped is not None:
             return show_plan(cookies, conn, latest, language, copy, status=409,
                              blocked=_blocked(stopped, copy))
         if latest.state != "pending":

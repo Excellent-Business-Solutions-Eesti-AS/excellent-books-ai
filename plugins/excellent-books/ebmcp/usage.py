@@ -1,17 +1,23 @@
 """Local, counts-only JSON lines for MCP tool usage."""
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
 from pathlib import Path
+import re
 import threading
+from urllib.parse import urlsplit
 
 from . import audit, config
 
-FIELDS = ("at", "tool", "outcome", "seconds", "version", "build", "client", "actor")
+FIELDS = ("at", "tool", "outcome", "seconds", "version", "build", "client", "actor", "server")
 _MAX_TEXT = 128
+_HOST_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+_ORIGIN = re.compile(rf"https?://(?:{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?|\[[0-9a-fA-F:.]+\])"
+                     r"(?::[0-9]{1,5})?")
 # Kaupo 2026-11-19 (45f review N5): hosted usage lines are kept as long as the write trail.
 RETENTION_DAYS = audit.RETENTION_DAYS
 _lock = threading.Lock()
@@ -38,7 +44,7 @@ def hosted_plan(state: str) -> None:
     record_later("hosted_plan_" + state)
 
 
-def record_later(tool: str, **facts) -> None:
+def record_later(tool: str, *, resolve_client: Callable[[], str | None] | None = None, **facts) -> None:
     """Build the line now and append it on the usage worker. Hosted tool calls run on the event
     loop, and the daily prune holds `_lock` across reads, rewrites, fsync and replace: a direct
     append would stall every answer behind it (Sol review 2026-11-20, A). An EBMCP_USAGE_LOG path
@@ -47,15 +53,21 @@ def record_later(tool: str, **facts) -> None:
     try:
         named = os.environ.get("EBMCP_USAGE_LOG")
         entry = _entry(tool, facts)
-        _background().submit(_write_found, named, entry)
+        _background().submit(_write_found, named, entry, resolve_client)
     except Exception:
         pass
 
 
-def _write_found(named, entry: dict) -> None:
+def _write_found(named, entry: dict, resolve_client: Callable[[], str | None] | None) -> None:
     """On the worker: stamp the line now, so the log's times follow its order (one worker keeps
     the submission order; a caller paused after stamping could put a newer time ahead of an older
     one, Sol re-check of abed9f9, NIT). The time is the write time, normally the same second."""
+    if resolve_client is not None:
+        try:
+            if (label := resolve_client()) is not None:
+                entry["client"] = label
+        except Exception:
+            pass  # Keep the original label if the OAuth store is unavailable.
     try:
         _write(Path(named) if named else _folder_path(), _encode(entry))
     except Exception:
@@ -82,6 +94,17 @@ def _short_scalar(value) -> bool:
     return type(value) is bool
 
 
+def valid_server_origin(value) -> bool:
+    """Check the shape of an already checked Books origin, without resolving its host."""
+    if not isinstance(value, str) or len(value) > _MAX_TEXT or not _ORIGIN.fullmatch(value):
+        return False
+    try:
+        urlsplit(value).port  # Also checks a bracketed IP and the port range.
+    except ValueError:
+        return False
+    return True
+
+
 def _path() -> Path:
     """Use the explicit log path or data folder, with the container log beside its OAuth DB."""
     named = os.environ.get("EBMCP_USAGE_LOG")
@@ -103,8 +126,11 @@ def _entry(tool: str, facts: dict) -> dict:
     """Every field but the time, which `_encode` adds."""
     facts = dict(facts, tool=tool)
     facts.pop("at", None)
-    if "actor" in facts and config.mode() != "hosted":
-        del facts["actor"]
+    if ("actor" in facts or "server" in facts) and config.mode() != "hosted":
+        facts.pop("actor", None)
+        facts.pop("server", None)
+    elif "server" in facts and not valid_server_origin(facts["server"]):
+        del facts["server"]
     return {field: facts[field] for field in FIELDS if _short_scalar(facts.get(field))}
 
 

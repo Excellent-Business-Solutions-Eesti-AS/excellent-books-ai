@@ -55,8 +55,8 @@ HOSTED_NOTES = {
     APPLY_NOTE: ("Nothing is written yet. Show this preview to the person and give them its "
                  "approve_url: they sign in if asked and press Approve on that page. Then call "
                  "apply_approved with the plan_id."),
-    ITEMS_NOTE: ("Nothing has been written. The person approves these item cards on the page at "
-                 "approve_url; only then are they created. The group decides the cost account."),
+    ITEMS_NOTE: ("Nothing has been written. Give the person approve_url to review and approve "
+                 "these item cards before they are created. The group decides the cost account."),
 }
 
 
@@ -154,6 +154,21 @@ class Plan:
     _via: Optional[str] = field(default=None, repr=False)
     _next_write: int = field(default=0, repr=False)
 
+    @property
+    def preview_deadline(self) -> float:
+        return self._created_wall + PLAN_SECONDS
+
+
+@dataclass(frozen=True)
+class ClosedPlan:
+    """The status of a hosted preview after its document and write data are discarded."""
+    plan_id: str
+    status: str
+
+    @property
+    def state(self) -> str:
+        return "expired" if self.status == "approval_expired" else self.status
+
 
 _APPROVED_KEY = object()
 
@@ -208,7 +223,7 @@ class PlanStore:
         self._clock = clock
         self._wall = wall_clock
         self._max_plans = max_plans
-        self._plans: dict[str, Plan] = {}
+        self._plans: dict[str, Plan | ClosedPlan] = {}
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         # Plugin and local mode (server.py): `plan -> bool`, does the plan belong to the
@@ -254,32 +269,40 @@ class PlanStore:
                 and (plan.envelope.server, plan.envelope.company)
                 == (other.envelope.server, other.envelope.company))
 
-    def _expire(self, plan: Plan) -> Plan:
+    def _expire(self, plan: Plan | ClosedPlan) -> Plan | ClosedPlan:
         """Called with the lock held; execution must stay finishable after expiry."""
         if plan.state in ("pending", "approved") and self._seconds_left(plan) <= 0:
-            plan = replace(plan, state="expired")
-            self._plans[plan.plan_id] = plan
-            self._changed.notify_all()
+            return self._close(plan, "expired")
         return plan
+
+    def _close(self, plan: Plan, state: str) -> Plan | ClosedPlan:
+        """Called with the lock held when a plan is declined or expires."""
+        closed = self._closed_plan(plan, state)
+        self._plans[plan.plan_id] = closed
+        self._changed.notify_all()
+        return closed
+
+    def _closed_plan(self, plan: Plan, state: str) -> Plan | ClosedPlan:
+        return replace(plan, state=state)
 
     def _seconds_left(self, plan: Plan) -> float:
         """The least time left on either clock, for the plan and (once approved) the approval."""
         now, wall = self._clock(), self._wall()
         left = [plan._created_at + PLAN_SECONDS - now,
-                plan._created_wall + PLAN_SECONDS - wall]
+                plan.preview_deadline - wall]
         if plan._approved_at is not None:
             left += [plan._approved_at + APPROVAL_SECONDS - now,
                      plan._approved_wall + APPROVAL_SECONDS - wall]
         return min(left)
 
-    def _require(self, plan_id) -> Plan:
+    def _require(self, plan_id) -> Plan | ClosedPlan:
         plan = self._plans.get(plan_id)
         if plan is None:
             raise NotApproved("Unknown or evicted plan; make a new preview.")
         return self._expire(plan)
 
     @staticmethod
-    def _raise_terminal(plan: Plan) -> None:
+    def _raise_terminal(plan: Plan | ClosedPlan) -> None:
         if plan.state == "done":
             raise Finished(plan.outcome)
         if plan.state == "declined":
@@ -322,7 +345,7 @@ class PlanStore:
         raise InProgress("Too many plans are approved or executing; finish or decline "
                          "one, then make the preview again.")
 
-    def get(self, plan_id) -> Optional[Plan]:
+    def get(self, plan_id) -> Plan | ClosedPlan | None:
         with self._changed:
             plan = self._plans.get(plan_id)
             return deepcopy(self._expire(plan)) if plan is not None else None
@@ -369,8 +392,7 @@ class PlanStore:
             self._raise_terminal(plan)
             if plan.state == "executing":
                 raise InProgress("This plan is executing; it cannot be cancelled.")
-            self._plans[plan_id] = replace(plan, state="declined")
-            self._changed.notify_all()
+            self._close(plan, "declined")
 
     def begin(self, plan_id) -> Approved:
         with self._changed:
@@ -447,7 +469,7 @@ class PlanStore:
             return False
         with self._changed:
             plan = self._plans.get(approved.plan_id)
-            return (plan is not None and plan._approval_id == approved.approval_id
+            return (isinstance(plan, Plan) and plan._approval_id == approved.approval_id
                     and identity == (plan.envelope.server, plan.envelope.company,
                                      plan.envelope.books_user))
 

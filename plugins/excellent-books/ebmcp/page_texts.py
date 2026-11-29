@@ -212,6 +212,9 @@ TEXTS = {
         "signin_mystandard_refused": ("Excellent Books did not accept this MyStandard sign-in. "
                                      "Your Books user needs your MyStandard e-mail as its login "
                                      "e-mail; ask your Books administrator."),
+        "signin_rest_api_refused": ("Your Books user is not allowed to use the REST API. Ask your "
+                                    "Books administrator to switch on the Rest API action for "
+                                    "your user, then sign in again."),
         "signin_company_named": ("Company {company} did not open with this sign-in. Remove it from "
                                  "the list, or ask your Books administrator for access."),
         "signin_done_title": "You are signed in",
@@ -344,6 +347,9 @@ TEXTS = {
         "signin_mystandard_refused": ("Excellent Books ei lubanud MyStandardiga sisse logida. "
                                      "Teie Booksi kasutaja sisselogimise e-posti aadress peab olema "
                                      "sama mis MyStandardis. Pöörduge oma Booksi administraatori poole."),
+        "signin_rest_api_refused": ("Teie Booksi kasutajal pole lubatud REST API-t kasutada. "
+                                    "Paluge Booksi administraatoril lubada Teie kasutajale "
+                                    "tegevus „Rest API“ ja logige seejärel uuesti sisse."),
         "signin_company_named": ("Ettevõtet {company} ei õnnestunud selle kontoga avada. "
                                  "Eemaldage see loendist või küsige juurdepääsu oma Booksi "
                                  "administraatorilt."),

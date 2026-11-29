@@ -836,7 +836,7 @@ def correlation(plan_id: str) -> str:
         stores = list(_receipt_stores)
     for store in stores:
         planned = store.get(plan_id)
-        if planned is not None and planned.envelope.kind == "goods_receipt":
+        if isinstance(planned, approval.Plan) and planned.envelope.kind == "goods_receipt":
             return planned.payload["correlation"]
     raise PlanError("Unknown or evicted receipt plan; make a new preview.")
 

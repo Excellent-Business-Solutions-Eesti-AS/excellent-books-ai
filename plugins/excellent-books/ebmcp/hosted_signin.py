@@ -401,6 +401,7 @@ def _sign_in_companies(sessions, origin, companies, keeper, available, publish):
                         erp.MYSTANDARD_USER, "", gdpr_consent=True, companies=companies)
     session = None
     refused = []
+    rest_off = False
     with ExitStack() as opened:
         for company in companies:
             timeout = available()
@@ -415,11 +416,16 @@ def _sign_in_companies(sessions, origin, companies, keeper, available, publish):
                         other.login(initial=True)
                     finally:
                         other.timeout = normal_timeout
-            except (erp.SignInAgain, erp.CompanyAccessError, erp.RestApiNotAllowed):
+            except erp.RestApiNotAllowed:
+                # Access groups are per company: name it like any company that did not open,
+                # and try the others (review of acf6dc34).
+                rest_off = True
+                refused.append(company.number)
+            except (erp.SignInAgain, erp.CompanyAccessError):
                 refused.append(company.number)
         available()
         if session is None:
-            return "signin_mystandard_refused", None
+            return ("signin_rest_api_refused" if rest_off else "signin_mystandard_refused"), None
         if refused:
             return "signin_company_named", refused[0]
         return publish(session, slot), None
@@ -558,6 +564,7 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
             return unavailable(language)
     async def finish(request, language, browser, parked):
         state = parked["state"]
+        consent_language = parked.get("language", "en")
         companies = tuple(config.Company(*row) for row in parked["companies"])
         name = await run_in_threadpool(provider.books_client_name, state)
         form = _Form(state, forms.csrf(f"{state}.{browser}"), parked["server"],
@@ -566,14 +573,13 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
                      approve_in_chat=parked.get("approve_in_chat", False), client_name=name)
 
         def retry(message, status, *, after=0, failed=None):
-            return _render(action, callback_headers, language, form, message, status, after,
+            return _render(action, callback_headers, consent_language, form, message, status, after,
                            writing, failed_company=failed)
 
         query = request.query_params
         codes = query.getlist("code")
         if "error" in query or len(codes) != 1 or not codes[0]:
             return retry("signin_mystandard_cancelled", 400)
-        consent_language = parked.get("language", "en")
         gdpr_hash, hr_hash = parked.get("gdpr_hash", ""), parked.get("hr_hash", "")
         if (gdpr_hash, hr_hash) != consent.hosted_hashes(consent_language):
             return invalid(language, callback=True)

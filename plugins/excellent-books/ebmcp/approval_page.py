@@ -18,8 +18,8 @@ import unicodedata
 from urllib.parse import parse_qs
 
 from . import config, consent, page_texts, privacy
-from .approval import (ApprovalError, ConnectionChanged, Declined, Expired, Finished, InProgress,
-                       NotApproved, OwnerUnknown, UnfinishedWriteCheckRequired,
+from .approval import (HOSTED_NOTES, ITEMS_NOTE, ApprovalError, ConnectionChanged, Declined,
+                       Expired, Finished, InProgress, NotApproved, OwnerUnknown, UnfinishedWriteCheckRequired,
                        UnfinishedWriteUnavailable)
 from .config import ConfigError
 from .consent import hr_text
@@ -769,14 +769,10 @@ _WARNINGS = ("warning", "warnings")
 _NOTES = ("confirm", "note")
 # The person-facing form of a plan note on every approval page (approval.ITEMS_NOTE and its hosted
 # variant speak of where to approve; on the page only the cost-account sentence matters).
-_HOSTED_PAGE_NOTES = {
-    "Nothing has been written. The person approves these item cards in the approval "
-    "window; only then are they created. The group decides the cost account.":
-        "Nothing has been written yet. The group decides the cost account.",
-    "Nothing has been written. The person approves these item cards on the page at "
-    "approve_url; only then are they created. The group decides the cost account.":
-        "Nothing has been written yet. The group decides the cost account.",
-}
+_HOSTED_PAGE_NOTES = dict.fromkeys(
+    (ITEMS_NOTE, HOSTED_NOTES[ITEMS_NOTE]),
+    "Nothing has been written yet. The group decides the cost account.",
+)
 
 
 _FOR_THE_AI = ("apply_approved", "approve_url", "plan_id", "approval page", "approval window")

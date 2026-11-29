@@ -18,6 +18,7 @@ TOKEN_URL = "https://standard-id.hansaworld.com/oauth-token"
 CALLBACK_PATH = "/auth/standardid/callback"
 _SIGN_IN_AGAIN = "Sign in to Excellent Books again."
 _REFRESH_EARLY = 60
+_MAX_RECHECK_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,7 @@ class TokenKeeper:
         self._on_rotate = on_rotate
         self._rotation_pending = False
         self._clock = clock
-        self._refresh_at = clock() + expires_in - _REFRESH_EARLY
+        self._refresh_at = clock() + min(expires_in, _MAX_RECHECK_SECONDS) - _REFRESH_EARLY
         self._lock = Lock()
 
     @property
@@ -156,7 +157,7 @@ class TokenKeeper:
                 self._save_rotation()
 
     def refresh_expired(self) -> None:
-        """Refresh before using an existing Books cookie once the bearer expires."""
+        """Recheck MyStandard access before reusing a Books cookie after the deadline."""
         if self._clock() >= self._refresh_at + _REFRESH_EARLY:
             self.bearer()
         else:
@@ -179,7 +180,8 @@ class TokenKeeper:
             except Refused:
                 self.dead = True
             else:
-                self._refresh_at = self._clock() + updated.expires_in - _REFRESH_EARLY
+                self._refresh_at = (self._clock() + min(updated.expires_in, _MAX_RECHECK_SECONDS)
+                                    - _REFRESH_EARLY)
                 self._tokens = updated
                 if updated.refresh_token != current.refresh_token:
                     self._rotation_pending = True
