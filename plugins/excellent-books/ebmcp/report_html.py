@@ -13,10 +13,12 @@ nothing to show. Measured layouts on the demo DB (2026-09-14):
 - blocks      Nominal Ledger: a one-cell "ACCOUNT nnnn name" row opens a block of 4/5/6-cell
               sub-rows.
 
-Labels follow the API user's language, so nothing keys on a word except the footer labels,
-and those are a list. The header is found positionally: the first row of the data width if it
-carries no digits, else the last digit-free row of two or more cells before it. The catalogue's
-per-report `output.layout` is the final authority; this module is the guess it starts from.
+Labels follow the API user's language, so nothing keys on a word except the known footer labels.
+Narrow rows of two or more cells after the last row of the data width are also footers if their
+first nonempty cell has no digits and a cell parses as a number. The header is found positionally:
+the first row of the data width if it carries no digits, else the last digit-free row of two or
+more cells before it. The catalogue's per-report `output.layout` is the final authority; this
+module is the guess it starts from.
 
 An error comes back as `<data><res errstr="…" newdata=''></res></data>` — "Access denied" for
 both a rights problem and a repname the server cannot find.
@@ -134,6 +136,7 @@ def parse_report(source) -> Report:
 
     width = _modal_width(rows)
     first_modal = next(i for i, r in enumerate(rows) if len(r) == width)
+    last_modal = next(i for i in range(len(rows) - 1, first_modal - 1, -1) if len(rows[i]) == width)
     if _looks_like_header(rows[first_modal]):
         header_at: Optional[int] = first_modal
     else:
@@ -148,13 +151,16 @@ def parse_report(source) -> Report:
     data, sections, footer = [], [], []
     path: list = []
     previous_was_heading = False
-    for r in body:
+    for i, r in enumerate(body, start=len(rows) - len(body)):
         if len(r) == 1:
             path = path + [r[0]] if previous_was_heading else [r[0]]
             previous_was_heading = True
             continue
         previous_was_heading = False
-        if _is_footer(r):
+        trailing_summary = (i > last_modal and len(r) < width
+                            and not _HAS_DIGIT.search(next(c for c in r if c))
+                            and any(to_number(c) is not None for c in r))
+        if trailing_summary or _is_footer(r):
             footer.append(r)
             continue
         data.append(r)
