@@ -912,8 +912,12 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if over_cap:
         lead = f"More than {cap:,} {register} records match this read"
         narrow = f"Narrow `range` on {sort}"
-        needs_complete = bool(rule or where or sums or group_by or match)
-        if sort.casefold().endswith("date"):
+        # A filtered LISTING shows the matches among the records read, marked incomplete; only
+        # totals, groups and count rules stop (Kaupo 2026-11-30: ChatGPT needed 20 calls to
+        # "name some customers" on a contact register of more than 5,000 records).
+        needs_complete = bool(rule or sums or group_by)
+        dated = sort.casefold().endswith("date")
+        if dated:
             # Split inside what was asked, never wider (Sol re-check). Only a read with no start
             # keeps its first part open (":<end>"): a record with no date, or an older one, sorts
             # below every date and a closed first month would drop it (review M2).
@@ -926,16 +930,25 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             else:
                 narrow += (" (split the range sent, %s, into months or weeks inside it, then add "
                            "the parts)" % span)
-        narrow += ", or ask the person which period they mean."
+        narrow += (", or ask the person which period they mean." if dated else
+                   ", or ask the person to narrow it.")
         if needs_complete:
             result = {"error": "too_many_records", "register": register, "cap": cap,
                       "sort": sort, "range": span,
-                      "why": (f"{lead}, so totals or a filtered answer from part of them would be "
+                      "why": (f"{lead}, so totals, groups or counts from part of them would be "
                               f"wrong. {narrow} Do not retry the same read.")}
             if entry and entry.get("keys"):
                 result["keys"] = sorted(entry["keys"])
             return result
-        notes.append(f"{lead}, so this listing is not complete. {narrow}")
+        if where or match:
+            # Books applies `match` before its limit, `where` runs here on the records kept (Sol).
+            seen = (f"the matches among the first {cap:,} records read" if where else
+                    f"the first {cap:,} matching records")
+            notes.append(f"{lead}, so this listing is not complete: it shows {seen} only and there "
+                         f"may be more. Present them as examples, never count or total them. "
+                         f"{narrow}")
+        else:
+            notes.append(f"{lead}, so this listing is not complete. {narrow}")
     if by_line:
         rows = [row for lines in record_lines for row in lines]
     rows, hidden = privacy.strip_secret_fields(rows)
@@ -999,7 +1012,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                 for r in rows:
                     r.setdefault(f, "")
     no_due_date = 0
-    if undated and rows:
+    if undated and rows and not over_cap:     # a partial read gives no count (Sol)
         no_due_date = sum(1 for r in rows if not str(r.get(sort) or "").strip())
         if no_due_date:
             verb = "has" if no_due_date == 1 else "have"
@@ -1051,6 +1064,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
               "notes": notes}
     if over_cap:                    # row_count_total counts what was kept, not what matched
         answer["records_more_than"] = cap
+        if where or match:          # a count of the matches in part of the register (Sol)
+            answer.pop("row_count_total", None)
     if no_due_date:
         answer["no_due_date"] = no_due_date
     if earlier:

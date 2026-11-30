@@ -20,6 +20,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -887,6 +888,19 @@ def loopback_redirect(uri: str) -> bool:
             and "#" not in uri and not parts.fragment)
 
 
+CHATGPT_STABLE_REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
+_CHATGPT_APP_REDIRECT = re.compile(r"https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]{1,128}")
+
+
+def chatgpt_app_redirect(uri: str, listed) -> bool:
+    """ChatGPT's per-app callback, accepted wherever its stable one is listed. ChatGPT sends
+    `https://chatgpt.com/connector/oauth/{callback_id}` to a server that does not return `iss`
+    (RFC 9207) and asks the server to allow it (developers.openai.com/apps-sdk/build/auth;
+    Kaupo 2026-11-30: "Add custom MCP server" got /register 400)."""
+    return (isinstance(uri, str) and CHATGPT_STABLE_REDIRECT in listed
+            and _CHATGPT_APP_REDIRECT.fullmatch(uri) is not None)
+
+
 @dataclass(frozen=True)
 class HostedAuthConfig:
     issuer_url: str
@@ -925,7 +939,8 @@ class HostedProvider(BooksOAuthProvider):
         if params.resource is not None and params.resource != self.cfg.resource_url:
             raise AuthorizeError("invalid_request", "The requested resource is not this server.")
         redirect_uri = str(params.redirect_uri)
-        if redirect_uri not in self.cfg.redirect_uris and not loopback_redirect(redirect_uri):
+        if (redirect_uri not in self.cfg.redirect_uris and not loopback_redirect(redirect_uri)
+                and not chatgpt_app_redirect(redirect_uri, self.cfg.redirect_uris)):
             raise AuthorizeError("invalid_request", "The redirect URI is no longer allowed.")
         state = secrets.token_urlsafe(32)
         self.store.save_pending(state, {

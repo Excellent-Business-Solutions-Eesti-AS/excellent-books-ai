@@ -1398,7 +1398,7 @@ def _redirect_url(uri: str, env) -> AnyHttpUrl | None:
 
 
 def allowed_redirect(uri: str, env) -> bool:
-    if auth.loopback_redirect(uri):
+    if auth.loopback_redirect(uri) or auth.chatgpt_app_redirect(uri, _redirect_entries(env)):
         return True
     return uri in _redirect_entries(env) and _redirect_url(uri, env) is not None
 
@@ -1412,6 +1412,18 @@ def redirect_origins(env) -> frozenset[str]:
             parts = urlsplit(str(url))
             origins.add(f"{parts.scheme}://{parts.netloc}")
     return frozenset(origins)
+
+
+def _logged_address(uri) -> str:
+    if not isinstance(uri, str):
+        return "<%s>" % type(uri).__name__
+    try:
+        parts = urlsplit(uri)
+        host = parts.hostname or ""
+        port = ":%d" % parts.port if parts.port else ""
+    except ValueError:
+        return "<unparsable>"
+    return ("%s://%s%s%s" % (parts.scheme, host, port, parts.path))[:120]
 
 
 def validate_redirects(redirects, env) -> None:
@@ -1612,6 +1624,13 @@ def configure_http(mcp_server, env) -> auth.HostedProvider:
             # Compare the original strings before the SDK normalizes their URLs.
             validate_redirects(body.get("redirect_uris"), env)
         except RegistrationError as exc:
+            # The refused callback goes to the log: an address, never a person's data, and the one
+            # fact that says which client to allow next (ChatGPT, 2026-11-30, was invisible).
+            # Scheme, host and path only: a query, fragment or user part could carry a token (Sol).
+            sent = body.get("redirect_uris")
+            refused = [_logged_address(uri) for uri in (sent if isinstance(sent, list) else [sent])
+                       if not (isinstance(uri, str) and allowed_redirect(uri, env))]
+            print("ebmcp: /register refused redirect_uris %r" % (refused[:3],), file=sys.stderr)
             return JSONResponse({"error": exc.error, "error_description": exc.error_description},
                                 status_code=400)
         return await handler.handle(request)
