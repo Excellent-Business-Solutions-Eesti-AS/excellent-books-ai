@@ -45,8 +45,8 @@ EBMCP_PASSWORD={password}
 EBMCP_ALLOW_OPEN=1
 
 # Writing starts off. With writing on, the AI can prepare changes in supported registers,
-# including invoices and supplier payment orders, which your bank integration may send to the
-# bank. Applying a preview requires your approval.
+# including invoices and draft supplier payments. Order supplier payments in Excellent Books.
+# Applying a preview requires your approval.
 # Restart to list the write tools. Claude Code can run commands on this computer, so with
 # Claude Code, leave writing off.
 EBMCP_WRITES=no

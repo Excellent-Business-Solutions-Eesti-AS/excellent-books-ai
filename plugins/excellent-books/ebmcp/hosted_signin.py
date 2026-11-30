@@ -241,8 +241,7 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
             html.append(f'<p class="write-option"><label class="tick">'
                         f'<input type="checkbox" name="writes"{writes_checked} '
                         f'aria-describedby="writes-help"> {escape(copy["signin_writes_tick"])}</label>'
-                        # The local page's own sentence (claims.ONE_SWITCH): what approving a
-                        # supplier payment order can do (Astra 2026-11-28, B2).
+                        # Share the Connect page's write-switch help (claims.ONE_SWITCH).
                         f'<span class="hint" id="writes-help">'
                         f'{escape(settings_page._copy(language)["writes_help"])}</span></p>'
                         '<div id="chat-approval"><label class="tick">'

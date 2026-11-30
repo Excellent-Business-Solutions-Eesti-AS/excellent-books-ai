@@ -76,16 +76,13 @@ APPROVAL_EFFECTS = (
     "in Excellent Books does: an invoice is posted to the ledger, a delivery moves stock out, and "
     "an order changes the quantities on order. A goods receipt is saved already approved, so stock "
     "moves in at once. Confirming an incoming payment lowers the customer invoice's open amount. "
-    "Ordering a supplier payment lowers the supplier invoice's open amount at once and, where your "
-    "bank integration sends payments on ordering, may also send it to the bank; one approval may "
-    "order a payment and mark it done. The preview warns about each of these, and none can be "
-    "undone through the connector."
+    "The preview warns about each of these, and none can be undone through the connector. "
+    "A supplier payment is saved only as a draft; you order it in Excellent Books."
 )
-# Astra's second blind read, 2: said wherever writing is switched on (changes.PAYMENT_STEPS).
+# The write switch and supplier payment limit shown on the Connect and hosted sign-in pages.
 ONE_SWITCH = (
-    "One switch covers every kind of write, supplier payments included: with writing on, the AI "
-    "can also prepare a supplier payment order, and where your bank integration sends payments on "
-    "ordering, approving it may send the money."
+    "One switch covers every kind of write. A supplier payment is saved only as a draft: "
+    "the AI cannot order it or send it to the bank."
 )
 # Scope of writing: changes.closed_reason, the field listings and Books' own rights decide.
 WRITE_SCOPE = "supported registers and fields, within your Excellent Books rights"

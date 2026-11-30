@@ -56,7 +56,7 @@ BOOKS_REFUSALS = {
     "1557": ("Books needs a document number from a series that covers this date. Check the "
              "series in Books and choose a number from it."),
     "1142": "Books did not accept a date. Check the dates of this document.",
-    "1202": "Books needs the payment ordered before it can be reconciled. Order it first.",
+    "1202": "Books needs the payment ordered before it can be reconciled. Order it in Excellent Books first.",
     "1102": "Books refused this change to a confirmed record. Check in Books how to correct it.",
 }
 # With the field Books names: the measured meaning on its own field, else the general one.

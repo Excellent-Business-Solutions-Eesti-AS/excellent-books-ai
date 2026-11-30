@@ -638,10 +638,9 @@ _SETTINGS_TEMPLATES = {
         "more_heading": "Muud seaded",
         "writes": "Luba muudatuste salvestamine",
         # claims.ONE_SWITCH in Estonian.
-        "writes_help": ("Üks lüliti hõlmab kõiki muudatusi, ka tarnijamakseid: kui salvestamine on "
-                        "lubatud, võib tehisintellekt koostada ka tarnija maksekorralduse, ja kui "
-                        "Teie pangaliides saadab maksed korralduse kinnitamisel teele, võib selle "
-                        "kinnitamine raha välja saata."),
+        "writes_help": ("Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse "
+                        "ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ "
+                        "panna ega seda panka saata."),
         "chat": "Kinnita vestluses",
         "chat_help": _claims.CHAT_APPROVAL_ET,
         "restart_note": ("Kui lülitate sisse muudatuste salvestamise või vestluses kinnitamise, "

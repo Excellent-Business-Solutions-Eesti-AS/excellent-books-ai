@@ -162,12 +162,12 @@ _HR_TOOL = """
 - HR SWITCH: when the user asks to switch HR or payroll data off (or on), call hr_data_consent.
   It opens a window on their own computer; only their click there changes anything."""
 # Each clause is held in code, no broader (Task 51 review MUST 2): no DELETE
-# (erp.Session.request); no OK, Ordered or Done cleared and no Invalid set
-# (changes._check_approval); no register named *Block (changes.closed_reason). Settings
+# (erp.Session.request); no OK cleared or Invalid set (changes._check_approval); no supplier
+# payment status written (changes._check_reserved); no *Block (changes.closed_reason). Settings
 # registers that are not blocks (RestSetupVc) are NOT closed: an open question for Kaupo. Pinned
 # by tests/test_server.py test_the_write_limit_is_what_the_code_enforces.
-_WRITE_LIMIT = """This connector CANNOT delete records, clear OK or a supplier payment's Ordered or
-  Done status, set a document's Invalid field, or write to settings blocks."""
+_WRITE_LIMIT = """This connector CANNOT delete records, clear OK, order supplier payments or mark
+  them done, set a document's Invalid field, or write to settings blocks."""
 _CHAT_APPROVAL_NOTE = (
     "Show the person all of confirm_text, including warning and acknowledgement lines and the "
     "approval code. Ask them to approve. Call apply_approved with person_approved=true and "
@@ -2195,8 +2195,8 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
     `confirm_text`. A different change needs a new preview.
 
     Refused before anything is written: deleting (there is no delete), taking the approval
-    off a document (OKFlag, or OrderedFlag/DoneFlag on a supplier payment, set to 0) or
-    marking it invalid, settings blocks, access, timed-job and server registers, registers
+    off a document (OKFlag set to 0) or marking it invalid, ordering or marking done a supplier
+    payment (saved only as a draft), settings blocks, access, timed-job and server registers, registers
     Books keeps itself (TRVc, ARVc, APVc, ItemStatusVc), secret and system fields, a field name
     the register does not have (the refusal lists the nearest names), a create without the
     field Books requires (CustCode on a quotation or invoice, PayDeal on a purchase order or
@@ -2204,8 +2204,8 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
     invoice line), Comment on a sales invoice (use InvComment), an approval field on a line or
     on a register it does not approve, a payment field other than the measured ones, a value
     with a line break or tab, a create over an existing code, more than 200 lines, an invoice to a contact not marked as a customer, HR registers
-    without the HR yes. Setting the approval is allowed (OKFlag; a supplier payment is
-    OrderedFlag, then DoneFlag; a quotation has none). The preview includes the warning and
+    without the HR yes. Setting the approval is allowed (OKFlag; a quotation has none).
+    The preview includes the warning and
     uses the register's own field names.
 
     Args:

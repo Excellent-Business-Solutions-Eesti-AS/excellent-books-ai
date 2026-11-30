@@ -16,12 +16,10 @@ adds is what no ERP right covers:
   Books silently ignores a name it does not know. No listing, no plan. Secret-named fields,
   system fields (UUID, ServerSequence, SyncFlags), packed matrices and the record's own key on
   an update are refused;
-- the approval is never taken off a document (its register's approval fields, `approval_fields`:
-  OKFlag on most documents, OrderedFlag and DoneFlag on a supplier payment, set away from 1), and
-  a document is never marked invalid; setting the approval is allowed, with a warning in the
-  preview (a payment's says what that step closes, `payment_warning`); a quotation has no
-  approval; OKFlag, DoneFlag and OrderedFlag are refused where they do not approve the register
-  (`RESERVED_APPROVALS`), and on every line (no approval on a line is measured);
+- document approval cannot be cleared and documents cannot be marked invalid. Setting an
+  approval includes a warning in the preview. Quotations have no approval and supplier
+  payments can only be saved as drafts. OKFlag, DoneFlag and OrderedFlag are refused where
+  they do not approve the register (`RESERVED_APPROVALS`) and on every line;
 - a payment (IPVc, OPVc) is written only with the fields measured on pkorea (`PAYMENT_FIELDS`);
 - a value holding a control character (a line break, a tab) is refused: the approval page could
   not show it apart from a space;
@@ -71,18 +69,17 @@ MAX_ROWS = 200
 FIELD_LIMITS = {"invc": {"Code": 20, "Name": 100, "Unittext": 10, "Group": 5, "BarCode": 20,
                          "AlternativeCode": 40}}
 # The fields that approve a document, per register, in wire order (Books' spelling). Measured on
-# pkorea 1370 (docs/2026-11-16-write-recipes.md): a quotation has no approval; a supplier payment
-# is ordered, then done (DoneFlag first is refused with 1202). A register not listed here keeps
-# the global DEFAULT_APPROVAL_FIELDS: only an explicit entry narrows the checks (review M8).
+# pkorea 1370 (docs/2026-11-16-write-recipes.md). Quotations have no approval and supplier
+# payments are draft-only in the connector. Registers without an entry use DEFAULT_APPROVAL_FIELDS.
 APPROVAL_FIELDS = {
     "ivvc": ("OKFlag",), "orvc": ("OKFlag",), "shvc": ("OKFlag",), "povc": ("OKFlag",),
     "puvc": ("OKFlag",), "vivc": ("OKFlag",), "ipvc": ("OKFlag",),
-    "opvc": ("OrderedFlag", "DoneFlag"),
+    "opvc": (),
     "qtvc": (),
 }
 DEFAULT_APPROVAL_FIELDS = ("okflag", "doneflag")      # casefolded
-# Every name that approves some register. Each is refused where it does not approve the register
-# and on every line: no approval on a line is measured (Sol review 2026-11-18, MUST 1 and 2).
+# Approval and payment status names are reserved on every line. A header can set one only
+# when the register allows it (Sol review 2026-11-18, MUST 1 and 2).
 RESERVED_APPROVALS = ("okflag", "doneflag", "orderedflag")
 # Posting and state ticks that are not a register's approval (Task 22 gate, A MUST-3; Kaupo
 # 2026-11-18): StockMovVc SentOKFlag sends stock out of the from-location, ProdVc FinnishedFlag
@@ -108,18 +105,20 @@ STATE_FLAG = re.compile(r"^(inv|invd|iv|or|po|pu|qt|vi|pi|ship)flag$|madeflag$|e
                         r"|rejectedflag$|receivedflag$|treatedflag$|submittedflag$"
                         r"|deliveredflag$|(not)?paidflag$|updatedflag$|movedflag$"
                         r"|deletedflag$|^lockedflag$|stockmovflag$", re.I)
-# Why a register in APPROVAL_FIELDS with no approval refuses OKFlag and DoneFlag.
-NO_APPROVAL = {"qtvc": "a quotation is not approved in Books: it has no OK. It is accepted or "
-                       "turned into an order in Excellent Books itself."}
-# Approval steps Books takes only in order: (register, field) -> (the field set first, its code).
-APPROVAL_NEEDS = {("opvc", "doneflag"): ("OrderedFlag", "1202")}
+# Why a register without an approval step refuses reserved approval fields.
+NO_APPROVAL = {
+    "qtvc": "a quotation is not approved in Books: it has no OK. It is accepted or "
+            "turned into an order in Excellent Books itself.",
+    "opvc": "a supplier payment is ordered and marked done in Excellent Books itself, because "
+            "ordering it there leads to sending it to the bank. This connector saves it only "
+            "as a draft.",
+}
 PAYMENT_REGISTERS = ("ipvc", "opvc")
-# The only fields a payment is written with: the draft recipes and approval steps measured on
-# pkorea 1370 (write recipes sections 8 and 8b). Its other status fields (SentFlag, ExportedFlag,
-# RejectedFlag, AcceptanceStatus...) were never measured and may send or change the payment.
+# The measured draft fields and incoming payment confirmation (write recipes sections 8 and 8b).
+# Other status fields may send or change a payment.
 PAYMENT_FIELDS = {
     "ipvc": {"header": ("PayMode", "Comment", "OKFlag"), "lines": ("InvoiceNr", "RecVal")},
-    "opvc": {"header": ("PayMode", "PayDate", "OrderedFlag", "DoneFlag"),
+    "opvc": {"header": ("PayMode", "PayDate"),
              "lines": ("VISerNr", "RecVal", "Comment")},
 }
 # A create Books refuses without these fields, saving nothing (measured on pkorea 1370,
@@ -301,19 +300,11 @@ APPROVE_WARNING = ("This approves the document (OK). That does what approving it
                    "and an order changes the quantities on order. It cannot be undone through "
                    "this connector: only a person in Excellent Books can correct it. Say this to "
                    "the person in plain words and apply only if they confirm the approval itself.")
-# Measured 2026-11-17 (write recipes section 8b): an incoming payment's OK closes the customer
-# invoice's open amount; ordering a supplier payment closes the supplier invoice in payables at
-# once. Nothing went to a bank on pkorea, which has no bank integration.
-# One sentence per approval step, in the table's order (Sol review 2026-11-18, SHOULD 1).
+# Measured 2026-11-17 (write recipes section 8b): an incoming payment's OK lowers the
+# customer invoice's open amount by the payment amount.
 PAYMENT_STEPS = {
     ("ipvc", "okflag"): "This confirms an incoming payment: the customer invoice's open amount "
                         "goes down by the amount paid at once.",
-    ("opvc", "orderedflag"): "This orders a supplier payment: the supplier invoice's open amount "
-                             "in payables goes down at once by this payment's amount, whether "
-                             "that pays it in full or in part. Where the company's bank "
-                             "integration sends payments on "
-                             "ordering, this may also send it to the bank.",
-    ("opvc", "doneflag"): "This marks an already ordered supplier payment as done (reconciled).",
 }
 PAYMENT_END = ("It cannot be undone through this connector: only a person in Excellent Books can "
                "correct it. Say this to the person in plain words and apply only if they confirm "
@@ -321,7 +312,7 @@ PAYMENT_END = ("It cannot be undone through this connector: only a person in Exc
 
 
 def payment_warning(register: str, header: dict) -> str:
-    """The warning for the payment steps this change sets, in order."""
+    """The warning for confirming an incoming payment."""
     setting = {k.casefold() for k, v in header.items() if v == "1"}
     steps = [PAYMENT_STEPS[(register.casefold(), f)] for f in approval_fields(register)
              if f in setting and (register.casefold(), f) in PAYMENT_STEPS]
@@ -562,20 +553,21 @@ def _check_reserved(register: str, header: dict, lines: list) -> None:
     """Refuses an approval name where it does not approve the register, and on any line. Runs
     before the field listing, so the reason is the approval's, not "no such field"."""
     fields = approval_fields(register)
+    no_approval = NO_APPROVAL.get(register.casefold())
     for line in lines:
         for name in line:
             if str(name).casefold() in RESERVED_APPROVALS:
+                why = no_approval or ("approving a document on its lines was never measured. "
+                                      "Approve the document itself.")
                 raise ChangeError("An approval (%s) on a line is not written through this "
-                                  "connector: approving a document on its lines was never "
-                                  "measured. Approve the document itself. Nothing was planned."
-                                  % name)
+                                  "connector: %s Nothing was planned." % (name, why))
     for name in header:
         folded = str(name).casefold()
         if folded in RESERVED_APPROVALS and folded not in fields:
             listed = APPROVAL_FIELDS.get(register.casefold())
-            why = NO_APPROVAL.get(register.casefold()) or (
-                "%s is approved with %s, not %s." % (register, " then ".join(listed), name)
-                if listed else "%s approves only a supplier payment (OPVc)." % name)
+            why = no_approval or (
+                "%s is approved with %s." % (register, ", ".join(listed))
+                if listed else "This connector does not write %s." % name)
             raise ChangeError("%s is not an approval of %s: %s Nothing was planned."
                               % (name, register, why))
 
@@ -673,23 +665,6 @@ def _check_approval(register: str, header: dict, lines: list, record_id: str) ->
                               "Books, where the correction is visible." % name)
         approving = approving or (folded in fields and value == "1")
     return approving
-
-
-def _check_approval_order(register: str, header: dict, current) -> None:
-    """Refuses an approval step Books takes only after another (OPVc: ordered, then done)."""
-    for name, value in header.items():
-        need = APPROVAL_NEEDS.get((register.casefold(), name.casefold()))
-        if not need or value != "1":
-            continue
-        first, code = need
-        mine = next((v for k, v in header.items() if k.casefold() == first.casefold()), None)
-        theirs = next((v for k, v in (current or {}).items()
-                       if k.casefold() == first.casefold()), None)
-        if mine != "1" and theirs != "1":
-            raise ChangeError("%s needs %s first: Excellent Books refuses it with %s (\"Payment "
-                              "must be ordered before it can be reconciled\"). Nothing was "
-                              "planned. Set %s in the same change, or first on its own."
-                              % (name, first, code, first))
 
 
 def _check_required(register: str, header: dict, lines: list, record_id: str,
@@ -874,6 +849,13 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         current, current_lines, current_raw = _read_whole(session, register, record_id)
         if current is None:
             raise ChangeError("No %s record %s was found." % (register, record_id))
+        # Review 2026-11-30 MUST: an ordered payment waits for the bank; only a draft changes.
+        if register.casefold() == "opvc" and any(
+                str(v).strip() == "1" for k, v in current.items()
+                if k.casefold() in ("orderedflag", "doneflag")):
+            raise ChangeError("Supplier payment %s is already ordered in Excellent Books, so it "
+                              "is not changed through this connector: only a draft is. Change "
+                              "it in Excellent Books itself. Nothing was planned." % record_id)
         _check_required(register, header, lines, record_id, current_lines)
         if privacy.is_hr(register=register) and len(current_lines) > privacy.PAYROLL_MAX_ROWS:
             raise ChangeError("An HR or payroll preview covers at most %d lines at once. "
@@ -913,7 +895,6 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             # "lines", not "rows": the payroll limit empties a "rows" list, and a person must
             # see every line they approve.
             preview["lines"] = lines
-    _check_approval_order(register, header, current)
     _check_contact(session, register, header, current)
     build = getattr(session, "system_version", None)
     if reason := vivc_build_reason(register, build):
