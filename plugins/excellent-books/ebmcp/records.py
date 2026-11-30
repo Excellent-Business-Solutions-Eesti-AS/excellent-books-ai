@@ -33,14 +33,16 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Optional
 
 import yaml
 
-from . import control, privacy, register_fields, remote_catalog, reports
-from .erp import CompanyAccessError, data_attrs, list_lines, list_records
+from . import config, control, privacy, register_fields, remote_catalog, reports
+from .erp import CompanyAccessError, data_attrs, iter_record_lines, list_lines, list_records
 
+READ_CAP = 5000
 MAX_ROWS = 200
 # The page when nothing was filtered, summed or grouped (project review 2026-10-04, Kaupo: yes).
 # The overdue question read 200 rows of ARVc, 44,985 chars, and took 12-15 s against 4-6 s for
@@ -49,9 +51,6 @@ PAGE_ROWS = 50
 PAGE_HINT = ("Showing %d of %d rows. Do not page through them: sum=[...] totals every row, and "
              "group_by=<field> answers \"by customer\" or \"by supplier\" in one call. Pass "
              "max_rows only when the person asked to see the rows themselves.")
-# Past this the call has stopped being the cheap one this module is for. The rows are already
-# in memory, so the totals stay true; the note is what changes.
-CEILING = 20000
 # A floor under the hang above. Long enough for the slowest measured good call (1.82 s
 # untrimmed over 5,611 records) with room to spare, short enough to be an answer.
 TIMEOUT = 60.0
@@ -101,7 +100,7 @@ EMPTY_HERE = {
 #
 # So B is answered before the call rather than after it: a span that MEANS "everything" is a
 # model writing "no filter", not a customer band, and it is dropped. An unranged read is
-# complete, and measured it is not slower — ARVc unranged 0.09 s against 0.10 s for the span.
+# free of that span's losses, and measured it is no slower — ARVc unranged 0.09 s against 0.10 s.
 # A deliberate narrowing is still sent, because a person who asks for C000001:C000050 wants
 # C000001:C000050. A is answered by reading the echo and refusing rows from the wrong question.
 
@@ -554,7 +553,8 @@ _ISO_DATE = re.compile(r"^\d{4}-\d\d-\d\d$")
 
 
 def _earlier_count(session, register: str, sort: str, span: str,
-                   timeout: Optional[float] = None, filtered: bool = False) -> Optional[dict]:
+                   timeout: Optional[float] = None, filtered: bool = False, *,
+                   cap: Optional[int] = None) -> Optional[dict]:
     """How many open invoices fall due before the span's start, or None: not applicable, or the
     extra read did not answer. It never raises: the main answer stands without it.
 
@@ -567,12 +567,14 @@ def _earlier_count(session, register: str, sort: str, span: str,
     start = span.partition(":")[0].strip()
     if not _ISO_DATE.match(start):
         return None                         # an open start (nothing before it) or not a date
+    cap = config.read_cap(READ_CAP) if cap is None else cap
     try:
         before = (datetime.date.fromisoformat(start) - datetime.timedelta(days=1)).isoformat()
         asked = ":" + before
         response = session.rest_get("/%s" % register,
                                     timeout=min(timeout or EARLIER_TIMEOUT, EARLIER_TIMEOUT),
-                                    sort="DueDate", range=asked, fields="SerNr,DueDate")
+                                    sort="DueDate", range=asked, fields="SerNr,DueDate",
+                                    limit=cap + 1)
         if getattr(response, "status", 200) >= 400:         # the status before the body
             return None
         echo = data_attrs(response.body)
@@ -586,6 +588,8 @@ def _earlier_count(session, register: str, sort: str, span: str,
         raise
     except Exception:                       # noqa: BLE001 - a timeout or a parse: say nothing
         return None
+    if len(found) > cap:
+        return None
     undated = sum(1 for r in found if not str(r.get("DueDate") or "").strip())
     count = len(found) - undated
     if not count and not undated:
@@ -597,6 +601,20 @@ def _earlier_count(session, register: str, sort: str, span: str,
     if undated:
         out["undated"] = undated
     return out
+
+
+def _name_groups(groups: list, rows: list, group_by: str, field: str,
+                 currency_field: Optional[str]) -> None:
+    counts = defaultdict(Counter)
+    for row in rows:
+        if name := row.get(field):
+            currency = (row.get(currency_field) or "(blank)") if currency_field else None
+            key = (row.get(group_by) or "", currency)
+            counts[key][name] += 1
+    for group in groups:
+        names = counts.get((group["key"], group.get("currency")))
+        if names:
+            group["name"] = names.most_common(1)[0][0]
 
 
 def find(session, register: str, sort: str, range: str = "", fields: Optional[list] = None,
@@ -644,6 +662,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
 
     entry = load(register, root)
     notes = []
+    name_field = ((entry or {}).get("group_names") or {}).get(group_by)
     # A register file may declare `line_fields`: then a read that names one is read one row per
     # line (Payments, Q3). Both lists are the allowlist of names a caller may use.
     line_fields = dict((entry or {}).get("line_fields") or {})
@@ -736,6 +755,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                     "why": ("%s has no field %s. The ERP drops an unknown name from `fields` "
                             "without saying so, which reads afterwards as a field that is empty."
                             % (register, ", ".join(sorted(unknown))))}
+        if name_field and name_field not in fields:
+            fields.append(name_field)
     if entry is not None and declared is not None:
         # The catalogue was read on the demo's build; this customer's may lack a field. One the
         # caller named is refused; a default nobody named is left out, and said.
@@ -746,6 +767,9 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         gone = [f for f in fields or [] if f not in have]
         if gone:
             fields = [f for f in fields if f in have]
+            # The group name is a convenience nobody asked for: left out quietly (review M4).
+            gone = [f for f in gone if f != name_field]
+        if gone:
             shown = _clear(gone)
             notes.append("Left out of the default fields: %s. This ERP's own Export/Import Format "
                          "listing does not declare %s (another Books version), so the ERP would "
@@ -773,7 +797,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         notes.append("The span %r means the whole register, so it was not sent: the ERP applies "
                      "one in the key's own type and a catch-all loses records silently — 13 of "
                      "2,210 open invoices on a code key, and all 2,210 on a date key. This read "
-                     "is unranged and complete." % span)
+                     "is unranged." % span)
         span = ""
     elif guessed_start(sort, span, register):
         notes.append("The start %s was dropped: it means \"from the start\", and a start date loses "
@@ -826,7 +850,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                             "version), so %s cannot be counted or totalled correctly here. Do "
                             "not retry with other fields: use a report for this question."
                             % (register, ", ".join(missing), register))}
-    params = {"sort": sort}
+    cap = config.read_cap(READ_CAP)
+    params = {"sort": sort, "limit": cap + 1}
     if span:
         params["range"] = span
     if fields:
@@ -878,8 +903,41 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                 "why": ("no span was sent and the ERP narrowed to %r on its own. The count would "
                         "read as the whole register and is not." % echo["range"])}
 
-    rows = list_lines(response.body, register) if by_line else \
-        list_records(response.body, register)
+    if by_line:
+        record_lines = list(iter_record_lines(response.body, register))
+        over_cap = len(record_lines) > cap
+    else:
+        rows = list_records(response.body, register)
+        over_cap = len(rows) > cap
+    if over_cap:
+        lead = f"More than {cap:,} {register} records match this read"
+        narrow = f"Narrow `range` on {sort}"
+        needs_complete = bool(rule or where or sums or group_by or match)
+        if sort.casefold().endswith("date"):
+            # Split inside what was asked, never wider (Sol re-check). Only a read with no start
+            # keeps its first part open (":<end>"): a record with no date, or an older one, sorts
+            # below every date and a closed first month would drop it (review M2).
+            if not needs_complete:
+                narrow += " (one month at a time)"
+            elif not span or span.startswith(":"):
+                narrow += (" (one month at a time, the first part with an open start such as "
+                           "\":2026-01-31\" so undated and older records are counted, then add "
+                           "the parts)")
+            else:
+                narrow += (" (split the range sent, %s, into months or weeks inside it, then add "
+                           "the parts)" % span)
+        narrow += ", or ask the person which period they mean."
+        if needs_complete:
+            result = {"error": "too_many_records", "register": register, "cap": cap,
+                      "sort": sort, "range": span,
+                      "why": (f"{lead}, so totals or a filtered answer from part of them would be "
+                              f"wrong. {narrow} Do not retry the same read.")}
+            if entry and entry.get("keys"):
+                result["keys"] = sorted(entry["keys"])
+            return result
+        notes.append(f"{lead}, so this listing is not complete. {narrow}")
+    if by_line:
+        rows = [row for lines in record_lines for row in lines]
     rows, hidden = privacy.strip_secret_fields(rows)
     if hidden:
         notes.append("%d stored secret%s (password, token or key fields) left out: they are not "
@@ -891,6 +949,10 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if keys:
         notes.append("%d private key%s withheld: a key is never report material."
                      % (keys, "s" if keys != 1 else ""))
+    if over_cap:
+        # Keep the extra record through masking, in case it holds a split private key's edge.
+        row_cap = sum(len(lines) for lines in record_lines[:cap]) if by_line else cap
+        rows = rows[:row_cap]
     if by_line:
         notes.append("One row per line of each %s record, its own fields repeated on every line "
                      "— count the records by their number, not by rows." % register)
@@ -923,10 +985,6 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         rows, said = apply_count_rule(rows, rule, set(where or {}) | set(match or {}) |
                                       ({sort} if span else set()))
         notes.append(said)
-    if len(rows) >= CEILING:
-        notes.append("The span matched %d records, at or past the %d this tool is shaped for. "
-                     "The totals below cover all of them, but narrow the range before asking "
-                     "again." % (len(rows), CEILING))
     # `where` is applied here, to the values the ERP holds.
     read_any = bool(rows)
     if where and rows:
@@ -961,7 +1019,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         shaped = reports.postprocess(rows, None, None, sums, group_by or None, max_rows) \
             if read_any else {"rows": [], "row_count_total": 0, "truncated": False, "totals": {},
                           "groups": []}
-        if crule and rows:
+        if crule and rows and not over_cap:  # even an ungrouped listing can have split totals
             currency = apply_currency_rule(rows, crule, None, sums, group_by or None, max_rows)
     except reports.SpecError as bad:
         return {"error": "unknown_column", "why": str(bad)}
@@ -973,19 +1031,26 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
 
     if not group_by:                # a grouped answer carries no rows to budget (re-review N9)
         shaped = reports.fit_budget(shaped, narrow="where, fields, sum or group_by")
-    if "budget_note" in shaped:
-        notes.append(shaped.pop("budget_note"))
-    elif shaped["truncated"] and asked_rows is None and not group_by:
+    if budget_note := shaped.get("budget_note"):
+        notes.append("The answer size limit allows %d rows from this listing." % len(shaped["rows"])
+                     if over_cap else budget_note)
+    elif shaped["truncated"] and asked_rows is None and not group_by and not over_cap:
         notes.append(PAGE_HINT % (len(shaped["rows"]), shaped["row_count_total"]))
-    notes.extend((entry or {}).get("always_say") or [])
+    for note in (entry or {}).get("always_say") or []:
+        if register == "IVVc" and currency and "totals_by_currency" not in currency:
+            note = note.removeprefix("Amounts are in each invoice's own currency.").lstrip()
+        if note:
+            notes.append(note)
     earlier = _earlier_count(session, register, sort, span, timeout,
-                             filtered=bool(match or where))
+                             filtered=bool(match or where), cap=cap)
     answer = {"register": register, "sort": sort, "range": span,
               "seconds": getattr(response, "seconds", None),
               "fields": fields or [],
               "rows": shaped["rows"], "row_count_total": shaped["row_count_total"],
-              "truncated": shaped["truncated"], "totals": shaped["totals"],
+              "truncated": over_cap or shaped["truncated"], "totals": shaped["totals"],
               "notes": notes}
+    if over_cap:                    # row_count_total counts what was kept, not what matched
+        answer["records_more_than"] = cap
     if no_due_date:
         answer["no_due_date"] = no_due_date
     if earlier:
@@ -999,6 +1064,9 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         first = (sums or [None])[0]
         groups = sorted(shaped["groups"], key=lambda g: (-(g["sums"].get(first) or 0.0)
                                                           if first else -g["count"], str(g["key"])))
+        if name_field:
+            currency_field = crule["field"] if currency and "totals_by_currency" in currency else None
+            _name_groups(groups, rows, group_by, name_field, currency_field)
         if by_line:
             # A group's count is lines; `records` is how many distinct records they belong to.
             serials: dict = {}

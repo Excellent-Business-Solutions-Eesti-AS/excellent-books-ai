@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from http.client import HTTPException
 from io import BytesIO
 from threading import Event
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from .config import Config
 from . import approval
@@ -1512,18 +1512,21 @@ def list_lines(body, register: str) -> list:
     A line field overrides a header field of the same name. A record without lines is one row
     of its header alone, so no record is lost from a count.
     """
-    rows = []
+    return [row for lines in iter_record_lines(body, register) for row in lines]
+
+
+def iter_record_lines(body, register: str) -> Iterator[list[dict]]:
+    """Yield each record's flattened rows together, in wire order."""
     for fragment in _elements(body, register):
         head, _, rest = fragment.partition("<rows")
         header = {k: unescape(v.strip()) for k, v in _LEAF.findall(head) if v.strip()}
         lines = re.findall(r"<row\b[^>]*>(.*?)</row>", rest, flags=re.S)
-        if not lines:
-            rows.append(header)
+        rows = []
         for line in lines:
             row = dict(header)
             row.update({k: unescape(v.strip()) for k, v in _LEAF.findall(line) if v.strip()})
             rows.append(row)
-    return rows
+        yield rows or [header]
 
 
 def records_with_lines(body, register: str) -> list:

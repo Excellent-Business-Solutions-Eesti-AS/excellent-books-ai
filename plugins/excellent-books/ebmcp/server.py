@@ -1724,6 +1724,7 @@ async def find_records(register: str, sort: str, range: str = "",
 
     For current balances and overdue amounts, `ARVc` holds open sales invoices and supports
     an indexed range on `DueDate`. This tool also returns grouped totals from matching records.
+    A read stops at 5,000 records: narrow range for big registers.
 
     Catalogued so far:
 

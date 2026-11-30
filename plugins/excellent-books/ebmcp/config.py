@@ -855,6 +855,15 @@ def catalog_local_allowed(env_file: Path | None = None) -> bool:
     return _said_yes(_setting(CATALOG_LOCAL_KEY, env_file))
 
 
+def read_cap(default: int) -> int:
+    """The maximum number of records retained from a register read."""
+    try:
+        cap = int(os.environ.get("EBMCP_READ_CAP", ""))
+    except ValueError:
+        return default
+    return cap if cap > 0 else default
+
+
 @dataclass(frozen=True)
 class Config:
     api_base: str      # e.g. http://host:port/api/1  — REST base for company 1
