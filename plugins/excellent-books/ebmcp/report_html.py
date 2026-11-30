@@ -142,6 +142,24 @@ def parse_report(source) -> Report:
     else:
         header_at = next((i for i in range(first_modal - 1, -1, -1)
                           if len(rows[i]) >= 2 and _looks_like_header(rows[i])), None)
+    if header_at is None:
+        # A short run of a report with two-cell sub-lines lets the title block's width win the
+        # vote (Activities, Persons for one month, 2026-11-30). Only here, where no header was
+        # found, a wider all-label row followed by a data row of its own width is the header,
+        # when its data rows are at least half as many as the outvoting width's rows: a lone summary table
+        # under an empty journal, or under real two-cell data, is not (Sol review, 2026-11-30).
+        def data_rows_below(i: int) -> int:     # rows of its width with a digit; label rows never count
+            return sum(1 for r in rows[i + 1:] if len(r) == len(rows[i]) and any(_HAS_DIGIT.search(c) for c in r))
+        outvoting = sum(1 for r in rows if len(r) == width)
+        wider = next((i for i in range(len(rows) - 1)
+                      if len(rows[i]) >= 3 and len(rows[i]) > width and _looks_like_header(rows[i])
+                      and len(rows[i + 1]) == len(rows[i])
+                      and any(_HAS_DIGIT.search(c) for c in rows[i + 1])
+                      and 2 * data_rows_below(i) >= outvoting), None)
+        if wider is not None:
+            header_at = wider
+            width = len(rows[wider])
+            last_modal = next(i for i in range(len(rows) - 1, wider - 1, -1) if len(rows[i]) == width)
 
     if header_at is None:
         header, meta, body = [], rows[:first_modal], rows[first_modal:]
