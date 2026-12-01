@@ -3,7 +3,7 @@
 Küsige oma Excellent Booksi andmete kohta tavaliste sõnadega. Ühendada saab kolmel viisil, kõik algavad lehelt https://booksmcp.excellent.ee/start:
 
 - **Claude veebis ja telefonis**: midagi ei paigaldata. Logite sisse MyStandardiga. See on lihtsaim viis.
-- **ChatGPT, Codexi rakenduse kaudu** (Windows): plugin, mille paigaldate Codexi rakenduses.
+- **ChatGPT veebis, arvutis ja telefonis**: midagi ei paigaldata. Lisate ühenduse üks kord Codexi rakenduses ja logite sisse MyStandardiga.
 - **Claude Desktop** (Windows, macOS): laiendus, mille paigaldate Claude Desktopis.
 
 Ükskõik millisel viisil ühendate, ühendus logib Excellent Booksi sisse Teie enda Excellent Booksi kasutajana ja annab vastused edasi Teie tehisintellektile.
@@ -61,7 +61,18 @@ Piirangud:
 - Kinnitusleht vajab brauserit, millega sisse logisite. Tehisintellekti kliendi ligipääs ühendusele ei anna talle ligipääsu sellele lehele.
 - Kui Te ei ole kindel, kas muudatus salvestati, kontrollige Excellent Booksis, enne kui uuesti palute.
 
-## ChatGPT: Codexi rakendus (Windows)
+## ChatGPT veebis, arvutis ja telefonis: midagi ei paigaldata
+
+Töötab veebis, telefonis ning arvutirakenduses nii Windowsis kui ka Macis. Lisage ühendus üks kord Codexi rakenduses:
+
+1. Avage **Plugins**, vajutage **Add** ja valige **Add custom MCP server**.
+2. Name: `Excellent Books`. Server URL: `https://booksmcp.excellent.ee/mcp`. Jätke Authentication väärtuseks „OAuth or no authentication“.
+3. Märkige „I understand and want to continue“ ja salvestage.
+4. Brauseris avaneb **Excellent Booksi sisselogimisleht**: sisestage Booksi serveri aadress ja nende ettevõtete numbrid, mida soovite kasutada, ning logige sisse MyStandardiga.
+
+Sisselogimine, see, mis Teie arvutist välja läheb, ja muudatuse kinnitamine käivad nii, nagu on kirjeldatud selle juhendi esimeses jaotises. Väljalogimiseks kirjutage ChatGPT-le: „Logi mind Excellent Booksist välja.“
+
+### Plugin Teie enda arvutis (Codexi rakendus Windowsis, erijuhud)
 
 1. Laadige leheküljelt https://booksmcp.excellent.ee/start alla pakett (zip).
 2. Paremklõpsake allalaaditud failil, valige **Extract All…** ja pakkige see kausta, mida hoiate alles, näiteks `Dokumendid\Excellent Books for Codex`.

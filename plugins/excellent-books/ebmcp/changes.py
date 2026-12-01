@@ -135,6 +135,7 @@ REQUIRED_CODES = {"custcode": ("1125", "Enter Customer Code"),
 # A field Books accepts and silently drops on that register: refused, with the one to use.
 FIELD_HINTS = {("ivvc", "Comment"): "InvComment"}
 INVALID_FIELDS = ("invalid",)                  # annuls an approved document without un-OK
+CONTACT_FIELD_REFUSAL = "Enter %s directly in Excellent Books."
 # Header totals Books computes from the lines: sent before the rows they lose the last row's VAT
 # (PayVal/VATVal, measured on pkorea), so they go after the lines, the approval after them.
 AFTER_LINES = re.compile(r"^(sum\d|basesum\d|vatval|payval)$", re.I)
@@ -798,18 +799,38 @@ def _fields_of(line: dict) -> dict:
     return {k: v for k, v in line.items() if k != "line"}
 
 
+# A person's identity and health data on a contact are entered in Books, never by an AI (Kaupo,
+# 2026-12-01, review S3 and its S2 list). RegNr1/RegNr2 hold a person's code but a company's
+# registry numbers, so they are refused on a person only.
+CONTACT_PERSON_FIELDS = frozenset(name.casefold() for name in (
+    "BirthDate", "Birthday", "BirthPlace", "BirthCountry", "Ethnicity", "IDNr", "PassportNr",
+    "SocialSecurityNr", "CPRNr", "VisaNr", "MilitaryDocNr", "Nationality", "Gender", "MarStatus",
+    "Age", "HealthStatus", "HealthIssues", "Disability", "DisabledStatus"))
+CONTACT_PERSON_ONLY = ("regnr1", "regnr2")
+
+
+def _check_contact_fields(header: dict, lines: list) -> Optional[str]:
+    """Refuse personal fields before discovery. Return a registration number field that needs
+    the contact's kind checked, or None."""
+    names = {name.casefold(): name for fields in (header, *lines) for name in fields}
+    for field in sorted(CONTACT_PERSON_FIELDS & names.keys()):
+        raise ChangeError(CONTACT_FIELD_REFUSAL % names[field])
+    found = next((names[f] for f in CONTACT_PERSON_ONLY if f in names), None)
+    if found is None:
+        return None
+    if any(name.casefold() == "custtype" and _flag(name, value) != "0"
+           for name, value in header.items()):
+        raise ChangeError(CONTACT_FIELD_REFUSAL % found)
+    return found
+
+
 def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
          record_id=None) -> dict:
     """Checks the change and returns its preview and plan_id. Writes nothing."""
     stopped = control.register_refusal(register, write=True)   # before the listing is read
     if stopped:
         return stopped
-    register, entry = _listing(session, _register(register))
-    # Again on Books' own spelling: the listing may resolve "excautotaskvc" to a name a
-    # case-sensitive W1 pattern closes (Task 22 gate round 4, Sol MUST).
-    _register(register)
-    if reason := vivc_build_reason(register, getattr(session, "system_version", None)):
-        raise VivcBuildUnverified(reason)
+    register = _register(register)
     record_id = _record_id(record_id)
     if fields is not None and not isinstance(fields, dict):
         raise ChangeError("fields is a set of field names and values.")
@@ -820,6 +841,22 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
                           "file in Excellent Books instead." % (len(lines), MAX_ROWS))
     if not header and not lines:
         raise ChangeError("There is nothing to write: give at least one field.")
+    contact_reg_nr = register.casefold() == "cuvc" and _check_contact_fields(header, lines)
+    register, entry = _listing(session, register)
+    # Again on Books' own spelling: the listing may resolve "excautotaskvc" to a name a
+    # case-sensitive W1 pattern closes (Task 22 gate round 4, Sol MUST).
+    _register(register)
+    if reason := vivc_build_reason(register, getattr(session, "system_version", None)):
+        raise VivcBuildUnverified(reason)
+    current, current_lines, current_raw = None, {}, ""
+    if contact_reg_nr and record_id:
+        # A read error keeps its own answer (review S3 of 2026-12-01); both fail closed.
+        current, current_lines, current_raw = _read_whole(session, register, record_id)
+        # Books leaves CustType out of a one-record read when it is 0, a company (measured
+        # on pkorea 1377, review M1 of 2026-12-01); a person reads "1".
+        if any(name.casefold() == "custtype" and str(value).strip() not in ("", "0")
+               for name, value in (current or {}).items()):
+            raise ChangeError(CONTACT_FIELD_REFUSAL % contact_reg_nr)
     if privacy.is_hr(register=register) and len(lines) > privacy.PAYROLL_MAX_ROWS:
         # The preview shows each line as it is now: more than the HR cap would be an export.
         raise ChangeError("An HR or payroll change covers at most %d lines at once."
@@ -844,9 +881,9 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     preview = {"status": "planned", "register": register,
                "action": "update" if record_id else "create"}
     before, line_before = {}, {}
-    current, current_lines, current_raw = None, {}, ""
     if record_id:
-        current, current_lines, current_raw = _read_whole(session, register, record_id)
+        if not contact_reg_nr:
+            current, current_lines, current_raw = _read_whole(session, register, record_id)
         if current is None:
             raise ChangeError("No %s record %s was found." % (register, record_id))
         # Review 2026-11-30 MUST: an ordered payment waits for the bank; only a draft changes.

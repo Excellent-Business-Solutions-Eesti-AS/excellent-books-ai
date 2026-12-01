@@ -5,7 +5,8 @@ have yet.
    one; anything else is refused. (Until 2026-10-01 this pinned `CUType` to 1, believing it meant
    "company". CUType is the Customer checkbox and VEType the Supplier one — Kaupo, and the ERP's
    own code agrees.)
-2. Both types share a field allowlist. Unsupported fields are refused by name.
+2. Both types share a field allowlist, with registration numbers for companies only.
+   Unsupported fields are refused by name.
 
 The mechanics are the goods receipt's: form-urlencoded `set_field.`, spaces as `%20` not `+`,
 and the result verified by reading the record back rather than by trusting the reply.
@@ -77,12 +78,18 @@ def _clean(value) -> str:
     return str(value or "").strip()
 
 
+def _check_registration_number(contact: dict, kind) -> None:
+    if "registration_number" in contact and _clean(kind) == "1":
+        raise ContactError(changes.CONTACT_FIELD_REFUSAL % "registration_number for a person")
+
+
 def _check_fields(contact: dict) -> None:
     unknown = sorted(set(contact) - ALLOWED.keys() - {"type", "role"})
     if unknown:
         raise ContactError("This connector does not set %s on a contact. "
                            "Enter that information in Excellent Books."
                            % ", ".join(repr(key) for key in unknown))
+    _check_registration_number(contact, KINDS.get(_clean(contact.get("type")).casefold()))
 
 
 def build_fields(contact: dict) -> list:
@@ -192,14 +199,13 @@ def _preview_fields(pairs):
     # Include defaults and the explicitly cleared opposite role, not just supplied values.
     names = {v: k for k, v in ALLOWED.items()}
     names.update({"CustType": "type", **{v: k for k, v in ROLES.items()}})
-    # Review L5: a private person's name and registration number are personal data too.
+    # Review L5: a private person's name is personal data too.
     person = ("set_field.CustType", "1") in pairs
     shown = []
     for field, value in pairs:
         field = field.split(".", 1)[1]
         key = names[field]
-        personal = (field.casefold() in privacy.PEOPLE_FIELDS
-                    or (person and key in ("name", "registration_number")))
+        personal = field.casefold() in privacy.PEOPLE_FIELDS or (person and key == "name")
         if field == "CustType":
             value = "person" if value == "1" else "company"
         shown.append({"field": key, "value": value, "personal": personal})
@@ -229,6 +235,7 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
     base_path = urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/") + "/CUVc"
     for contact in new_contacts:
         code, role = _clean(contact.get("code")), role_only(contact)
+        _check_registration_number(contact, existing.get(code, {}).get("CustType"))
         if changes.has_control(code):     # role-only codes skipped the field check (Sol, dcd94b9)
             raise ContactError(changes.CONTROL_REFUSAL % "code")
         if role and code not in existing:

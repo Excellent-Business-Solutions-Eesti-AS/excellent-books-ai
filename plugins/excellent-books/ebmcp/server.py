@@ -2245,7 +2245,8 @@ async def plan_contacts(new_contacts: list, company: str | int | None = None) ->
     Use for a new customer or supplier, a missing contact in a delivery preview, or an
     additional role for an existing contact. The returned preview awaits approval.
 
-    The default type is company. `"type": "person"` accepts the same fields.
+    The default type is company. Use `"type": "person"` for a private person.
+    Enter a person's personal code and birth data directly in Excellent Books.
 
     Unsupported fields are refused by name for entry in Excellent Books.
 

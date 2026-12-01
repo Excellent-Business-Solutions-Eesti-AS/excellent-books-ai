@@ -31,6 +31,7 @@ _HOSTED_EN = {
         "working after a restart."
     ),
     "signin_personal_data": "Personal data",
+    "signin_changes": "Changes",
     "signin_done_signout": "To sign out, tell your AI: “Sign me out of Excellent Books.”",
     "signout_title": "How to sign out",
     "signout_help": (
@@ -77,6 +78,7 @@ _HOSTED_ET = {
         "taaskäivitust."
     ),
     "signin_personal_data": "Isikuandmed",
+    "signin_changes": "Muudatused",
     "signin_done_signout": ("Väljalogimiseks kirjutage oma tehisintellektile: "
                             "„Logi mind Excellent Booksist välja.“"),
     "signout_title": "Kuidas välja logida",

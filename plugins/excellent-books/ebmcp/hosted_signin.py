@@ -42,7 +42,14 @@ _SINGLE_FIELDS = {"state", "csrf", "language", "server", "gdpr", "hr", "writes",
 _HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
             "Referrer-Policy": approval_page._REFERRER_POLICY}
 _STYLE = settings_page._EXTRA_STYLE + """
-.signin .tick input {min-height:44px}
+.signin .tick input {min-height:44px; line-height:inherit; margin:-.6rem 0 0;
+                     margin-block-start:calc((1lh - 44px) / 2)}
+.signin .consent .tick {min-height:0}
+.signin .changes .write-option {margin:0}
+.signin .changes .tick {margin-top:0}
+.signin .changes #chat-approval {margin-top:1rem}
+.signin .changes #chat-approval-help {margin:.3rem 0 0; color:var(--muted); font-size:.98rem}
+.signin .changes > p:not([class]) {margin:1rem 0 0; color:var(--muted); font-size:.98rem}
 .signin .scrolltext ol {margin:.6rem 0 0; padding-inline-start:1.4rem}
 @media (max-width:30rem) {
   .signin .scrolltext {max-height:min(6rem, 32vh); overflow:auto}
@@ -60,9 +67,9 @@ _STYLE = settings_page._EXTRA_STYLE + """
   .signin .company-row:last-child {margin-bottom:0}
   .signin .consent {padding:.4rem .55rem; margin:.6rem 0}
   .signin .tick {gap:.55rem; line-height:1.35}
-  .signin .consent .tick {margin:.35rem 0}
-  .signin .write-option {margin:.65rem 0}
-  .signin #chat-approval-help,.signin > p:not([class]) {
+  .signin .consent .tick {margin:.9rem 0 .35rem}
+  .signin .changes .write-option .tick {margin-top:.35rem}
+  .signin #chat-approval-help,.signin .changes > p:not([class]) {
     font-size:.98rem; line-height:1.4; margin:.35rem 0 .65rem
   }
   .signin #chat-approval-help {max-height:5.5rem; overflow:auto}
@@ -219,12 +226,12 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
                                               "signin_company_invalid", "signin_company_named") else (),
                                           failed_company, max_rows=MAX_COMPANY_ROWS),
             f'<fieldset class="consent"><legend>{gdpr_label}</legend>',
-            f'<label class="tick"><input type="checkbox" name="gdpr" required{gdpr_checked}> '
-            f'{escape(copy["signin_gdpr_tick"])}</label>'
             f'<div class="scrolltext" tabindex="0" role="region" aria-label="{gdpr_label}"{gdpr_lang}>',
             *(f"<p>{escape(para)}</p>" for para in gdpr_text.split("\n\n")
               if para.strip()),
-            '</div></fieldset>',
+            '</div>',
+            f'<label class="tick"><input type="checkbox" name="gdpr" required{gdpr_checked}> '
+            f'{escape(copy["signin_gdpr_tick"])}</label></fieldset>',
             f'<fieldset class="consent"><legend>{hr_label}</legend>',
             f'<div class="scrolltext" tabindex="0" role="region" aria-label="{hr_label}">',
             f'<p>{escape(copy["consent_hr_intro"])}</p><ol>',
@@ -238,7 +245,9 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
             writes_checked = " checked" if form.writes else ""
             chat_checked = " checked" if form.approve_in_chat else ""
             chat_label = escape(copy["signin_chat_tick"])
-            html.append(f'<p class="write-option"><label class="tick">'
+            html.append(f'<fieldset class="consent changes"><legend>'
+                        f'{escape(copy["signin_changes"])}</legend>'
+                        f'<p class="write-option"><label class="tick">'
                         f'<input type="checkbox" name="writes"{writes_checked} '
                         f'aria-describedby="writes-help"> {escape(copy["signin_writes_tick"])}</label>'
                         # Share the Connect page's write-switch help (claims.ONE_SWITCH).
@@ -252,7 +261,7 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
                         f'aria-label="{chat_label}">{escape(copy["signin_chat_help"])}</div></div>')
             notice = page_texts.hosted_text("hosted_audit_notice", language)
             marked = ' lang="en"' if language not in page_texts.HOSTED_TEXTS else ""
-            html.append(f'<p{marked}>{escape(notice)}</p>')
+            html.append(f'<p{marked}>{escape(notice)}</p></fieldset>')
         html.append(f'<button class="primary" type="submit">{escape(copy["signin_submit"])}</button>')
         html.append(f'<p class="hint">{escape(copy["signin_stay"])}</p></form>'
                     f'<script>{settings_page.SCRIPT}</script>')

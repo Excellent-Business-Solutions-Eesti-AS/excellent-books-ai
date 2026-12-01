@@ -3,7 +3,7 @@
 Ask questions about your own Excellent Books data in plain language. There are three ways to connect, all from https://booksmcp.excellent.ee/start:
 
 - **Claude on the web and on your phone**: nothing to install. You sign in with MyStandard. This is the easiest way.
-- **ChatGPT, through the Codex app** (Windows): a plugin you install in the Codex app.
+- **ChatGPT on the web, desktop and phone**: nothing to install. You add the connector once in the Codex app and sign in with MyStandard.
 - **Claude Desktop** (Windows, macOS): an extension you install in Claude Desktop.
 
 Whichever way you connect, the connector signs in to Excellent Books as your own Excellent Books user and passes the answers to your AI.
@@ -61,7 +61,18 @@ Limits:
 - The approval page needs the browser you used to sign in. The AI client's access to the connector does not give it access to that page.
 - If you are not sure a change was saved, check in Excellent Books before you ask again.
 
-## ChatGPT: the Codex app (Windows)
+## ChatGPT on the web, desktop and phone: nothing to install
+
+Works on the web, on your phone and in the desktop app on both Windows and Mac. Add the connector once in the Codex app:
+
+1. Open **Plugins**, press **Add** and choose **Add custom MCP server**.
+2. Name: `Excellent Books`. Server URL: `https://booksmcp.excellent.ee/mcp`. Leave Authentication at “OAuth or no authentication”.
+3. Tick “I understand and want to continue” and save.
+4. The **Excellent Books sign-in** page opens in your browser: enter your Books server address and the numbers of the companies you want to use, then sign in with MyStandard.
+
+Signing in, what leaves your computer and approving a change work as described in the first section of this guide. To sign out, tell ChatGPT: “Sign me out of Excellent Books.”
+
+### The plugin on your own computer (Codex app on Windows, special cases)
 
 1. Download the package (zip) from https://booksmcp.excellent.ee/start.
 2. Right-click the downloaded file, choose **Extract All…** and extract it into a folder you keep, for example `Documents\Excellent Books for Codex`.
