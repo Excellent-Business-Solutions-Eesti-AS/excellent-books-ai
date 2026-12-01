@@ -524,8 +524,12 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
         return decline_all_url, approvers.csrf(cookies, _DECLINE_ALL, "")
 
     def show_plan(cookies, conn, plan, language, copy, *, message=None, blocked=None, status=200):
-        if isinstance(plan, approval.ClosedPlan):
+        if isinstance(plan, approval.DonePlan):
+            failed = (plan.outcome or {}).get("error") == "audit_unavailable"
+            message = "hosted_audit_unavailable" if failed else "hosted_done"
+        elif isinstance(plan, approval.ClosedPlan):
             message = "hosted_approval_expired" if plan.status == "approval_expired" else plan.state
+        if isinstance(plan, approval.ClosedPlan):
             return HTMLResponse(approval_page.render_message(message, language=language, copy=copy),
                                 status_code=410 if plan.state == "expired" else status,
                                 headers=_HEADERS)

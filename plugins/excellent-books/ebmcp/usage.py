@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 
 from . import audit, config
 
-FIELDS = ("at", "tool", "outcome", "seconds", "version", "build", "client", "actor", "server")
+FIELDS = ("at", "tool", "outcome", "seconds", "version", "build", "client", "actor", "server",
+          "subject")
 _MAX_TEXT = 128
 _HOST_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
 _ORIGIN = re.compile(rf"https?://(?:{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?|\[[0-9a-fA-F:.]+\])"
@@ -94,6 +95,17 @@ def _short_scalar(value) -> bool:
     return type(value) is bool
 
 
+# What a call was about, never what a person typed (Kaupo, 2026-12-01: where users get stuck): a
+# catalogue report id, a register code, or the public help page product_help found first.
+_SUBJECT = re.compile(r"[A-Za-z]{1,16}/[a-z0-9][a-z0-9-]{0,80}"
+                      r"|[A-Z][A-Za-z0-9]{0,24}(?:Vc|Block)"
+                      r"|https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~%/+-]*)?")
+
+
+def valid_subject(value) -> bool:
+    return isinstance(value, str) and len(value) <= _MAX_TEXT and bool(_SUBJECT.fullmatch(value))
+
+
 def valid_server_origin(value) -> bool:
     """Check the shape of an already checked Books origin, without resolving its host."""
     if not isinstance(value, str) or len(value) > _MAX_TEXT or not _ORIGIN.fullmatch(value):
@@ -131,6 +143,9 @@ def _entry(tool: str, facts: dict) -> dict:
         facts.pop("server", None)
     elif "server" in facts and not valid_server_origin(facts["server"]):
         del facts["server"]
+    # Hosted only, like actor and server: a local log stays on the customer's computer.
+    if "subject" in facts and (config.mode() != "hosted" or not valid_subject(facts["subject"])):
+        del facts["subject"]
     return {field: facts[field] for field in FIELDS if _short_scalar(facts.get(field))}
 
 

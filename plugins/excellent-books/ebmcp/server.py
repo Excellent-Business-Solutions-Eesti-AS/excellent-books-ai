@@ -40,7 +40,8 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
 from . import (approval, approval_page, apps, audit, changes, claims, consent, contacts, control,
-               credentials, documents, erp_fields, guide, page_texts, privacy, receipts, records,
+               credentials, documents, erp_fields, guide, help_search, page_texts, privacy,
+               receipts, records,
                remote_catalog, report_search, reports, server_log, unfinished_write, usage)
 from . import __version__
 from . import config as config_mod
@@ -61,9 +62,11 @@ _WRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHi
                           openWorldHint=True)
 _TOOL_TITLES = {
     "find_report": "Find a report",
+    "product_help": "Search product help",
     "run_report": "Run a report",
     "find_records": "Find records",
     "show_documents": "Show documents",
+    "describe_register": "Describe a register",
     "plan_goods_receipt": "Prepare a goods receipt",
     "plan_items": "Prepare new items",
     "plan_contacts": "Prepare new contacts",
@@ -91,10 +94,11 @@ RULES:
 - REFUSALS STAND: respect `runnable: false` and `not_runnable`. Explain the refusal and offer
   an alternative if one is supplied.
 - An empty report usually wants a setting or definition (its pitfalls say which), never "there
-  is no data". Never invent product behaviour.
+  is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
 Answer known record and document questions directly with find_records or show_documents.
+Unsure of a register code or field name: describe_register first, never a guess.
 
 FINDING AND RUNNING:
 - find_report(question) searches for reports. Add English keywords for other languages and never guess a report id.
@@ -141,15 +145,16 @@ _ACCEPTED = {"local": "already accepted", "plugin": "already accepted",
 
 # The counts come from claims.tool_count, the one source every customer text uses (Task 49).
 _NUMBER_WORDS = ("Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
-                 "Ten", "Eleven", "Twelve")
-_TOOLS_ON = """four read, four plan, and apply_approved writes."""
-_TOOLS_OFF = """find_report, run_report, find_records, show_documents. This connector writes nothing."""
-_TOOLS_ON_HOSTED = """four read, four plan, apply_approved, sign_out."""
-_TOOLS_OFF_HOSTED = ("""find_report, run_report, find_records, show_documents, sign_out. """
+                 "Ten", "Eleven", "Twelve", "Thirteen")
+_TOOLS_ON = """six read, four plan, and apply_approved writes."""
+_TOOLS_OFF = ("""find_report, product_help, run_report, find_records, show_documents, describe_register. """
+              """This connector writes nothing.""")
+_TOOLS_ON_HOSTED = """six read, four plan, apply_approved, sign_out."""
+_TOOLS_OFF_HOSTED = ("""find_report, product_help, run_report, find_records, show_documents, describe_register, sign_out. """
                      """This connector writes nothing to Books.""")
-_TOOLS_ON_PLUGIN = """four read, four plan, apply_approved writes, hr_data_consent, open_settings."""
-_TOOLS_OFF_PLUGIN = ("""find_report, run_report, find_records, show_documents, hr_data_consent, open_settings. """
-                     """This connector writes nothing.""")
+_TOOLS_ON_PLUGIN = """six read, four plan, apply_approved writes, hr_data_consent, open_settings."""
+_TOOLS_OFF_PLUGIN = ("""find_report, product_help, run_report, find_records, show_documents, describe_register, """
+                     """hr_data_consent, open_settings. This connector writes nothing.""")
 _HR_TOOL = """
 - HR SWITCH: when the user asks to switch HR or payroll data off (or on), call hr_data_consent.
   It opens a window on their own computer; only their click there changes anything."""
@@ -1412,6 +1417,10 @@ def _execution_check(envelope) -> Optional[dict]:
         planned = store.get(_execution_plan.get())
     except erp_mod.SignInAgain:                 # hosted: the connection, and its plans, are gone
         planned = None
+    if isinstance(planned, approval.DonePlan):
+        # Finished: only its outcome is answered, never "plan it again" (a second write).
+        with _one_settings_read(snapshot):
+            return _hr_gate(register=planned.register)
     if not isinstance(planned, approval.Plan) or planned.envelope != envelope:
         return {"error": "refused", "why": "This plan is no longer active. Plan it again."}
     if hosted_mode and planned.state != "done" and store.draining():
@@ -1510,9 +1519,22 @@ def _hosted_grant_refusal() -> Optional[dict]:
 
 
 def _plan_register(planned):
-    return planned.payload.get("register") or {
-        "items": "INVc", "contacts": "CUVc", "goods_receipt": "PUVc"
-    }.get(planned.envelope.kind)
+    return approval.plan_register(planned)
+
+
+def _finished_outcome(planned: approval.DonePlan) -> dict:
+    """A finished hosted plan keeps only its outcome. Answering it is still a data read: the
+    grant, the personal data consent and the HR decision apply, as for a full done plan (whose
+    check opened a session, which refuses without consent: Sol review of 979dd950, MUST 2)."""
+    try:
+        conn = _caller_connection()
+    except erp_mod.SignInAgain:
+        return _sign_in_again()
+    if not conn.gdpr:
+        return {"error": "consent_required", "why": privacy.consent_required("hosted")}
+    with _one_settings_read(None):
+        refused = _hosted_grant_refusal() or _hr_gate(register=planned.register)
+    return refused or _already_applied(planned.outcome)
 
 
 # -- the tools ------------------------------------------------------------------------------
@@ -1621,6 +1643,33 @@ def _catalogue_age(result):
     if note and isinstance(result, dict):
         result["catalogue"] = note
     return result
+
+
+HELP_PER_HOUR = 60
+
+
+async def product_help(question: str, language: str = "") -> dict:
+    """Search Excellent's public help pages (manuals, FAQ, excellent.ee). Keep customer data out of the question."""
+    if credentials.contains_config(question) or credentials.contains_config(language):
+        return _config_refusal("product_help")
+    if _hosted():
+        try:
+            connection = _caller_connection()
+        except erp_mod.SignInAgain:
+            return await asyncio.to_thread(_sign_in_again)
+        # The event loop checks and records the call before yielding to the HTTP worker.
+        now = monotonic()
+        calls = connection.help_calls
+        while calls and calls[0] <= now - 3600:
+            calls.popleft()
+        if len(calls) >= HELP_PER_HOUR:
+            return {"error": "help_limit", "why": "This connection has reached its hourly "
+                    "product help limit. Try again later."}
+        calls.append(now)
+
+    if language not in ("et", "en", "lv", "ru", "all"):
+        language = "all"
+    return await asyncio.to_thread(help_search.search, question, language)
 
 
 @_desktop_read
@@ -1960,6 +2009,49 @@ async def show_documents(register: str, numbers: list,
                       expected_connection=connection)
 
 
+@_desktop_read
+async def describe_register(register: str = "", search: str = "",
+                            company: str | int | None = None) -> dict:
+    """List a register's fields, or find a register by a word from its title.
+
+    Use it before find_records, show_documents or plan_record_change when you are not sure of a
+    register code or a field name: it answers from this customer's own Excellent Books (or the
+    standard listing for their Books build), so the names are the real ones. Field names only,
+    never record data.
+
+    Args:
+        register: a register code, e.g. "IVVc", "CUVc", "INVc": returns its header and line
+            fields with their types.
+        search: words from a register's code or title, e.g. "arve" or "Arved": returns up to 25
+            matching registers. Titles are in the Books user's language.
+        company: the configured Books company number or name (required when several are configured)
+    """
+    if credentials.contains_config([register, search, company]):
+        return _config_refusal("describe_register")
+    if not str(register or "").strip() and not str(search or "").strip():
+        from . import register_fields
+        return register_fields.describe({}, standard=False)    # invalid_arguments, before Books
+    company, connection, refusal = await asyncio.to_thread(_company_choice, company)
+    if refusal:
+        return refusal
+    refusal = await asyncio.to_thread(_control_refusal)
+    if refusal:
+        return refusal
+
+    def work(session):
+        from . import register_fields
+        registers = register_fields.customer_registers(session)
+        if not registers:
+            return {"error": "fields_unavailable",
+                    "why": "The register listing could not be read from Excellent Books now. "
+                           "Try again later."}
+        return register_fields.describe(
+            registers, register, search, standard=register_fields._standard_only(session),
+            build=getattr(session, "system_version", None))
+
+    return await _erp(work, company=company, expected_connection=connection)
+
+
 def _plan_refusal(register=None):
     """Before a plan tool reaches Books, in a worker thread. Hosted asks the person's writing
     tick first, since its answer says how to switch it on; then the control file, then the HR
@@ -2118,6 +2210,10 @@ async def _plan(make, register=None, check=None, company=None, expected_connecti
         if isinstance(result, dict) and isinstance(result.get("plan_id"), str):
             plan_id = result["plan_id"]
             plan = conn.plans.get(plan_id)
+            if isinstance(plan, approval.DonePlan):
+                # This call's own consent and grant checks have just passed (`_erp`); the
+                # outcome still gets its privacy notices (Sol re-check of 8209e4f8).
+                return _finish(_already_applied(plan.outcome), register=plan.register)
             if isinstance(plan, approval.ClosedPlan):
                 return _closed_plan_result(plan.state)
             result = dict(result, approve_url=_approve_url(plan_id))
@@ -2583,6 +2679,9 @@ async def apply_approved(plan_id: str, person_approved: bool = False, confirm_co
     if planned is None:
         return (_unknown_plan(True) if hosted_mode
                 else await asyncio.to_thread(_unknown_plan, False))
+    if isinstance(planned, approval.DonePlan):
+        return _finish(await asyncio.to_thread(_finished_outcome, planned),
+                       register=planned.register)
     if isinstance(planned, approval.ClosedPlan):
         return _closed_plan_result(planned.state)
     register = _plan_register(planned)
@@ -2775,6 +2874,11 @@ async def apply_approved(plan_id: str, person_approved: bool = False, confirm_co
                 return state_result(current.state)
             if current.state == "approved" and stdio_write_is_late():
                 return state_result("approved")
+            if isinstance(current, approval.DonePlan):
+                # From the store this call holds, before `_execution_check` looks the plan up
+                # again: a restored connection's new store would say "plan it again" (Sol review
+                # of 979dd950, MUST 1).
+                return _finished_outcome(current)
             # Resolve the live session inside the thread's ERP turn, not while queuing. The check
             # and the session it admits come from one settings read (blind judge of 3485c9a).
             snapshot = None if hosted_mode else config_mod.read_snapshot()
@@ -2949,7 +3053,26 @@ def _registered_client_label(store, client_id: str) -> str | None:
     return None
 
 
-def _count(tool, outcome, seconds):
+def _usage_subject(tool, kwargs, result, outcome):
+    """What the call was about, for the usage log: a catalogue report id (only when the catalogue
+    knew it), a register code, or product_help's first public page. Never free text."""
+    catalogue = remote_catalog.held()
+    if tool == "run_report":
+        value = kwargs.get("id")
+        known = catalogue is not None and value in catalogue.reports
+    elif tool in ("find_records", "show_documents"):
+        # Only a register the catalogue describes: an uncatalogued name is the caller's text.
+        value = kwargs.get("register")
+        known = catalogue is not None and value in catalogue.registers
+    elif tool == "product_help" and isinstance(result, dict):
+        value = result.get("first_url")
+        known = True
+    else:
+        return None
+    return value if known and usage.valid_subject(value) else None
+
+
+def _count(tool, outcome, seconds, subject=None):
     try:
         try:
             params = mcp.get_context().session.client_params
@@ -2986,12 +3109,13 @@ def _count(tool, outcome, seconds):
         if not isinstance(build, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", build):
             build = None
         write(tool, outcome=outcome, seconds=round(seconds, 3), version=__version__,
-              build=build, client=client, actor=actor, server=origin)
+              build=build, client=client, actor=actor, server=origin, subject=subject)
     except Exception:
         pass  # A metadata or logging failure cannot replace a tool response.
 
 
 _hosted_call_outcome = ContextVar("hosted_call_outcome", default=None)
+_hosted_call_subject = ContextVar("hosted_call_subject", default=None)
 
 
 def _counted(tool_fn):
@@ -3000,17 +3124,23 @@ def _counted(tool_fn):
     async def counted(*args, **kwargs):
         started = perf_counter()
         outcome = "internal_error"
+        subject = None
         usage_token = _usage_sessions.set([])
         try:
-            # Report discovery and opening settings work before a Books connection is set up.
+            # Report discovery, product help and opening settings work before Books setup.
             needed = (await asyncio.to_thread(_settings_needed)
-                      if _STARTUP_MODE == "plugin" and tool_fn.__name__ not in {"open_settings", "find_report"}
+                      if _STARTUP_MODE == "plugin" and tool_fn.__name__ not in {
+                          "open_settings", "find_report", "product_help"}
                       else None)
             result = needed or await tool_fn(*args, **kwargs)
             outcome = result.get("error", "ok") if isinstance(result, dict) else "ok"
             # Only a code-shaped word: never a Books message or text a person typed.
             if not (isinstance(outcome, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", outcome)):
                 outcome = "error"
+            try:
+                subject = _usage_subject(tool_fn.__name__, kwargs, result, outcome)
+            except Exception:
+                subject = None
             return result
         except asyncio.CancelledError:
             outcome = "cancelled"       # a client's cancel is not an error (review N4)
@@ -3024,9 +3154,10 @@ def _counted(tool_fn):
         finally:
             try:
                 if _hosted_call_outcome.get() is None:
-                    _count(tool_fn.__name__, outcome, perf_counter() - started)
+                    _count(tool_fn.__name__, outcome, perf_counter() - started, subject)
                 else:
                     _hosted_call_outcome.set(outcome)
+                    _hosted_call_subject.set(subject)
             finally:
                 _usage_sessions.reset(usage_token)
 
@@ -3046,7 +3177,8 @@ def _register_tool(mcp_server, tool, annotations):
                         annotations=annotations.model_copy(update={"title": title}))
 
 
-_READ_TOOLS = (find_report, run_report, find_records, show_documents)
+_READ_TOOLS = (find_report, product_help, run_report, find_records, show_documents,
+               describe_register)
 for _read_tool in _READ_TOOLS:
     _register_tool(mcp, _read_tool, _READ_ONLY)
 
@@ -3118,6 +3250,7 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
         # Count after FastMCP converts the result. A conversion failure is a server error even
         # when the tool body finished successfully.
         token = _hosted_call_outcome.set("invalid_arguments")
+        subject_token = _hosted_call_subject.set(None)
         try:
             tool = mcp_server._tool_manager.get_tool(name)
             try:
@@ -3133,8 +3266,10 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
                         "why": "The hosted connector could not format this read's result."}
         finally:
             outcome = _hosted_call_outcome.get()
+            subject = _hosted_call_subject.get()
             _hosted_call_outcome.reset(token)
-            _count(name, outcome, perf_counter() - started)
+            _hosted_call_subject.reset(subject_token)
+            _count(name, outcome, perf_counter() - started, subject)
 
 
 def _configure_stdio_tool_calls(mcp_server) -> None:

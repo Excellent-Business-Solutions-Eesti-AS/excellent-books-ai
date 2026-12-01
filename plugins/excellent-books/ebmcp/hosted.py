@@ -437,6 +437,10 @@ class ConnectionPlans(approval.PlanStore):
             state = "approval_expired"
         return approval.ClosedPlan(plan.plan_id, state)
 
+    def _done_plan(self, plan, outcome):
+        # The preview and the write data go; the outcome stays for a repeated apply_approved.
+        return approval.DonePlan(plan.plan_id, "done", outcome, approval.plan_register(plan))
+
     def expire_plans(self) -> None:
         with self._changed:
             for plan in self._plans.values():
@@ -623,6 +627,7 @@ class BooksConnection:
     opened: dict = field(init=False, repr=False, compare=False)
     asked: set = field(init=False, repr=False, compare=False)    # plan ids announced as awaiting
     waiting: set = field(init=False, repr=False, compare=False)  # plan ids a call waits for now
+    help_calls: deque[float] = field(default_factory=deque, init=False, repr=False, compare=False)
     _planned: deque = field(init=False, repr=False, compare=False)     # when each plan was issued
     _reserved: int = field(init=False, repr=False, compare=False)      # plan calls in flight
     _plan_lock: Lock = field(init=False, repr=False, compare=False)

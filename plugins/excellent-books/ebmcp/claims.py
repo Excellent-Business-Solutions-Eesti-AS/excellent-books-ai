@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 from .erp_fields import PROBED_VERSION as SUPPORTED_BUILD
 
-TOOLS_READ = 4
+TOOLS_READ = 6
 TOOLS_WRITE = 5
 TOOLS_HOSTED_EXTRA = 1  # sign_out
 TOOLS_PLUGIN_EXTRA = 2  # hr_data_consent and open_settings (the Connect Excellent Books page).
@@ -147,19 +147,29 @@ _KNOWLEDGE = (
     "report search keeps none of the question. Its web log records each request's network "
     "address, not the words."
 )
+_PRODUCT_HELP_DISCLOSURE = (
+    "A question asked through product help is sent to Excellent's knowledge server "
+    "(knowledge.excellent.ee) and is not stored; the connector adds no data from your Excellent "
+    "Books to it."
+)
+PRODUCT_HELP_DISCLOSURE_ET = (
+    "Tooteabi kaudu esitatud küsimus saadetakse Excellenti teadmistebaasi serverisse "
+    "(knowledge.excellent.ee) ja seda ei salvestata; ühendus ei lisa küsimusele Teie Excellent "
+    "Booksi andmeid."
+)
 _APP_DISCLOSURE_EN = {
     "claude-desktop": (
         "Answers from your Excellent Books go to Claude (Anthropic) through Claude Desktop. The "
         "connector itself exchanges data from your Excellent Books only with Claude and with your "
         "own Excellent Books server (run by Excellent if Excellent hosts it). "
-        + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "Claude"
+        + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "Claude" + " " + _PRODUCT_HELP_DISCLOSURE
     ),
     "codex": (
         "Answers from your Excellent Books go to OpenAI's Codex / ChatGPT through the Codex app on "
         "this computer. The connector itself exchanges data from your Excellent Books only with "
         "OpenAI's Codex / ChatGPT and with your own Excellent Books server (run by Excellent if "
         "Excellent hosts it). "
-        + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "Codex"
+        + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "Codex" + " " + _PRODUCT_HELP_DISCLOSURE
     ),
 }
 
@@ -168,7 +178,7 @@ _WHAT_LEAVES = {
         "Answers from your Excellent Books go to the AI service you connected. The connector "
         "itself exchanges data from your Excellent Books only with that service and with your own "
         "Excellent Books server (run by Excellent if Excellent hosts it). "
-        + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "your AI"
+        + _CATALOGUE_AND_CONTROL + _LOCAL_USAGE + _KNOWLEDGE % "your AI" + " " + _PRODUCT_HELP_DISCLOSURE
     ),
     "hosted": (
         # Plain wording approved by Kaupo 2026-11-27 ("be more general for random customers").
@@ -178,7 +188,7 @@ _WHAT_LEAVES = {
         "do not use it for 30 days, you are signed out automatically. Tool requests "
         "from your connected AI provider and answers from your "
         "Excellent Books pass through the hosted connector; Claude at claude.ai is the AI client "
-        "it is tested with. " + _KNOWLEDGE % "your AI"
+        "it is tested with. " + _KNOWLEDGE % "your AI" + " " + _PRODUCT_HELP_DISCLOSURE
     ),
 }
 
@@ -201,7 +211,8 @@ _APP_DISCLOSURE_ET = {
         "küsimus jõuavad Excellentini. Selle teadmistebaasi otsing hoiab kasutusstatistika jaoks "
         "mälus viimast 1000 otsingufraasi koos aja ja võrguaadressiga, kust need tulid; selle "
         "serveri taaskäivitamisel need kaovad. Selle aruannete otsing ei säilita küsimusest "
-        "midagi. Selle veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu."
+        "midagi. Selle veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu. "
+        + PRODUCT_HELP_DISCLOSURE_ET
     ),
 }
 

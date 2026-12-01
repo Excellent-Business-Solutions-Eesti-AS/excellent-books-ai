@@ -216,7 +216,9 @@ _HOSTED_HELD = (
 _HOSTED_RECORDS = (
     "Excellent's server also keeps a usage line for each tool call, with the time, the tool, the "
     "outcome, how long it took, the connector version, the kind of AI app, the address of your "
-    "Excellent Books server and the connection label, and a line without connection details when "
+    "Excellent Books server, the connection label and what the call was about (a report or "
+    "register name, or the first help page product help found), and a line without connection "
+    "details when "
     "a change is prepared, approved, declined "
     "or expires. A cleanup of usage lines older than 90 days runs when the service starts and "
     "about every 24 hours; the log's size limit can remove lines sooner. To keep you signed "
@@ -324,7 +326,8 @@ _HOSTED_ET = "\n\n".join((
         'jõuavad Excellentini. Selle teadmistebaasi otsing hoiab kasutusstatistika jaoks mälus '
         'viimast 1000 otsingufraasi koos aja ja võrguaadressiga, kust need tulid; selle serveri '
         'taaskäivitamisel need kaovad. Selle aruannete otsing ei säilita küsimusest midagi. Selle'
-        ' veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu.'),
+        ' veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu. '
+        + claims.PRODUCT_HELP_DISCLOSURE_ET),
     (
         'Ühendus hoiab Teie Booksi ühenduse andmeid koos krüptitud MyStandardi '
         'sisselogimistõendiga, et Te püsiksite sisse logitud ka pärast taaskäivitust. '
@@ -336,7 +339,7 @@ _HOSTED_ET = "\n\n".join((
         'salvestama (üks kirje või mitu korraga), kirjutatakse Excellenti auditijälge alguserida.'
         ' See peab olema kirjas enne, kui midagi saadetakse. Lõpurida kirjutatakse võimaluse '
         'korral. Kinnitus, mis aegub enne salvestamist, jätab kasutuslogisse ainult arvu. Mõlemas'
-        ' reas on aeg, ühenduse silt, register, toiming, lühike kinnitusviide, kui kaua kinnitust'
+        ' reas on aeg, ühenduse nimetus, register, toiming, lühike kinnitusviide, kui kaua kinnitust'
         ' oodati ja kuidas kinnitaja sisse logis. Lõpureal võib lisaks olla tulemus, lühike '
         'põhjuskood, kirjete ja ridade arv, kirjutamise kestus ja see, kas laoseis muutus. Kui '
         'Excellent Books kinnitas numbrilise dokumendinumbri, on lõpureal ka see. Ridades ei ole '
@@ -345,13 +348,13 @@ _HOSTED_ET = "\n\n".join((
         'eemaldada varem. Excellent Books salvestab kirjutise Teie enda kasutaja all. Excellenti '
         'server hoiab ka iga tööriistakutse kohta kasutusrida: aeg, tööriist, tulemus, kui kaua '
         'see kestis, ühenduse versioon, tehisintellekti rakenduse liik, Teie Excellent Booksi '
-        'serveri aadress ja ühenduse silt. Lisaks '
+        'serveri aadress, ühenduse nimetus ning see, millega kutse tegeles (aruande või registri nimi või esimene abileht, mille tooteabi leidis). Lisaks '
         'tekib rida ilma ühenduse andmeteta, kui muudatus valmistatakse ette, kinnitatakse, '
         'lükatakse tagasi või see aegub. Üle 90 päeva vanuste kasutusridade puhastus käib teenuse'
         ' käivitamisel ja umbes iga 24 tunni järel; logi suuruse piir võib ridu eemaldada varem. '
         'Et Te püsiksite sisse logitud, salvestab ühendus sellega registreeritud tehisintellekti '
         'rakendused (nende nimed ja tagasipöördumisaadressid). Iga sisselogimise kohta salvestab '
-        'see sisselogimise aja, ühenduse sildi ning autoriseerimiskoodide ja tehisintellekti '
+        'see sisselogimise aja, ühenduse nimetuse ning autoriseerimiskoodide ja tehisintellekti '
         'rakenduse juurdepääsu- ja uuendustõendite sõrmejäljed. Aegunud autoriseerimiskoodid ja '
         'tehisintellekti rakenduse tõendite kirjed kustutatakse uute kirjete kirjutamisel. '
         'Registreeritud rakendused säilivad taaskäivitustel. Kui nimekiri on täis, võidakse '

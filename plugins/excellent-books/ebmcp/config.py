@@ -822,6 +822,8 @@ CATALOG_LOCAL_KEY = "EBMCP_CATALOG_LOCAL"
 DEFAULT_CATALOG_URL = "https://knowledge.excellent.ee/books/catalog.json"
 CONTROL_URL_KEY = "EBMCP_CONTROL_URL"
 DEFAULT_CONTROL_URL = "https://knowledge.excellent.ee/books/control.json"
+HELP_URL_KEY = "EBMCP_HELP_URL"
+DEFAULT_HELP_URL = "https://knowledge.excellent.ee/books/help"
 
 
 def _setting(key: str, env_file: Path | None) -> str:
@@ -834,6 +836,14 @@ def _setting(key: str, env_file: Path | None) -> str:
 
 def catalog_url(env_file: Path | None = None) -> str:
     return _setting(CATALOG_URL_KEY, env_file) or DEFAULT_CATALOG_URL
+
+
+def help_url(env_file: Path | None = None) -> str:
+    url = _setting(HELP_URL_KEY, env_file) or DEFAULT_HELP_URL
+    address = urlsplit(url)
+    if not url.startswith("https://") or not address.hostname:
+        raise ValueError("Product help requires an HTTPS URL.")
+    return url
 
 
 def register_fields_url(build: str) -> str:

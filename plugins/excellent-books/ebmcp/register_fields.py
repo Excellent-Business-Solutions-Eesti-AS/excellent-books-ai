@@ -23,6 +23,7 @@ POSITION, never by their words (`parse`).
 """
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -33,7 +34,7 @@ from pathlib import Path
 from typing import Optional
 from weakref import WeakKeyDictionary
 
-from . import config, control, erp_fields, remote_catalog
+from . import config, control, erp_fields, privacy, remote_catalog
 
 REPORT_ID = "TC/export-import-format"
 RUN_NAME = "ExpImpRn"           # the listing's run name: a crash sticks by run name, not only by id
@@ -63,6 +64,56 @@ CORE_REGISTERS = frozenset({"CUVc", "IVVc", "INVc"})
 # Measured on one build only: the demo's 1369 listing held 2,367 registers. A customer listing
 # under it is refetched once per process start (Task 22 gate, opus C N5).
 MIN_CACHED_REGISTERS = 1500
+
+
+
+SEARCH_LIMIT = 25
+
+
+def describe(registers: dict, register: str = "", search: str = "", *, standard: bool,
+             build: str | None = None) -> dict:
+    """describe_register's answer from a held listing: one register's fields with their types,
+    or the registers whose code or title holds `search`. Field names only, never record data;
+    registers this MCP refuses and fields named like a secret are left out (privacy)."""
+    source = ("the standard field listing for Books " + str(build) if standard
+              else "your own Excellent Books")
+    note = ("This is the standard listing: fields your company added are not in it."
+            if standard else "Read from your Excellent Books, including fields your company added.")
+    register = str(register or "").strip()
+    if register:
+        if privacy.is_blocked(register):
+            return privacy.refusal(register)
+        entry = registers.get(register)
+        if not isinstance(entry, dict):
+            allowed = [name for name in registers if not privacy.is_blocked(name)]
+            same = [name for name in allowed if name.lower() == register.lower()]
+            near = same + [name for name in difflib.get_close_matches(register, allowed, n=5)
+                           if name not in same]
+            near = near[:5]
+            return {"error": "unknown_register", "register": register, "did_you_mean": near,
+                    "why": "Excellent Books has no register by that code. Search by a word from "
+                           "its title with search=."}
+
+        def fields(names, types):
+            return [{"name": name, "type": types.get(name, "")} for name in names
+                    if not privacy.is_secret_field(name)]
+
+        return {"register": register, "title": entry.get("title", register),
+                "header": fields(entry.get("header", ()), entry.get("types") or {}),
+                "lines": fields(entry.get("lines", ()), entry.get("line_types") or {}),
+                "source": source, "note": note}
+    words = str(search or "").casefold().split()
+    if not words:
+        return {"error": "invalid_arguments",
+                "why": "Give register= (a code such as IVVc) or search= (a word from its title)."}
+    found = [{"register": name, "title": entry.get("title", name)}
+             for name, entry in registers.items()
+             if isinstance(entry, dict) and not privacy.is_blocked(name)
+             and all(word in (name + " " + str(entry.get("title", ""))).casefold() for word in words)]
+    found.sort(key=lambda hit: (len(hit["register"]), hit["register"]))
+    return {"registers": found[:SEARCH_LIMIT], "count": len(found),
+            "truncated": len(found) > SEARCH_LIMIT, "source": source,
+            "note": "Titles are in the language of the Books user this connector signs in as."}
 
 
 def forget() -> None:

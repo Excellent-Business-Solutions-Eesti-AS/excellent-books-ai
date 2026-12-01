@@ -170,6 +170,21 @@ class ClosedPlan:
         return "expired" if self.status == "approval_expired" else self.status
 
 
+@dataclass(frozen=True)
+class DonePlan(ClosedPlan):
+    """A finished hosted plan: its preview and write data are discarded, its outcome is kept so
+    a repeated apply_approved answers it instead of writing again (Kaupo, 2026-12-01)."""
+    outcome: dict
+    register: Optional[str]
+
+
+def plan_register(plan: Plan) -> Optional[str]:
+    """The register a plan writes, for the HR gate and the result's privacy notices."""
+    return plan.payload.get("register") or {
+        "items": "INVc", "contacts": "CUVc", "goods_receipt": "PUVc"
+    }.get(plan.envelope.kind)
+
+
 _APPROVED_KEY = object()
 
 
@@ -422,9 +437,13 @@ class PlanStore:
                 raise NotApproved("Only an executing plan can finish.")
             if plan._approval_id != approved.approval_id:
                 raise NotApproved("This approval does not belong to the executing plan.")
-            self._plans[plan.plan_id] = replace(plan, state="done", outcome=deepcopy(outcome))
+            self._plans[plan.plan_id] = self._done_plan(plan, deepcopy(outcome))
             self._after_finish(plan, outcome)
             self._changed.notify_all()
+
+    def _done_plan(self, plan: Plan, outcome: dict) -> Plan | DonePlan:
+        """Called with the lock held: what a finished plan keeps (hosted: the outcome only)."""
+        return replace(plan, state="done", outcome=outcome)
 
     def _after_finish(self, plan: Plan, outcome: dict) -> None:
         """A local store may release write evidence after saving the outcome."""

@@ -539,6 +539,13 @@ def loaded() -> Optional[Catalogue]:
     return held if held is not None and control.catalogue_allowed(held.sha256, fetch=False) else None
 
 
+def held() -> Optional[Catalogue]:
+    """The catalogue in memory now, without a fetch, a swap or a control check (the usage log's
+    subject check: only ids the catalogue knows are logged)."""
+    with _lock:
+        return _held
+
+
 def current() -> Optional[Catalogue]:
     """Swap between calls when control changes; keep only an allowed catalogue.
 

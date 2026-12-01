@@ -1,0 +1,62 @@
+"""The product_help tool's one outbound call: Excellent's public help search.
+
+It POSTs the question to Excellent's knowledge server (never to Books, never a GET: a question in a
+URL would land in a web server's access log). The answer keeps only public https pages.
+"""
+import json
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from . import config as config_mod
+
+MAX_BYTES = 256 * 1024
+FIELDS = ("title", "url", "source", "language", "snippet")
+UNAVAILABLE = "Excellent's product help could not be reached. Try again later."
+NOTE = ("These are Excellent's public help pages: cite the url. A page tagged [DISCONTINUED: ...] "
+        "describes a product that is no longer sold, never a current solution; [mentions "
+        "discontinued: ...] only names one.")
+
+
+class _NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None     # a redirect must not carry the question to another address
+
+
+OPENER = build_opener(_NoRedirects)
+
+
+def search(question: str, language: str) -> dict:
+    try:
+        url = config_mod.help_url()
+        if not urlsplit(url).hostname:
+            raise ValueError("no host")
+        body = json.dumps({"q": question, "lang": language, "max": 5}).encode("utf-8")
+        request = Request(url, data=body, method="POST", headers={
+            "Accept": "application/json", "Content-Type": "application/json"})
+        with OPENER.open(request, timeout=10) as response:
+            if response.status != 200:
+                raise ValueError("status")
+            raw = response.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("size")
+        hits = json.loads(raw)["results"]
+        if not isinstance(hits, list):
+            raise ValueError("results")
+        results = []
+        for hit in hits:
+            link = hit["url"]
+            if not isinstance(link, str) or not link.startswith("https://"):
+                continue
+            result = {name: hit[name] for name in FIELDS}
+            if not all(isinstance(value, str) for value in result.values()):
+                raise ValueError("result")
+            if isinstance(hit.get("tag"), str):
+                result["tag"] = hit["tag"]
+            results.append(result)
+    except Exception:
+        # HTTP and parsing errors can carry the question or the server's own text.
+        return {"error": "help_unavailable", "why": UNAVAILABLE}
+    answer = {"results": results, "note": NOTE}
+    if results:
+        answer["first_url"] = results[0]["url"]
+    return answer

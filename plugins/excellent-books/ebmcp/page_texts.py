@@ -45,6 +45,7 @@ _HOSTED_EN = {
     "hosted_preview_until": "Preview valid until",
     "hosted_approval_until": "Approval valid until",
     "hosted_approved": "Approved. Go back to the chat to continue.",
+    "hosted_done": "Done. The result is in the chat.",
     "hosted_approval_expired": "The approval expired. Nothing was written. Make a new preview.",
     # Opus review of 45f, N6: a restart loses every plan, so it says to prepare it again.
     "hosted_draining": "The service is restarting. If you already approved this change, check "
@@ -94,6 +95,7 @@ _HOSTED_ET = {
     "hosted_preview_until": "Eelvaade kehtib kuni",
     "hosted_approval_until": "Kinnitus kehtib kuni",
     "hosted_approved": "Kinnitatud. Jätkamiseks minge tagasi vestlusse.",
+    "hosted_done": "Valmis. Tulemust näete vestluses.",
     "hosted_approval_expired": "Kinnitus aegus. Midagi ei salvestatud. Koostage uus eelvaade.",
     "hosted_draining": "Teenus taaskäivitub. Kui olete selle muudatuse juba kinnitanud, "
                        "kontrollige kõigepealt Excellent Booksi. Kui teenus töötab jälle, logige "
