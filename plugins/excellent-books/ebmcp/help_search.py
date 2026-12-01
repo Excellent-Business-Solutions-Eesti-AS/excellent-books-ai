@@ -4,14 +4,17 @@ It POSTs the question to Excellent's knowledge server (never to Books, never a G
 URL would land in a web server's access log). The answer keeps only public https pages.
 """
 import json
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import config as config_mod
 
 MAX_BYTES = 256 * 1024
+MAX_QUESTION = 300        # the help server's own limit (knowledge server.py /books/help)
 FIELDS = ("title", "url", "source", "language", "snippet")
 UNAVAILABLE = "Excellent's product help could not be reached. Try again later."
+BUSY = "Excellent's product help is busy right now. Try again in a minute."
 NOTE = ("These are Excellent's public help pages: cite the url. A page tagged [DISCONTINUED: ...] "
         "describes a product that is no longer sold, never a current solution; [mentions "
         "discontinued: ...] only names one.")
@@ -53,6 +56,11 @@ def search(question: str, language: str) -> dict:
             if isinstance(hit.get("tag"), str):
                 result["tag"] = hit["tag"]
             results.append(result)
+    except HTTPError as exc:
+        # Only the status is used: the body can carry the question or the server's own text.
+        if exc.code == 429:
+            return {"error": "help_busy", "why": BUSY}
+        return {"error": "help_unavailable", "why": UNAVAILABLE}
     except Exception:
         # HTTP and parsing errors can carry the question or the server's own text.
         return {"error": "help_unavailable", "why": UNAVAILABLE}

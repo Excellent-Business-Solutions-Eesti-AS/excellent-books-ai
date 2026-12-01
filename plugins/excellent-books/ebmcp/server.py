@@ -1652,6 +1652,10 @@ async def product_help(question: str, language: str = "") -> dict:
     """Search Excellent's public help pages (manuals, FAQ, excellent.ee). Keep customer data out of the question."""
     if credentials.contains_config(question) or credentials.contains_config(language):
         return _config_refusal("product_help")
+    if not isinstance(question, str) or not 0 < len(question.strip()) <= help_search.MAX_QUESTION:
+        # Before the allowance: the help server refuses these anyway (Astra review 2026-12-02).
+        return {"error": "invalid_arguments",
+                "why": "Ask product help in 1 to %d characters." % help_search.MAX_QUESTION}
     if _hosted():
         try:
             connection = _caller_connection()
@@ -1669,7 +1673,7 @@ async def product_help(question: str, language: str = "") -> dict:
 
     if language not in ("et", "en", "lv", "ru", "all"):
         language = "all"
-    return await asyncio.to_thread(help_search.search, question, language)
+    return await asyncio.to_thread(help_search.search, question.strip(), language)   # as checked
 
 
 @_desktop_read

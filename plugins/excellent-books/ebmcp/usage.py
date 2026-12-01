@@ -97,9 +97,11 @@ def _short_scalar(value) -> bool:
 
 # What a call was about, never what a person typed (Kaupo, 2026-12-01: where users get stuck): a
 # catalogue report id, a register code, or the public help page product_help found first.
-_SUBJECT = re.compile(r"[A-Za-z]{1,16}/[a-z0-9][a-z0-9-]{0,80}"
+# A report id (module part may hold digits: AT2/...), a register code, or a public page; a page may
+# carry a video id (?v=...) and no other query text (Astra review 2026-12-02).
+_SUBJECT = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}/[a-z0-9][a-z0-9-]{0,80}"
                       r"|[A-Z][A-Za-z0-9]{0,24}(?:Vc|Block)"
-                      r"|https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~%/+-]*)?")
+                      r"|https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~%/+-]*)?(?:\?v=[A-Za-z0-9_-]{1,32})?")
 
 
 def valid_subject(value) -> bool:

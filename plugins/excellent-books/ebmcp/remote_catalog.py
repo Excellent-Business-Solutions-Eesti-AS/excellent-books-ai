@@ -541,9 +541,10 @@ def loaded() -> Optional[Catalogue]:
 
 def held() -> Optional[Catalogue]:
     """The catalogue in memory now, without a fetch, a swap or a control check (the usage log's
-    subject check: only ids the catalogue knows are logged)."""
-    with _lock:
-        return _held
+    subject check: only ids the catalogue knows are logged). No lock: it runs on the event loop,
+    and current() holds the lock through a download (Astra review 2026-12-02); reading one
+    reference is atomic."""
+    return _held
 
 
 def current() -> Optional[Catalogue]:

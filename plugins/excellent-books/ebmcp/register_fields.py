@@ -91,8 +91,9 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
                            if name not in same]
             near = near[:5]
             return {"error": "unknown_register", "register": register, "did_you_mean": near,
-                    "why": "Excellent Books has no register by that code. Search by a word from "
-                           "its title with search=."}
+                    "why": "That code is not in " + ("the standard field listing"
+                           if standard else "this Excellent Books' field listing") +
+                           ". Check the spelling, or search by a word from its title with search=."}
 
         def fields(names, types):
             return [{"name": name, "type": types.get(name, "")} for name in names
@@ -113,7 +114,8 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
     found.sort(key=lambda hit: (len(hit["register"]), hit["register"]))
     return {"registers": found[:SEARCH_LIMIT], "count": len(found),
             "truncated": len(found) > SEARCH_LIMIT, "source": source,
-            "note": "Titles are in the language of the Books user this connector signs in as."}
+            "note": ("Titles are in Estonian (the standard listing was read in Estonian); search also matches codes." if standard else
+                     "Titles are in the language of the Books user this connector signs in as.")}
 
 
 def forget() -> None:
