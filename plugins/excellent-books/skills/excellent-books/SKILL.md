@@ -7,8 +7,8 @@ description: Answer questions about the person's own Excellent Books data (sales
 
 Use the Excellent Books tools whenever the person asks about their own company's data in
 Excellent Books: invoices, open receivables or payables, customers, suppliers, items, stock,
-the ledger, VAT, a document by its number, or a change they want made in Books. For how Books
-works (menus, settings, manuals), use the Excellent Knowledge tools if they are connected.
+the ledger, VAT, a document by its number, or a change they want made in Books. Use
+`find_report` to look up reports.
 
 ## Before the first answer
 

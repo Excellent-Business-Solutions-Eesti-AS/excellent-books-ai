@@ -27,7 +27,7 @@ Before you sign in:
 3. Tick the personal data box (required). The HR and payroll tick is a separate choice on the same page. The writing tick appears only where Excellent has switched hosted writing on: your tick decides whether your connection can write. One switch covers every kind of write. A supplier payment is saved only as a draft: the AI cannot order it or send it to the bank.
 4. To read the personal data text again, or to change the HR, writing or chat approval choice, first tell your AI: “Sign me out of Excellent Books.” Then disconnect the connector in your AI client and connect it again: the sign-in page asks again. A new sign-in makes a new connection, and the old one keeps its choices until it is signed out. If you already removed the connector, withdraw the access in MyStandard.
 
-The AI sees four tools with hosted writing switched off and nine with it switched on. Without your own writing tick, your connection cannot use the write tools. Some reports do not run on this connection, on some Books versions none do: the AI then says so and can try to answer from your registers instead.
+The AI sees five tools with hosted writing switched off and ten with it switched on. Without your own writing tick, your connection cannot use the write tools. Some reports do not run on this connection, on some Books versions none do: the AI then says so and can try to answer from your registers instead.
 
 Use the Claude Desktop extension on your computer and the hosted connector on your phone. If both are available in Claude Desktop, switch off the one you are not using in that chat.
 
@@ -94,7 +94,7 @@ The connector works as the Excellent Books user saved on the Connect Excellent B
 
 Answers from your Excellent Books go to Claude (Anthropic) through Claude Desktop. The connector itself exchanges data from your Excellent Books only with Claude and with your own Excellent Books server (run by Excellent if Excellent hosts it). The connector asks Excellent's server for its report catalogue and a small control file. Those requests carry no data from your Excellent Books; Excellent's server sees the usual request details, such as the network address they came from. The connector's own usage log (which tool ran, when, how long it took, whether it worked, the connector and Books versions and the kind of AI app) stays on this computer. If you also add the Excellent Knowledge connector, Claude can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words.
 
-You cannot see which of the two searches the AI used. If a question must not reach Excellent, switch the Excellent Knowledge connector off in Claude before you ask it; the AI can then still read your registers, but cannot look a report up. A file you attach to the chat, such as a supplier's delivery note, goes to Claude whether writing is on or off.
+You cannot see which of the two searches the AI used. If a question must not reach Excellent, switch the Excellent Knowledge connector off in Claude before you ask it. A file you attach to the chat, such as a supplier's delivery note, goes to Claude whether writing is on or off.
 
 ### Writing to Excellent Books from Claude Desktop
 
@@ -132,7 +132,7 @@ Examples:
 - What is our stock worth?
 - How much did we sell to this customer in September?
 
-Ask in any language. The AI finds the right report or register itself, through the free Excellent Knowledge connector (https://knowledge.excellent.ee/mcp): add it too, or the AI can read your registers but cannot look a report up. If an answer looks like it came from the wrong report, ask again and name what you want.
+Ask in any language. The connector finds the right report or register itself. If an answer looks like it came from the wrong report, ask again and name what you want.
 
 With several companies, the AI names the company in every answer or, if your question leaves it open, lists the configured names and asks which one you mean.
 

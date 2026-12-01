@@ -61,7 +61,7 @@ Examples:
 - What is our stock worth?
 - How much did we sell to this customer in September?
 
-Ask in any language. The AI finds the right report or register itself, through the free Excellent Knowledge connector (https://knowledge.excellent.ee/mcp): add it too, or the AI can read your registers but cannot look a report up. If an answer looks like it came from the wrong report, ask again and name what you want.
+Ask in any language. The connector finds the right report or register itself. If an answer looks like it came from the wrong report, ask again and name what you want.
 
 ## Whose rights apply
 
@@ -75,7 +75,7 @@ The connector works as the Excellent Books user saved on its Connect Excellent B
 
 Answers from your Excellent Books go to the AI service you use. The connector itself exchanges data from your Excellent Books only with that service and with your own Excellent Books server (run by Excellent if Excellent hosts it). The connector asks Excellent's server for its report catalogue and a small control file. Those requests carry no data from your Excellent Books; Excellent's server sees the usual request details, such as the network address they came from. The connector's own usage log (which tool ran, when, how long it took, whether it worked, the connector and Books versions and the kind of AI app) stays on this computer. If you also add the Excellent Knowledge connector, your AI can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words.
 
-You cannot see which of the two searches the AI used. If a question must not reach Excellent, switch the Excellent Knowledge connector off in your AI app before you ask it; the AI can then still read your registers, but cannot look a report up. A file you attach to the chat, such as a supplier's delivery note, goes to your AI service whether writing is on or off.
+You cannot see which of the two searches the AI used. If a question must not reach Excellent, switch the Excellent Knowledge connector off in your AI app before you ask it. A file you attach to the chat, such as a supplier's delivery note, goes to your AI service whether writing is on or off.
 
 ## Writing to Excellent Books
 

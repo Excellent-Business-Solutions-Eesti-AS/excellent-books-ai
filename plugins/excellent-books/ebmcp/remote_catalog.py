@@ -86,11 +86,11 @@ NOT_SENT = ("sources", "flag_effects", "verified_history", "last_run", "note", "
 VERIFIED_SENT = ("spec", "seconds")
 
 UNAVAILABLE = (
-    "This connector has no report catalogue: it reads it from the Excellent Knowledge server "
+    "This connector has no report catalogue: it downloads it from the configured catalogue server "
     "(%s) when it starts, and could neither reach it nor find a saved copy on this computer. "
     "Without the catalogue it cannot tell which reports are safe to run on this ERP, so it runs "
     "none and reads no register. Tell the person to check that this computer can reach "
-    "knowledge.excellent.ee and restart the connector. Do not retry the call."
+    "that server and restart the connector. Do not retry the call."
 )
 
 
@@ -531,6 +531,14 @@ def _load() -> Optional[Catalogue]:
     return held
 
 
+def loaded() -> Optional[Catalogue]:
+    """Return the usable in-memory copy, without fetching a catalogue or control file."""
+    from . import control
+
+    held = _held
+    return held if held is not None and control.catalogue_allowed(held.sha256, fetch=False) else None
+
+
 def current() -> Optional[Catalogue]:
     """Swap between calls when control changes; keep only an allowed catalogue.
 
@@ -599,7 +607,7 @@ def unavailable(**extra) -> dict:
 
 
 CACHE_NOTE = ("Report catalogue: a copy saved on this computer (version %s, %s old), because the "
-              "Excellent Knowledge server could not be reached at start; restarting the connector "
+              "catalogue server could not be reached at start; restarting the connector "
               "once it can be reached brings the latest.")
 
 

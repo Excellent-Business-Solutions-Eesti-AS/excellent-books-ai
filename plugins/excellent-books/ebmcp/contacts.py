@@ -1,41 +1,30 @@
 """Creating a contact — a supplier a delivery arrived from, or a customer, that Books does not
 have yet.
 
-**`CUVc` is not `INVc`.** The contact register carries `BirthDate`, `BirthPlace`, `Birthday`,
-`BirthCountry`, `Person` and `Ethnicity`, and on an Estonian private person `RegNr1` is where the
-**isikukood** goes. Until 2026-10-04 this tool created companies only (Kaupo, 2026-09-16); since
-then a private person too — personal data is the customer's own GDPR decision, taken at install
-(ebmcp/privacy.py). What stays, in `build_fields` so there is one place to read:
-
 1. `CustType` says the kind: 0 a company (the default), 1 a private person when `type` asks for
    one; anything else is refused. (Until 2026-10-01 this pinned `CUType` to 1, believing it meant
    "company". CUType is the Customer checkbox and VEType the Supplier one — Kaupo, and the ERP's
    own code agrees.)
-2. Fields are an **allowlist**. Anything not on it is refused BY NAME — never silently dropped,
-   because silence looks like acceptance and nobody would find out until they opened Books.
+2. Both types share a field allowlist. Unsupported fields are refused by name.
 
 The mechanics are the goods receipt's: form-urlencoded `set_field.`, spaces as `%20` not `+`,
 and the result verified by reading the record back rather than by trusting the reply.
 """
 from __future__ import annotations
 
-import datetime
 import hashlib
 import json
-import re
 import urllib.parse
 from typing import Optional
 
 from . import approval, audit, changes, control, erp, privacy, unfinished_write, write_outcome
 
-# What a caller may set, and the ERP field each one reaches. A private person's own fields since
-# 2026-10-04 (each set on :4455 and read back that day; BirthDate takes ISO).
+# What a caller may set, and the ERP field each one reaches.
 ALLOWED = {
     "code": "Code",
     "name": "Name",
     "vat_number": "VATNr",
     "registration_number": "RegNr1",
-    "personal_code": "RegNr1",
     "address": "InvAddr0",
     "address2": "InvAddr1",
     "city": "InvAddr2",
@@ -48,11 +37,6 @@ ALLOWED = {
     "website": "wwwAddr",
     "comment": "Comment",
     "contact_person": "Person",
-    "birth_date": "BirthDate",
-    "birthday": "Birthday",
-    "birth_place": "BirthPlace",
-    "birth_country": "BirthCountry",
-    "ethnicity": "Ethnicity",
 }
 
 # The role follows the use case (Kaupo, 2026-10-01): the purchase side — a goods receipt, a
@@ -93,6 +77,14 @@ def _clean(value) -> str:
     return str(value or "").strip()
 
 
+def _check_fields(contact: dict) -> None:
+    unknown = sorted(set(contact) - ALLOWED.keys() - {"type", "role"})
+    if unknown:
+        raise ContactError("This connector does not set %s on a contact. "
+                           "Enter that information in Excellent Books."
+                           % ", ".join(repr(key) for key in unknown))
+
+
 def build_fields(contact: dict) -> list:
     """The `set_field.` pairs, in order, or a refusal naming what was wrong.
 
@@ -100,6 +92,7 @@ def build_fields(contact: dict) -> list:
     identity is established before anything is hung off it.
     """
     contact = dict(contact or {})
+    _check_fields(contact)
 
     wanted_type = _clean(contact.pop("type", "")).casefold()
     if wanted_type not in KINDS:
@@ -108,26 +101,15 @@ def build_fields(contact: dict) -> list:
 
     role = _role(contact.pop("role", ""))
 
-    unknown = [key for key in contact if key not in ALLOWED]
-    if unknown:
-        raise ContactError(
-            "This connector does not set %s on a contact. It writes only: %s. Anything else is "
-            "set in Excellent Books, where somebody can see what they are agreeing to."
-            % (", ".join(repr(u) for u in sorted(unknown)), ", ".join(sorted(ALLOWED))))
     for key, value in contact.items():
         if changes.has_control(value):
             raise ContactError(changes.CONTROL_REFUSAL % key)
-
-    if _clean(contact.get("registration_number")) and _clean(contact.get("personal_code")):
-        raise ContactError("registration_number and personal_code are the same field (RegNr1): "
-                           "give the one that fits the contact.")
 
     code, name = _clean(contact.get("code")), _clean(contact.get("name"))
     if not code:
         raise ContactError("A contact needs a code. Propose one and let the person confirm it.")
     if not name:
         raise ContactError("A contact needs a name.")
-    _check_birth_dates(contact)
 
     fields = [("set_field.Code", code), ("set_field.Name", name),
               ("set_field.CustType", kind),
@@ -141,38 +123,6 @@ def build_fields(contact: dict) -> list:
         if value:
             fields.append(("set_field.%s" % ALLOWED[key], value))
     return fields
-
-
-_ISO_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
-_MONTH_DAY = re.compile(r"(\d{2})/(\d{2})")
-
-
-def _real_date(year: int, month: int, day: int) -> bool:
-    try:
-        datetime.date(year, month, day)
-    except ValueError:
-        return False
-    return True
-
-
-def _check_birth_dates(contact: dict) -> None:
-    """Opus review 10-04, M4: a wrongly formed date can be stored as ANOTHER date at HTTP 200
-    (measured on report specs; CLAUDE.md), so the form is checked before anything is sent.
-    BirthDate takes ISO (measured on :4455, 10-04); Birthday is the month and day, MM/DD."""
-    birth_date, birthday = _clean(contact.get("birth_date")), _clean(contact.get("birthday"))
-    found = _ISO_DATE.fullmatch(birth_date)
-    if birth_date and not (found and _real_date(*map(int, found.groups()))):
-        raise ContactError("birth_date is a date as YYYY-MM-DD (1976-05-03 for 3 May 1976), not "
-                           "%r. Ask the person rather than guessing the order." % birth_date)
-    found = _MONTH_DAY.fullmatch(birthday)
-    # 2000 is a leap year, so 02/29 is a birthday.
-    if birthday and not (found and _real_date(2000, *map(int, found.groups()))):
-        raise ContactError("birthday is the month and day as MM/DD (05/03 for 3 May), not %r. "
-                           "Ask the person rather than guessing the order." % birthday)
-
-
-# What the read-back compares besides the kind and the role (review M4).
-BIRTH_FIELDS = ("BirthDate", "Birthday")
 
 
 def _role(value) -> str:
@@ -199,15 +149,12 @@ def build_body(contact: dict) -> bytes:
 FIELDS = ("Code", "Name", "VATNr", "RegNr1", "RegNr2", "CUType", "VEType", "CustType")
 
 
-def fetch(session, timeout: float = TIMEOUT, extra: tuple = ()) -> list:
+def fetch(session, timeout: float = TIMEOUT) -> list:
     """The contact list, trimmed. No `range` — a WIDE ranged read of a register on this ERP has
-    been measured returning a different count on identical calls. `extra`: more fields to
-    read, for a read-back that compares them."""
+    been measured returning a different count on identical calls."""
     check_register("CUVc")
-    if privacy.secret_fields(extra):
-        raise ContactError("Secret fields cannot be read on a contact.")
     response = session.rest_get("/CUVc", timeout=timeout, sort="Code",
-                                fields=",".join(FIELDS + tuple(extra)))
+                                fields=",".join(FIELDS))
     return _records(response, "The contact list")
 
 
@@ -241,11 +188,9 @@ def _fingerprint(value) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _preview_fields(contact, pairs):
+def _preview_fields(pairs):
     # Include defaults and the explicitly cleared opposite role, not just supplied values.
-    names = {v: k for k, v in ALLOWED.items() if k != "personal_code"}
-    if _clean(contact.get("personal_code")):
-        names["RegNr1"] = "personal_code"
+    names = {v: k for k, v in ALLOWED.items()}
     names.update({"CustType": "type", **{v: k for k, v in ROLES.items()}})
     # Review L5: a private person's name and registration number are personal data too.
     person = ("set_field.CustType", "1") in pairs
@@ -253,7 +198,7 @@ def _preview_fields(contact, pairs):
     for field, value in pairs:
         field = field.split(".", 1)[1]
         key = names[field]
-        personal = (key == "personal_code" or field.casefold() in privacy.PEOPLE_FIELDS
+        personal = (field.casefold() in privacy.PEOPLE_FIELDS
                     or (person and key in ("name", "registration_number")))
         if field == "CustType":
             value = "person" if value == "1" else "company"
@@ -274,17 +219,15 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
         raise InvalidBatch("%d contacts is more than this tool will create at once."
                            % len(new_contacts))
 
+    new_contacts = [dict(contact or {}) for contact in new_contacts]
+    for contact in new_contacts:
+        _check_fields(contact)
     existing = {_clean(c.get("Code")): c for c in fetch(session, timeout)}
     # Validate the entire batch before issuing any plan.
     entries, shown, writes, refused, already, before = [], [], [], [], [], {}
     reserved, roles_planned = set(existing), set()
     base_path = urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/") + "/CUVc"
     for contact in new_contacts:
-        contact = dict(contact or {})
-        unknown = sorted(set(contact) - set(ALLOWED) - {"type", "role"})
-        if unknown:
-            raise ContactError("This connector does not set %s on a contact." %
-                               ", ".join(repr(key) for key in unknown))
         code, role = _clean(contact.get("code")), role_only(contact)
         if changes.has_control(code):     # role-only codes skipped the field check (Sol, dcd94b9)
             raise ContactError(changes.CONTROL_REFUSAL % "code")
@@ -318,13 +261,13 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
                 pairs, quote_via=urllib.parse.quote))
             summary = {"code": code, "name": _clean(contact.get("name"))}
             wanted = {f.split(".", 1)[1]: v for f, v in pairs
-                      if f.split(".", 1)[1] in ("CustType", "VEType", "CUType") + BIRTH_FIELDS}
+                      if f.split(".", 1)[1] in ("CustType", "VEType", "CUType")}
             wanted["Name"] = summary["name"]       # review L2: read back by name, not code alone
         if privacy.secret_fields(f.split(".", 1)[1] for f, _ in pairs):
             raise ContactError("Secret fields cannot be set on a contact.")
         writes.append(write)
         entries.append({"summary": summary, "role": role, "wanted": wanted})
-        shown.append(dict(summary, fields=_preview_fields(contact, pairs)))
+        shown.append(dict(summary, fields=_preview_fields(pairs)))
 
     preview = {"status": "planned" if writes else "nothing_to_plan", "contacts": shown,
                "refused": refused, "already": already,
@@ -463,10 +406,9 @@ def execute(session, approved: approval.Approved, plan: approval.Plan, still_all
             own_roles.setdefault(code, {}).update(entry["wanted"])
 
     if sent and not connection_lost:
-        extra = tuple(f for f in BIRTH_FIELDS if any(f in entries[i]["wanted"] for i in sent))
         try:
             with erp.desktop_batch_read_back():
-                after = {_clean(c.get("Code")): c for c in fetch(session, timeout, extra)}
+                after = {_clean(c.get("Code")): c for c in fetch(session, timeout)}
         except Exception:
             # Review M1: an unread result is unverified and nothing more.
             for i in sent:
@@ -507,8 +449,8 @@ def execute(session, approved: approval.Approved, plan: approval.Plan, still_all
     if already:
         result["note"] += " Those in already had the role; nothing was written to them."
     if unflagged:
-        result["note"] += (" Those in flags_not_set exist but were stored without the kind, "
-                           "role or birth date asked for; set it in Excellent Books before using "
+        result["note"] += (" Those in flags_not_set exist but were stored without the kind "
+                           "or role asked for; set it in Excellent Books before using "
                            "them.")
     return result
 
@@ -519,9 +461,8 @@ CONTACT_BUCKETS = ("created", "refused", "not_found_after_create", "roles_added"
 
 def _judge(out, index: int, entry: dict, after: dict, lost: bool, said) -> None:
     """The one bucket of a write whose read-back worked. A create must show its code AND name
-    (review L2, write_outcome.judge_create), then the kind, the role and a birth date: a
-    supplier stored without its Supplier flag, or a person with another birth date, is not the
-    contact the person approved. A role checks only its own flag (Sol re-check MUST 5)."""
+    (review L2, write_outcome.judge_create), then the kind and role flags. A role checks only
+    its own flag (Sol re-check MUST 5)."""
     summary, role = entry["summary"], entry["role"]
     stored = after.get(summary["code"])
     if not role:

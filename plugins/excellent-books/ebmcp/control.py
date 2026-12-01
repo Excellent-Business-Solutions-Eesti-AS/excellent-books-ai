@@ -600,10 +600,11 @@ BOOKS_SERVER = "your Excellent Books server"
 def _unavailable() -> dict:
     # The two addresses the connector reaches (plan Review Focus 5); the server names the
     # configured Books server's host in place of BOOKS_SERVER when it knows it.
+    address = remote_catalog._where(config.control_url())
     return {"error": "control_unavailable", "why":
             "Cannot confirm that this connector is still allowed to use Books. Check this "
-            "computer's internet connection, and that it may reach knowledge.excellent.ee and "
-            "%s." % BOOKS_SERVER}
+            "computer's connection to the control-file server (%s) and to %s."
+            % (address, BOOKS_SERVER)}
 
 
 def _gate(lease: int) -> Optional[dict]:
@@ -651,8 +652,9 @@ def may_write(hosted: bool = False, fetch: bool = True) -> Optional[dict]:
         return None
 
 
-def catalogue_allowed(sha256: str) -> bool:
-    _catch_up()
+def catalogue_allowed(sha256: str, *, fetch: bool = True) -> bool:
+    if fetch:
+        _catch_up()
     with _lock:
         return _gate(READ_LEASE) is None and sha256 in _held.catalogue_hashes
 

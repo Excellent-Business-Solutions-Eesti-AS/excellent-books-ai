@@ -399,6 +399,24 @@ def _unticked(value) -> bool:
     return str(value).strip().lower() in ("", "0", "false", "no", "off")
 
 
+def check_available_fields(doc: dict, given: dict, allowed) -> None:
+    """Refuse required or supplied fields that the caller's Books build lacks."""
+    lacking = lacks_required(doc, allowed)
+    if lacking:
+        raise SpecError(REQUIRED_NOT_ON_THIS_ERP % ", ".join(lacking))
+    if allowed is not None:
+        absent = sorted(k for k in given if k not in allowed)
+        if absent:
+            declared = doc.get("spec") or {}
+            # What this ERP has that the catalogue lacks is said too: a renamed field shows up
+            # here as one missing and one extra (opus review 04.10, N7).
+            extra = sorted(set(allowed) - set(declared))
+            raise SpecError(NOT_ON_THIS_ERP % (", ".join(absent),
+                                               ", ".join(sorted(set(declared) & set(allowed)))
+                                               or "no fields")
+                            + (ALSO_ON_THIS_ERP % ", ".join(extra) if extra else ""))
+
+
 def build_spec(doc: dict, given: dict, date_format=None, allowed=None) -> dict:
     """The spec to send, cast to the types the window declares.
 
@@ -415,19 +433,7 @@ def build_spec(doc: dict, given: dict, date_format=None, allowed=None) -> dict:
     """
     declared = doc.get("spec") or {}
     check_given(doc, given)
-    lacking = lacks_required(doc, allowed)
-    if lacking:
-        raise SpecError(REQUIRED_NOT_ON_THIS_ERP % ", ".join(lacking))
-    if allowed is not None:
-        absent = sorted(k for k in given if k not in allowed)
-        if absent:
-            # What this ERP has that the catalogue lacks is said too: a renamed field shows up
-            # here as one missing and one extra (opus review 04.10, N7).
-            extra = sorted(set(allowed) - set(declared))
-            raise SpecError(NOT_ON_THIS_ERP % (", ".join(absent),
-                                               ", ".join(sorted(set(declared) & set(allowed)))
-                                               or "no fields")
-                            + (ALSO_ON_THIS_ERP % ", ".join(extra) if extra else ""))
+    check_available_fields(doc, given, allowed)
 
     # The client's window defaults (Kaupo, 2026-10-03): the hook that ticks them when the window
     # opens never runs over the API, so they are sent unless the caller set the field — never a
@@ -957,6 +963,19 @@ def _drop_log_read(session) -> None:
         pass
 
 
+def field_refusal(doc, session, spec, allowed):
+    """Refuse when the customer's own ERP cannot confirm the report's fields."""
+    # A Books-window entry off its checked builds is refused with no fields given too.
+    if allowed is None and (spec or off_its_build(doc, session)):
+        return unverified(doc, spec, session)
+    return None
+
+
+def dispatch_refusal(doc, session):
+    """A stop or a new build can change eligibility while the fields are being read."""
+    return control.report_dispatch(doc) or log_refusal(doc, session) or crash_refusal(doc, session)
+
+
 def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
          where: Optional[dict] = None, sums: Optional[list] = None,
          group_by: Optional[str] = None, max_rows: int = 200,
@@ -995,10 +1014,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         checked_on = getattr(session, "system_version", None)
         if seen is not None:
             seen["allowed"] = allowed
-        # A Books-window entry off its checked builds is refused with no fields given too: its
-        # text says to run it in Books (Task 22 gate, Sol SHOULD).
-        if allowed is None and (spec or off_its_build(doc, session)):
-            return unverified(doc, spec or {}, session)
+        if refused := field_refusal(doc, session, spec or {}, allowed):
+            return refused
         # The ERP's date format is read only if a date needs it, after every refusal above.
         sent = build_spec(doc, spec, date_format=lambda: dates.erp_format(session), allowed=allowed)
     except SpecError as exc:
@@ -1054,8 +1071,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                 "why": VERSION_CHANGED % (version_text(checked_on), version_text(now_on))}
     # The report's own stops again, right before it goes out: one may have arrived while the
     # fields were read (review 2026-11-18, MUST 2).
-    stopped = (control.report_dispatch(doc) or log_refusal(doc, session)
-               or crash_refusal(doc, session))
+    stopped = dispatch_refusal(doc, session)
     if stopped:
         _drop_log_read(session)
         return stopped

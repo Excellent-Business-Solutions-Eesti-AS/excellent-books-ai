@@ -5,8 +5,7 @@ report or register, runs it in your Excellent Books and passes the answer to the
 your own Excellent Books user, so it sees only what your user may see. INSTALL.md, one folder up,
 has the install steps.
 
-**Add the free Excellent Knowledge connector alongside it:** `https://knowledge.excellent.ee/mcp`.
-The AI finds reports there; without it, the AI can read your registers but cannot look a report up.
+How Excellent Books works: add the free Excellent Knowledge connector, https://knowledge.excellent.ee/mcp
 What you ask can reach Excellent through it, with data from your Excellent Books: see "What leaves
 your computer" before you add it.
 

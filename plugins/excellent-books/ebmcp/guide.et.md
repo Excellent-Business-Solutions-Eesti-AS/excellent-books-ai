@@ -27,7 +27,7 @@ Enne sisselogimist:
 3. Märkige isikuandmete ruut (kohustuslik). Personali- ja palgaandmete ruut on samal lehel eraldi valik. Salvestamise ruut on näha ainult seal, kus Excellent on majutatud salvestamise sisse lülitanud: Teie märge otsustab, kas Teie ühendus võib salvestada. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ panna ega seda panka saata.
 4. Isikuandmete teksti uuesti lugemiseks või personali- ja palgaandmete, salvestamise või vestluses kinnitamise valiku muutmiseks kirjutage kõigepealt oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Seejärel eemaldage ühendus oma tehisintellekti rakendusest ja looge see uuesti: sisselogimise leht küsib uuesti. Uus sisselogimine teeb uue ühenduse ning vana hoiab oma valikuid, kuni see välja logitakse. Kui olete ühenduse juba eemaldanud, tühistage juurdepääs MyStandardis.
 
-Tehisintellekt näeb nelja tööriista, kui majutatud salvestamine on välja lülitatud, ja üheksat, kui see on sisse lülitatud. Ilma Teie enda salvestamise märketa ei saa Teie ühendus kirjutamistööriistu kasutada. Mõned aruanded sellel ühendusel ei tööta, mõnel Booksi versioonil ei tööta ükski: siis ütleb tehisintellekt seda ja võib proovida vastata Teie registrite põhjal.
+Tehisintellekt näeb viit tööriista, kui majutatud salvestamine on välja lülitatud, ja kümmet, kui see on sisse lülitatud. Ilma Teie enda salvestamise märketa ei saa Teie ühendus kirjutamistööriistu kasutada. Mõned aruanded sellel ühendusel ei tööta, mõnel Booksi versioonil ei tööta ükski: siis ütleb tehisintellekt seda ja võib proovida vastata Teie registrite põhjal.
 
 Kasutage arvutis Claude Desktopi laiendust ja telefonis majutatud ühendust. Kui Claude Desktopis on mõlemad saadaval, lülitage vestluses välja see, mida Te parajasti ei kasuta.
 
@@ -94,7 +94,7 @@ Laiendus töötab Teie enda arvutis, logib Excellent Booksi sisse Teie enda Exce
 
 Vastused Teie Excellent Booksist liiguvad Claude Desktopi kaudu Claude'ile (Anthropic). Ühendus ise vahetab Teie Excellent Booksi andmeid ainult Claude'iga ja Teie enda Excellent Booksi serveriga (mida haldab Excellent, kui Excellent seda majutab). Ühendus küsib Excellenti serverist aruannete kataloogi ja väikest kontrollfaili. Nendes päringutes ei ole Teie Excellent Booksi andmeid; Excellenti server näeb päringu tavalisi üksikasju, näiteks võrguaadressi, kust päring tuli. Ühenduse enda kasutuslogi jääb sellesse arvutisse. Selles on kirjas, milline tööriist käivitati, millal, kui kaua see kestis, kas see õnnestus, ühenduse ja Booksi versioonid ning tehisintellekti rakenduse liik. Kui lisate ka Excellent Knowledge'i ühenduse, võib Claude saata sellele otsingusõnu või kogu Teie küsimuse. Küsimuses võib olla Teie Excellent Booksi andmeid. Otsingusõnad ja küsimus jõuavad Excellentini. Selle teadmistebaasi otsing hoiab kasutusstatistika jaoks mälus viimast 1000 otsingufraasi koos aja ja võrguaadressiga, kust need tulid; selle serveri taaskäivitamisel need kaovad. Selle aruannete otsing ei säilita küsimusest midagi. Selle veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu.
 
-Te ei näe, kumba kahest otsingust tehisintellekt kasutas. Kui küsimus ei tohi Excellentini jõuda, lülitage enne küsimist Claude'is välja Excellent Knowledge'i ühendus; siis saab tehisintellekt Teie registreid endiselt lugeda, kuid ei saa aruannet otsida. Fail, mille lisate vestlusele, näiteks tarnija saatelehe, läheb Claude'ile olenemata sellest, kas salvestamine on sees või väljas.
+Te ei näe, kumba kahest otsingust tehisintellekt kasutas. Kui küsimus ei tohi Excellentini jõuda, lülitage enne küsimist Claude'is välja Excellent Knowledge'i ühendus. Fail, mille lisate vestlusele, näiteks tarnija saatelehe, läheb Claude'ile olenemata sellest, kas salvestamine on sees või väljas.
 
 ### Salvestamine Excellent Booksi Claude Desktopist
 
@@ -132,7 +132,7 @@ Näiteid:
 - Mis on meie laoseisu väärtus?
 - Kui palju me septembris sellele kliendile müüsime?
 
-Küsige mis tahes keeles. Tehisintellekt leiab õige aruande või registri ise tasuta Excellent Knowledge'i ühenduse (https://knowledge.excellent.ee/mcp) kaudu: lisage see ka, muidu saab tehisintellekt Teie registreid lugeda, kuid ei saa aruannet otsida. Kui vastus näib tulevat valest aruandest, küsige uuesti ja nimetage, mida soovite.
+Küsige mis tahes keeles. Ühendus leiab õige aruande või registri ise. Kui vastus näib tulevat valest aruandest, küsige uuesti ja nimetage, mida soovite.
 
 Mitme ettevõtte puhul nimetab tehisintellekt igas vastuses ettevõtte või, kui Teie küsimus jätab selle lahtiseks, loetleb seadistatud nimed ja küsib, millist Te mõtlete.
 

@@ -1,11 +1,7 @@
 """The MCP server a customer's AI client connects to.
 
-Three tools that read, not 867. Every client caps how many tools it will carry, so breadth
-belongs in the catalogue, and since 2026-10-14 finding and explaining a report is the Excellent
-Knowledge server's job (`books_find_report`, `books_describe_report`), from the one copy of the
-catalogue; this connector fetches the same catalogue at start to RUN what it finds
-(remote_catalog.py) and refuses everything without it. Five more plan and apply writes, and they
-exist only when the person switched them on: `EBMCP_WRITES=yes` in `.env`, off as shipped
+Report search and execution share a signed catalogue. Search terms stay in the connector.
+Five more tools plan and apply writes. Local writing is enabled with `EBMCP_WRITES=yes` in `.env`, off as shipped
 (Astra's review rec 1, Kaupo 2026-10-05).
 
 Single tenant: one connector, one Books login, credentials read from `.env` by `ebmcp.config`
@@ -24,6 +20,7 @@ import asyncio
 import hashlib
 import hmac
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from datetime import datetime, timezone
 from contextvars import ContextVar
 from dataclasses import replace
@@ -44,7 +41,7 @@ from mcp.types import ToolAnnotations
 
 from . import (approval, approval_page, apps, audit, changes, claims, consent, contacts, control,
                credentials, documents, erp_fields, guide, page_texts, privacy, receipts, records,
-               remote_catalog, reports, server_log, unfinished_write, usage)
+               remote_catalog, report_search, reports, server_log, unfinished_write, usage)
 from . import __version__
 from . import config as config_mod
 from . import erp as erp_mod
@@ -54,15 +51,16 @@ _logger = logging.getLogger(__name__)
 
 # Plugin mode's settings page, opened by open_settings.
 _PLUGIN_SETTINGS = "the {connect_page} (call open_settings to open it)"
-_READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=True)
-# Planning touches nothing, but it is not idempotent: each call issues a fresh single-use
-# plan_id. Saying so keeps a client from quietly re-running it and confirming a stale preview.
-_PLANS_A_WRITE = ToolAnnotations(readOnlyHint=True, idempotentHint=False, openWorldHint=True)
-# The only writing tool. `destructiveHint` is true because an OK'd goods receipt moves stock
-# and cannot simply be deleted — the reversal is a compensating document, not an undo.
+_READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
+                             openWorldHint=True)
+# A plan stores a preview and issues a fresh, single-use plan ID for approval.
+_PLANS_A_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                                 openWorldHint=True)
+# Applying approval can move stock. Signing out deletes the caller's hosted grant.
 _WRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False,
                           openWorldHint=True)
 _TOOL_TITLES = {
+    "find_report": "Find a report",
     "run_report": "Run a report",
     "find_records": "Find records",
     "show_documents": "Show documents",
@@ -93,20 +91,14 @@ RULES:
 - REFUSALS STAND: respect `runnable: false` and `not_runnable`. Explain the refusal and offer
   an alternative if one is supplied.
 - An empty report usually wants a setting or definition (its pitfalls say which), never "there
-  is no data". For product behaviour, "I have no information" needs a search of Excellent Knowledge
-  first. Never invent product behaviour.
+  is no data". Never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
 Answer known record and document questions directly with find_records or show_documents.
-Use Excellent Knowledge only for report discovery or Books documentation. If needed and
-not available, give https://knowledge.excellent.ee/mcp (free, no sign-in) and never guess a report id.
 
 FINDING AND RUNNING:
-- books_find_report(question), on Knowledge, searches every module (Nominal Ledger, Sales and
-  Purchase Ledgers, Stock, VAT, Assets) and the registers: the user's words (plus English
-  keywords= if not English). Each match carries `call`; a top report match carries `run`, a spec that has run:
-  pass it to run_report. books_describe_report(id): filters and pitfalls.
-  books_register_rules(register): keys and counting rules.
+- find_report(question) searches for reports. Add English keywords for other languages and never guess a report id.
+  Use the matching report's `run` card with run_report.
 - run_report(id, spec): filter and total with `where`, `sum`, `group_by`.
   `catalogue_unavailable`: tell the person, no retry. Narrow the period for slow reports.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): current balances and record details. Open receivables
@@ -150,13 +142,13 @@ _ACCEPTED = {"local": "already accepted", "plugin": "already accepted",
 # The counts come from claims.tool_count, the one source every customer text uses (Task 49).
 _NUMBER_WORDS = ("Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
                  "Ten", "Eleven", "Twelve")
-_TOOLS_ON = """three read, four plan, and apply_approved writes."""
-_TOOLS_OFF = """run_report, find_records, show_documents. This connector writes nothing."""
-_TOOLS_ON_HOSTED = """three read, four plan, apply_approved, sign_out."""
-_TOOLS_OFF_HOSTED = ("""run_report, find_records, show_documents, sign_out. """
+_TOOLS_ON = """four read, four plan, and apply_approved writes."""
+_TOOLS_OFF = """find_report, run_report, find_records, show_documents. This connector writes nothing."""
+_TOOLS_ON_HOSTED = """four read, four plan, apply_approved, sign_out."""
+_TOOLS_OFF_HOSTED = ("""find_report, run_report, find_records, show_documents, sign_out. """
                      """This connector writes nothing to Books.""")
-_TOOLS_ON_PLUGIN = """three read, four plan, apply_approved writes, hr_data_consent, open_settings."""
-_TOOLS_OFF_PLUGIN = ("""run_report, find_records, show_documents, hr_data_consent, open_settings. """
+_TOOLS_ON_PLUGIN = """four read, four plan, apply_approved writes, hr_data_consent, open_settings."""
+_TOOLS_OFF_PLUGIN = ("""find_report, run_report, find_records, show_documents, hr_data_consent, open_settings. """
                      """This connector writes nothing.""")
 _HR_TOOL = """
 - HR SWITCH: when the user asks to switch HR or payroll data off (or on), call hr_data_consent.
@@ -570,7 +562,7 @@ def _in_turn(work, *args, timeout=-1, busy=None):
 
 
 def _with_session(work, live=None, preflight=None, check=None, company=None,
-                  expected_connection=None, *, first_company=False):
+                  expected_connection=None, *, first_company=False, discover=True):
     """`work(session)` in the ERP turn, the session resolved here in the worker thread and never
     on the event loop (it reads the settings file and takes a lock; review 2026-11-18, MUST 5).
     A stop met at the ERP's door (control.Stopped) is answered as itself. Hosted passes the
@@ -601,11 +593,12 @@ def _with_session(work, live=None, preflight=None, check=None, company=None,
             refused = preflight(live)
             if refused:
                 return refused
-        from . import register_fields
+        if discover:
+            from . import register_fields
 
-        # Cache hits are local lookups. Expired discovery failures retry in this same turn.
-        erp_fields.warm(live)
-        register_fields.warm(live)
+            # Cache hits are local lookups. Expired discovery failures retry in this same turn.
+            erp_fields.warm(live)
+            register_fields.warm(live)
         return _company_result(work(live), live.cfg)
     except control.Stopped as exc:
         return dict(exc.refusal)
@@ -650,7 +643,7 @@ async def _take_desktop_lock(timeout):
 
 
 async def _erp(work, finish=lambda result: result, *, preflight=None, hr=(), turn=None,
-               company=None, expected_connection=None):
+               company=None, expected_connection=None, discover=True):
     """`finish(work(session))` in the caller's ERP turn. Local and plugin mode: the
     process-wide pair. Hosted: the caller's own connection first (`hosted.current`), then its
     Books server's gate; an ended connection answers "sign in again" and its grant ends.
@@ -686,7 +679,7 @@ async def _erp(work, finish=lambda result: result, *, preflight=None, hr=(), tur
         if turn is not None and not turn.start():
             return dict(CALL_GONE)          # its caller left before the worker began
         try:
-            return _with_session(*args)
+            return _with_session(*args, discover=discover)
         finally:
             if turn is not None:
                 turn.end()
@@ -704,7 +697,7 @@ async def _erp(work, finish=lambda result: result, *, preflight=None, hr=(), tur
         return finish(await asyncio.to_thread(_sign_in_again, live))
 
 
-# -- the catalogue (fetched from Excellent Knowledge: remote_catalog.py) ----------------------
+# -- the report catalogue (remote_catalog.py) -------------------------------------------------
 
 def warm_fields():
     """Read this ERP's report fields (erp_fields.py) in the background at start, in the ERP
@@ -770,10 +763,11 @@ def _schedule_field_retry(erp, read):
     threading.Thread(target=work, name="retry-field-list", daemon=True).start()
 
 
-def entry_for(report_id: str) -> Optional[dict]:
-    """A copy of the catalogue entry for an id, or None. `report_id` comes from the model and is
-    looked up among the catalogue's own ids, never turned into a path."""
-    return remote_catalog.report(report_id)
+def entry_for(report_id: str, catalogue=None) -> Optional[dict]:
+    """Look up a copy of the report in the supplied catalogue or the current one."""
+    if catalogue is None:
+        return remote_catalog.report(report_id)
+    return deepcopy(catalogue.reports.get(report_id))
 
 
 def nearest_ids(report_id: str, ids: list, limit: int = 3) -> list:
@@ -1630,6 +1624,111 @@ def _catalogue_age(result):
 
 
 @_desktop_read
+async def find_report(question: str, keywords: str = "", module: str = "", limit: int = 5,
+                      company: str | int | None = None) -> dict:
+    """Search the Excellent Books report catalogue and return matching entries with call and run cards.
+
+    Args:
+        question: the report question, up to 300 characters.
+        keywords: English search terms for a non-English question, up to 300 characters.
+        module: optional Books module code, such as NL.
+        limit: maximum number of matches, from 1 to 20.
+        company: the configured Books company number or name (required when several are configured).
+    """
+    if credentials.contains_config([question, keywords, module, company]):
+        return _config_refusal("find_report")
+    for name, value in (("question", question), ("keywords", keywords)):
+        if len(value) > 300:
+            return {"error": "invalid_arguments", "why": f"The {name} must be 300 characters or fewer."}
+    if not 1 <= limit <= 20:
+        return {"error": "invalid_arguments", "why": "The limit must be from 1 to 20."}
+    selected, connection, refused = await asyncio.to_thread(_company_choice, company)
+    if refused:
+        return refused
+    refused, catalogue = await asyncio.to_thread(_read_catalogue)
+    if refused:
+        return refused
+
+    ranked = await asyncio.to_thread(report_search.rank, catalogue, question, module, keywords)
+    call_company = selected if company is not None else None
+    return await _find_report_matches(catalogue, ranked, question, module, limit, keywords,
+                                      selected, connection, call_company)
+
+
+async def _find_report_matches(catalogue, ranked, question, module, limit, keywords,
+                               company, connection, call_company):
+    early = {}
+
+    def report_reason(doc):
+        rid = doc["id"]
+        if rid not in early:
+            refused = _report_refusal(doc)
+            try:
+                if not refused:
+                    reports.check_given(doc, report_search.example_spec(doc))
+                early[rid] = refused["why"] if refused else ""
+            except reports.SpecError as exc:
+                early[rid] = str(exc)
+        return early[rid]
+
+    def register_reason(register):
+        refused = (_hr_gate(register=register) or control.register_refusal(register)
+                   or (privacy.refusal(register) if privacy.is_blocked(register) else None))
+        return refused["why"] if refused else ""
+
+    def search(refusal):
+        return report_search.search(catalogue, ranked, question, module, limit, keywords,
+                                    refusal, register_reason, company=call_company)
+
+    scored, eligible = ranked
+    candidates = {row["id"] for row, _, _ in scored}
+    candidates.update(row.get("replaced_by") for row, _, _ in scored if row.get("replaced_by") in eligible)
+    needs_books = await asyncio.to_thread(
+        lambda: any(rid in catalogue.reports and not report_reason(catalogue.reports[rid])
+                    for rid in candidates))
+    if not needs_books:
+        return await asyncio.to_thread(search, report_reason)
+
+    def with_books(live):
+        return search(lambda doc: report_reason(doc) or _report_run_reason(doc, live))
+
+    try:
+        result = await _erp(with_books, company=company, expected_connection=connection,
+                            discover=False)
+    except RuntimeError as exc:
+        result = {"error": "connection_unavailable", "why": str(exc)}
+    except (OSError, erp_mod.ErpError):
+        result = _CONNECTION_UNAVAILABLE
+    if "error" not in result or result["error"] in {"stopped", "control_unavailable"}:
+        return result
+    why = result.get("why") or result.get("message") or _CONNECTION_UNAVAILABLE["why"]
+    return await asyncio.to_thread(search, lambda doc: report_reason(doc) or why)
+
+
+def _report_run_reason(doc, live):
+    """Apply the same session and example-spec checks as a report run in this Books turn."""
+    refused = _hr_still_on(({"doc": doc},)) or reports.gate(doc, live)
+    if refused:
+        return refused["why"]
+    allowed = erp_fields.allowed(live, doc)
+    if isinstance(live, erp_mod.Session) and live.system_version is None and not live.cookie:
+        return _CONNECTION_UNAVAILABLE["why"]
+    fields = report_search.example_spec(doc)
+    # A card can ask the caller to fill in required values. Those fields still need verification.
+    fields.update({name: None for name, field in (doc.get("spec") or {}).items()
+                   if field.get("required") and name not in fields})
+    refused = reports.field_refusal(doc, live, fields, allowed)
+    if refused:
+        return refused["why"]
+    try:
+        reports.check_available_fields(doc, fields, allowed)
+    except reports.SpecError as exc:
+        return str(exc)
+    refused = reports.dispatch_refusal(doc, live)
+    return refused["why"] if refused else ""
+
+
+@_desktop_read
 async def run_report(id: str, spec: dict, select: Optional[list] = None,
                      where: Optional[dict] = None, sum: Optional[list] = None,
                      group_by: str = "", max_rows: int = 200,
@@ -1684,27 +1783,34 @@ async def run_report(id: str, spec: dict, select: Optional[list] = None,
 def _report_entry(id, join) -> tuple:
     """(refusal, None) or (None, entry). The control file's refusal comes before a missing
     catalogue, so a stop is never reported as one (Task 16 review S4)."""
+    refused, catalogue = _read_catalogue(id=id)
+    if refused:
+        return refused, None
+    doc = entry_for(id, catalogue)
+    if doc is None:
+        return {"error": "unknown_report", "id": id,
+                "did_you_mean": nearest_ids(id, catalogue.reports)}, None
+    return _report_refusal(doc, join), doc
+
+
+def _report_refusal(doc, join=None):
+    return reports.gate(doc) or _hr_gate(doc=doc) or _hr_gate(register=_hr_join(join))
+
+
+def _read_catalogue(**where) -> tuple:
+    """Check control before loading the current catalogue. Run in a worker thread."""
     refused = _control_refusal()
     if refused:
         return refused, None
-    # FAIL CLOSED: no catalogue, nothing runs.
-    if remote_catalog.current() is None:
-        return remote_catalog.unavailable(id=id), None
-    doc = entry_for(id)
-    if doc is None:
-        return {"error": "unknown_report", "id": id,
-                "did_you_mean": nearest_ids(id, remote_catalog.report_ids())}, None
-    return (reports.gate(doc) or _hr_gate(doc=doc) or _hr_gate(register=_hr_join(join))), doc
+    catalogue = remote_catalog.current()
+    if catalogue is None:   # keys and counting rules too
+        return _control_refusal() or remote_catalog.unavailable(**where), None
+    return None, catalogue
 
 
 def _read_allowed(**where) -> Optional[dict]:
-    """find_records' order: the control file, then the catalogue (S4). In a worker thread."""
-    refused = _control_refusal()
-    if refused:
-        return refused
-    if remote_catalog.current() is None:   # keys and counting rules too
-        return remote_catalog.unavailable(**where)
-    return None
+    refused, _ = _read_catalogue(**where)
+    return refused
 
 
 def _hr_join(join):
@@ -2134,17 +2240,14 @@ async def plan_items(items: list, company: str | int | None = None) -> dict:
 
 
 async def plan_contacts(new_contacts: list, company: str | int | None = None) -> dict:
-    """Plan contacts and added roles. Nothing is written until the person approves the preview.
+    """Plan contacts and added roles. The preview requires approval before saving to Books.
 
     Use for a new customer or supplier, a missing contact in a delivery preview, or an
     additional role for an existing contact. The returned preview awaits approval.
 
-    A company by default; `"type": "person"` creates a private person, who may also carry
-    `personal_code` (the isikukood, in the same field a company's `registration_number` uses),
-    `birth_date` (YYYY-MM-DD), `birthday` (MM/DD), `birth_place`, `birth_country` and
-    `ethnicity`; a date in another form is refused.
+    The default type is company. `"type": "person"` accepts the same fields.
 
-    Unsupported fields are refused by name.
+    Unsupported fields are refused by name for entry in Excellent Books.
 
     Args:
         new_contacts: the contacts to create, one entry each:
@@ -2898,9 +3001,9 @@ def _counted(tool_fn):
         outcome = "internal_error"
         usage_token = _usage_sessions.set([])
         try:
-            # The plugin answers settings_needed before any tool but open_settings runs.
+            # Report discovery and opening settings work before a Books connection is set up.
             needed = (await asyncio.to_thread(_settings_needed)
-                      if _STARTUP_MODE == "plugin" and tool_fn.__name__ != "open_settings"
+                      if _STARTUP_MODE == "plugin" and tool_fn.__name__ not in {"open_settings", "find_report"}
                       else None)
             result = needed or await tool_fn(*args, **kwargs)
             outcome = result.get("error", "ok") if isinstance(result, dict) else "ok"
@@ -2942,7 +3045,7 @@ def _register_tool(mcp_server, tool, annotations):
                         annotations=annotations.model_copy(update={"title": title}))
 
 
-_READ_TOOLS = (run_report, find_records, show_documents)
+_READ_TOOLS = (find_report, run_report, find_records, show_documents)
 for _read_tool in _READ_TOOLS:
     _register_tool(mcp, _read_tool, _READ_ONLY)
 
@@ -3091,7 +3194,8 @@ async def hr_data_consent() -> dict:
     return {"window": state, "say": _HR_WINDOW_SAY[state]}
 
 
-_CONSENT_WINDOW = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
+_CONSENT_WINDOW = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
+                                  openWorldHint=False)
 
 
 # -- the plugin's settings page (design 2026-11-23; the page itself is slice 3) --------------------
@@ -3306,10 +3410,10 @@ def main():
     import uvicorn
     control.load()
     control.start_refresh()
+    remote_catalog.warm()
     if _AUTH_MODE != "hosted":
         # Hosted has no process-wide ERP session to warm.
         check_unfinished_write_at_startup()
-        remote_catalog.warm()
         warm_fields()
         warm_register_fields()
     if _AUTH_MODE == "hosted":

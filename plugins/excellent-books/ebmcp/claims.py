@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 from .erp_fields import PROBED_VERSION as SUPPORTED_BUILD
 
-TOOLS_READ = 3
+TOOLS_READ = 4
 TOOLS_WRITE = 5
 TOOLS_HOSTED_EXTRA = 1  # sign_out
 TOOLS_PLUGIN_EXTRA = 2  # hr_data_consent and open_settings (the Connect Excellent Books page).
