@@ -241,6 +241,8 @@ def _address(number: str) -> tuple:
     Only a register with a composite key is read this way: `range` takes `a:b` everywhere
     else, so splitting on a colon in general would turn a range into a prefix.
     """
+    if re.fullmatch(r"\s*\d+\s*/\s*\d+\s*", number):   # a write's "60/1" form
+        number = number.replace("/", ":", 1)
     prefix, separator, rest = number.partition(":")
     if not separator:
         return None, number

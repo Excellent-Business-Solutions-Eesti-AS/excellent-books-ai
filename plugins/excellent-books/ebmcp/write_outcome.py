@@ -27,8 +27,7 @@ NOT_ATTEMPTED = "not_attempted"
 UNVERIFIED = "unverified"
 CREATED = "created"
 ABSENT = "absent"
-# Books refused the write and said so, saving nothing (changes.py: a create whose every bound
-# variant was refused on the same field, write_outcome.refused_on).
+# Books refused the write and saved nothing, as established by its HTTP and reply shape.
 REFUSED = "refused"
 
 NOT_SENT = "The approval did not cover this write, so nothing was sent. Plan it again."
@@ -52,6 +51,7 @@ BOOKS_REFUSALS = {
     "1256": "Books needs a payment term. Choose one for this document.",
     "1125": "Books needs a customer code. Choose the customer for this document.",
     "1010": "Books says an account is missing. Enter the account it asks for.",
+    "1011": "Books refused the transaction because its debits and credits are out of balance.",
     "1053": "Books needs a date that is missing. Enter the date Books asks for.",
     "1557": ("Books needs a document number from a series that covers this date. Check the "
              "series in Books and choose a number from it."),
@@ -241,8 +241,7 @@ _REFUSAL = re.compile(r"\s*<(message|error)(%s)\s*(?:/>|>\s*</\1\s*>)" % _ATTRIB
 _WRAPPER = re.compile(r"\s*<data\s*>")
 _WRAPPER_END = re.compile(r"\s*</data\s*>")
 _ATTRIBUTE = re.compile(r"""([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'([^']*)'|"([^"]*)")""")
-# The texts Books gives with this refusal, by the API user's language (measured: en, et). Another
-# language is no refusal: the chain stops at the first form, never guesses.
+# The date refusal texts by the API user's language (measured: en, et).
 REFUSAL_TEXTS = {"Erroneous date", "Vale kuupäev"}
 
 
@@ -252,9 +251,8 @@ def refused_on(status, reply, code: str, field: str, update: bool = False) -> bo
     at most one <message> whose only attribute is `description` with a known refusal text, then
     one or more <error> elements whose attributes are only `code` = code, `field` = field and an
     empty `description`, and nothing else: no record, no url, no entity, no namespace, no text.
-    `update`: a PATCH answers the same inside a bare <data> (QTVc 83, 2026-11-18); a create never.
-    Decides whether a create's next bound variant may be sent (changes.py, QTVc ValidUntilDate
-    1142; write recipes section 1, decided 2026-11-18; Sol review and re-check 2026-11-18)."""
+    A QTVc PATCH can wrap the refusal in a bare <data> (QTVc 83, 2026-11-18).
+    Used for QTVc date fallbacks and the measured TRVc create refusal on DebVal."""
     if status != 200:
         return False
     if isinstance(reply, (bytes, bytearray)):
@@ -273,7 +271,9 @@ def refused_on(status, reply, code: str, field: str, update: bool = False) -> bo
     else:
         if stripped.startswith("<?"):
             return False
-    wrapper = _WRAPPER.match(text, position) if update else None
+    journal_balance = (code, field) == ("1011", "DebVal")
+    messages_allowed = {"Transaction out of Balance"} if journal_balance else REFUSAL_TEXTS
+    wrapper = _WRAPPER.match(text, position) if update or journal_balance else None
     if wrapper:
         position = wrapper.end()
     messages = errors = 0
@@ -286,12 +286,16 @@ def refused_on(status, reply, code: str, field: str, update: bool = False) -> bo
         if len(attributes) != len(found):
             return False                                 # a repeated attribute
         if element.group(1) == "message":
+            # The balance refusal is recognised by its code and field: its message is in the API
+            # user's own language (measured in English only), and the shape check still holds.
             if (errors or messages or set(attributes) != {"description"}
-                    or attributes["description"] not in REFUSAL_TEXTS):
+                    or not (journal_balance or attributes["description"] in messages_allowed)):
                 return False
             messages += 1
         else:
-            if (not {"code", "field"} <= set(attributes) <= {"code", "field", "description"}
+            # The balance refusal names its line too: row='1' (measured on pkorea 2026-12-02).
+            allowed = {"code", "field", "description"} | ({"row"} if journal_balance else set())
+            if (not {"code", "field"} <= set(attributes) <= allowed
                     or attributes.get("description", "") != ""
                     or (attributes["code"], attributes["field"]) != (code, field)):
                 return False

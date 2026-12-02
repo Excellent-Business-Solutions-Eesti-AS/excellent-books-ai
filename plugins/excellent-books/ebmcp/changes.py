@@ -124,9 +124,11 @@ PAYMENT_FIELDS = {
 # A create Books refuses without these fields, saving nothing (measured on pkorea 1370,
 # docs/2026-11-16-write-recipes.md); checked at plan so the person approves nothing doomed.
 REQUIRED_ON_CREATE = {"qtvc": ("CustCode",), "ivvc": ("CustCode",), "povc": ("PayDeal",),
-                      "vivc": ("PayDeal",), "shvc": ("SerNr",), "opvc": ("PayDate",)}
+                      "vivc": ("PayDeal",), "shvc": ("SerNr",), "opvc": ("PayDate",),
+                      "trvc": ("TransDate",)}
+REQUIRED_ON_ANY_CREATE_LINE = {"trvc": ("AccNumber",)}
 REQUIRED_ON_LINE = {"vivc": ("AccNumber",)}       # 1010 even when the line names an item
-# Books' error code and message for each missing field above.
+# Measured Books error codes and messages for missing fields.
 REQUIRED_CODES = {"custcode": ("1125", "Enter Customer Code"),
                   "paydeal": ("1256", "Enter payment term"),
                   "sernr": ("1557", "Not in any defined series"),
@@ -229,7 +231,7 @@ CLOSED = {
     "accessvc": _ACCESS, "apiinterfacevc": _ACCESS,
     "timedmaintvc": _TIMED, "timedimportvc": _TIMED,
     "remotecloudservervc": _SERVER,
-    "trvc": _LEDGER, "arvc": _LEDGER, "apvc": _LEDGER, "itemstatusvc": _LEDGER,
+    "arvc": _LEDGER, "apvc": _LEDGER, "itemstatusvc": _LEDGER,
     "arpayvc": _PREPAYMENT, "appayvc": _PREPAYMENT,
     # Round 4 (Sol re-check section 3), by name where no family pattern fits safely.
     "visitedurlvc": _HISTORY,
@@ -320,6 +322,7 @@ def payment_warning(register: str, header: dict) -> str:
     return " ".join(steps + [PAYMENT_END])
 
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
+_TRANSACTION_ID = re.compile(r"[0-9]+/[0-9]+")
 _URL = re.compile(r"""\burl=['"]/api/[^/'"]+/([^/'"]+)/([^'"]+)['"]""")
 
 
@@ -444,12 +447,27 @@ def _register(register) -> str:
     return name
 
 
-def _record_id(record_id) -> str:
+def _record_id(register: str, record_id) -> str:
     rid = str(record_id or "").strip()
+    if rid and register.casefold() == "trvc":
+        if not _TRANSACTION_ID.fullmatch(rid):
+            raise ChangeError("Give the transaction ID as '<year code>/<number>', e.g. '60/1'.")
+        return rid
     if rid and (len(rid) > 60 or any(c in rid for c in "/?#\\") or not rid.isprintable()
                 or has_control(rid) or set(rid) == {"."}):
         raise ChangeError("%r is not a record number or code." % rid)
     return rid
+
+
+def _record_path(register: str, record_id: str | None = None) -> str:
+    if record_id is None:
+        return "/" + register
+    parts = record_id.split("/") if register.casefold() == "trvc" else [record_id]
+    return "/" + register + "/" + "/".join(urllib.parse.quote(part, safe="") for part in parts)
+
+
+def _transaction_id(header: dict) -> str:
+    return "%s/%s" % (header.get("IntYc", ""), header.get("Number", ""))
 
 
 def _lines(rows, update: bool) -> list:
@@ -670,21 +688,25 @@ def _check_approval(register: str, header: dict, lines: list, record_id: str) ->
 
 def _check_required(register: str, header: dict, lines: list, record_id: str,
                     current_lines=None) -> None:
-    """Refuses a create (and a line it adds) Books would refuse for a missing field, naming
-    Books' own error code. Nothing is sent: Books saves nothing then either."""
+    """Refuses writes with missing required fields, naming Books' error code when known."""
     folded = register.casefold()
 
     def refuse(field, where=""):
-        code, said = REQUIRED_CODES.get(field.casefold(), ("", ""))
-        raise ChangeError("Excellent Books refuses a %s without %s%s (its error %s, \"%s\"). "
+        error = REQUIRED_CODES.get(field.casefold())
+        said = ' (its error %s, "%s")' % error if error else ""
+        raise ChangeError("Excellent Books refuses a %s without %s%s%s. "
                           "Nothing was planned. Give %s and plan again."
-                          % (register, field, where, code, said, field))
+                          % (register, field, where, said, field))
 
     if not record_id:
         for field in REQUIRED_ON_CREATE.get(folded, ()):
             given = next((v for k, v in header.items() if k.casefold() == field.casefold()), "")
             if not str(given).strip():
                 refuse(field)
+        for field in REQUIRED_ON_ANY_CREATE_LINE.get(folded, ()):
+            if not any(k.casefold() == field.casefold() and str(v).strip()
+                       for line in lines for k, v in line.items()):
+                raise ChangeError("Give %s on at least one %s line and plan again." % (field, register))
     for line in lines:
         existing = record_id and line["line"] in (current_lines or {})
         for field in REQUIRED_ON_LINE.get(folded, ()):
@@ -713,12 +735,14 @@ def _read_whole(session, register: str, record_id: str) -> tuple:
     attributes, fields after </rows>, a repeated tag) still counts in the fingerprint. Its own
     opening tag is left out: measured 2026-11-17, a single-record read carries the server's
     newest `sequence` there, which moves when anything on the server is written."""
-    response = _get(session, "/%s/%s" % (register, urllib.parse.quote(record_id, safe="")))
+    response = _get(session, _record_path(register, record_id))
     if response is None:
         return None, {}, ""
     for raw, (header, lines) in zip(erp._elements(response.body, register),
                                     erp.records_with_lines(response.body, register)):
-        if record_id in (header.get("SerNr"), header.get("Code")):
+        keys = ((_transaction_id(header),) if register.casefold() == "trvc"
+                else (header.get("SerNr"), header.get("Code")))
+        if record_id in keys:
             return header, lines, raw
     problems = erp.reply_problems(response.text)
     if problems:
@@ -735,6 +759,25 @@ def _read(session, register: str, record_id: str) -> tuple:
     """(the record's header, {line: fields}) or (None, {})."""
     header, lines, _ = _read_whole(session, register, record_id)
     return header, lines
+
+
+def _check_manual_transaction(session, record_id: str, header: dict) -> None:
+    year_codes = set()
+    try:
+        response = session.rest_get("/YearBlock")
+        if (response.status == 200 and write_outcome.has_data_root(response.body)
+                and not erp.reply_problems(response.body)):
+            year_codes = {line["IntYc"] for _, lines in erp.records_with_lines(response.body, "YearBlock")
+                          for line in lines.values() if "IntYc" in line}
+    except Exception:
+        pass  # An unreadable fiscal-year setting cannot establish that the transaction is manual.
+    if not year_codes:
+        raise ErpRefused("Excellent Books' fiscal-year codes could not be verified in YearBlock, "
+                         "so transaction %s cannot be changed. Nothing was written." % record_id)
+    if header["IntYc"] not in year_codes:
+        raise ChangeError("Transaction %s was made by Excellent Books from a document, so it is "
+                          "not changed through this connector. Correct the source document in "
+                          "Excellent Books, or plan a new correcting journal entry." % record_id)
 
 
 def _check_contact(session, register: str, header: dict, current=None) -> None:
@@ -831,7 +874,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     if stopped:
         return stopped
     register = _register(register)
-    record_id = _record_id(record_id)
+    record_id = _record_id(register, record_id)
     if fields is not None and not isinstance(fields, dict):
         raise ChangeError("fields is a set of field names and values.")
     header = {str(k): _value(v) for k, v in (fields or {}).items()}
@@ -872,6 +915,13 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         _check_required(register, header, lines, record_id)
     header, lines, shown, date_format, variants, date_checks = _dates(
         session, entry, register, header, lines, record_id)
+    if register.casefold() == "trvc":
+        # Sol review 2026-12-02: a key here could move an entry under a document's code.
+        own = sorted({k for k in list(header) + [n for line in lines for n in line]
+                      if str(k).casefold() in ("intyc", "number")})
+        if own:
+            raise ChangeError("%s is not set through this connector: Excellent Books numbers "
+                              "a journal entry itself. Nothing was planned." % ", ".join(own))
     key = [k for k in header if k.casefold() in KEY_FIELDS]
     if record_id and key:
         raise ChangeError("%s is the record's own number or code and is not changed through "
@@ -886,6 +936,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             current, current_lines, current_raw = _read_whole(session, register, record_id)
         if current is None:
             raise ChangeError("No %s record %s was found." % (register, record_id))
+        if register.casefold() == "trvc":
+            _check_manual_transaction(session, record_id, current)
         # Review 2026-11-30 MUST: an ordered payment waits for the bank; only a draft changes.
         if register.casefold() == "opvc" and any(
                 str(v).strip() == "1" for k, v in current.items()
@@ -954,9 +1006,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         "date_format": date_format,
         "date_checks": date_checks,
         **unfinished_write.plan_identity(session)}
-    path = urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/") + "/" + register
-    if record_id:
-        path += "/" + urllib.parse.quote(record_id, safe="")
+    path = (urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/")
+            + _record_path(register, record_id or None))
     envelope = approval.Envelope(
         kind="record_change", server=session.cfg.origin, company=session.cfg.company,
         books_user=session.usercode or session.cfg.user,
@@ -1273,6 +1324,8 @@ def _before_writing(session, planned: dict, envelope: approval.Envelope,
     # names that contact, with no further ERP read between the document check and dispatch.
     _check_contact(session, register, header, planned["document_header"])
     if record_id:
+        if register.casefold() == "trvc":
+            _check_manual_transaction(session, record_id, planned["document_header"])
         current, current_lines, raw = _read_whole(session, register, record_id)
         if current is None:
             raise ChangeError("%s record %s is no longer there. Nothing was written."
@@ -1399,7 +1452,22 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
 
     code_key = _code_key(header)
     made = None
-    if not record_id:
+    if not record_id and register.casefold() == "trvc":
+        if write_outcome.refused_on(status, response.body, "1011", "DebVal"):
+            audit.record("apply_record_change", register=register, outcome="failed",
+                         reason="refused_1011", lines=len(lines), **audit.approval_facts(approved))
+            said = erp.reply_problems(reply)
+            return {"status": write_outcome.REFUSED, "register": register, "erp_said": said,
+                    **write_outcome.refusal_explanations(said),
+                    "note": "Excellent Books refused the unbalanced transaction. Nothing was saved."}
+        returned = erp.list_records(response.body, register)
+        if len(returned) == 1:
+            key = _transaction_id(returned[0])
+            if _TRANSACTION_ID.fullmatch(key):
+                record_id = key
+        if not record_id:
+            return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
+    elif not record_id:
         made = _URL.search(reply)
         if made and made.group(1).casefold() == register.casefold():
             record_id = urllib.parse.unquote(made.group(2))

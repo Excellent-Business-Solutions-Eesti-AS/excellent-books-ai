@@ -1909,6 +1909,8 @@ async def find_records(register: str, sort: str, range: str = "",
       `SalesMan`. A private person's birth date, place and country are fields too.
     - `PMBlock` — money in the bank and cash: every payment mode's account balance in one
       call, sort="Code".
+    - `TRVc` — transactions. Use `TransDate` for a date range. Each record is identified by
+      both `IntYc` and `Number`.
     - `ORVc` — sales orders. Keys: `SerNr`, `OrdDate`, `CustCode`, `PlanShipDate`. What is still
       to deliver is on the lines: `Quant` minus `Shipd2` on orders not `Closed`.
     - `SVOVc` — service orders. Keys: `SerNr`, `TransDate`, `CustCode`, `PlanShipDate` (when the
@@ -1990,10 +1992,10 @@ async def show_documents(register: str, numbers: list,
     Args:
         register: the register code, e.g. "IVVc" invoices, "ORVc" orders, "VIVc" purchase
             invoices, "PUVc" goods receipts, "SHVc" deliveries, "TRVc" transactions
-        numbers: one to three document numbers, e.g. ["2154"]. A transaction number alone does
-            not name a transaction — TRVc's number series starts again in every sub-system — so
-            write the register that made it: ["IVVc:1000"]. That lookup takes about 30 seconds;
-            passing `date` instead takes under a second.
+        numbers: one to three document numbers, e.g. ["2154"]. TRVc numbers repeat across
+            fiscal years and document sub-systems. Use ["60:1"] (or "60/1", as a write returns it) for a
+            journal entry in fiscal year code 60 or ["IVVc:1000"] for a transaction from a sales invoice. That lookup
+            takes about 30 seconds. Passing `date` takes under a second.
         max_lines: lines rendered per document (default 50). `line_count` always reports the
             document's true length and `lines_omitted` what was cut; raise this only when the
             question genuinely needs every line.
@@ -2401,6 +2403,11 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
     Use for a quotation, an order, a sales invoice, a delivery, a purchase order or invoice,
     a payment record, or a field on a contact or item. Books enforces the user's own rights.
 
+    Create journal entries in TRVc with TransDate and lines of AccNumber with DebVal or CredVal.
+    Books refuses unbalanced entries. Give the transaction ID as "<year code>/<number>".
+    Only manual entries with a code from the company's fiscal years can be changed here.
+    Correct document-made transactions at their source in Books or plan a correcting journal entry.
+
     On orders, quotations and purchase orders the visible planned ship date is PlanShip (YYYY-MM-DD, or a week number where the company keeps weeks); PlanShipDate alone does not update it.
 
     Returns a preview and a `plan_id` for the person's approval. A chat preview includes
@@ -2409,7 +2416,7 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
     Refused before anything is written: deleting (there is no delete), taking the approval
     off a document (OKFlag set to 0) or marking it invalid, ordering or marking done a supplier
     payment (saved only as a draft), settings blocks, access, timed-job and server registers, registers
-    Books keeps itself (TRVc, ARVc, APVc, ItemStatusVc), secret and system fields, a field name
+    Books keeps itself (ARVc, APVc, ItemStatusVc), secret and system fields, a field name
     the register does not have (the refusal lists the nearest names), a create without the
     field Books requires (CustCode on a quotation or invoice, PayDeal on a purchase order or
     invoice, SerNr on a delivery, PayDate on a supplier payment, AccNumber on each purchase
@@ -2427,7 +2434,8 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
             Field names are Books' own; values are text or numbers, a tick box is 1 or 0.
         rows: lines, one entry each, {"ArtCode": "2011", "Quant": 2}. On a change, give each
         line its number as "line": N, from 1. The preview shows that line as it is now.
-        record_id: empty to create a record; the record's number or code to change it
+        record_id: empty to create a record. To change one, give its number or code, or
+            "<year code>/<number>" for TRVc.
         company: the configured Books company number or name (required when several are configured)
     """
     refused = await asyncio.to_thread(_writes_off)
