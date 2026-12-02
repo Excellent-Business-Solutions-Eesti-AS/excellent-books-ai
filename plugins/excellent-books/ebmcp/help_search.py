@@ -18,6 +18,12 @@ BUSY = "Excellent's product help is busy right now. Try again in a minute."
 NOTE = ("These are Excellent's public help pages: cite the url. A page tagged [DISCONTINUED: ...] "
         "describes a product that is no longer sold, never a current solution; [mentions "
         "discontinued: ...] only names one.")
+# Live claude.ai tests 2026-12-02: English questions found API references and marketing pages,
+# because the public how-to pages are Estonian (~3,500 FAQ articles; ~110 English pages, none
+# how-to). A rule in the tool description was not followed; the result says it (1.0.19).
+ESTONIAN_TIP = ("Excellent's how-to pages are in Estonian; the English pages are mostly API "
+                "references. For a how-to question, ask again in Estonian with language=\"et\" "
+                "and answer in the person's language.")
 
 
 class _NoRedirects(HTTPRedirectHandler):
@@ -65,6 +71,8 @@ def search(question: str, language: str) -> dict:
         # HTTP and parsing errors can carry the question or the server's own text.
         return {"error": "help_unavailable", "why": UNAVAILABLE}
     answer = {"results": results, "note": NOTE}
+    if language != "et" and not any(r["source"] == "excellent_faq" for r in results):
+        answer["tip"] = ESTONIAN_TIP
     if results:
         answer["first_url"] = results[0]["url"]
     return answer

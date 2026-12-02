@@ -68,6 +68,28 @@ MIN_CACHED_REGISTERS = 1500
 
 
 SEARCH_LIMIT = 25
+# English words for the registers people ask about most (find_records' list and the documents),
+# because titles come in the Books user's language: "contacts" found only ContactSyncVc on an
+# Estonian Books (live claude.ai test 2026-12-02). Searched beside the code and title.
+ENGLISH_WORDS = {
+    "ARVc": "open sales invoices receivables customer ledger",
+    "APVc": "open purchase invoices payables supplier ledger",
+    "CUVc": "contacts customers suppliers",
+    "INVc": "items products articles",
+    "ItemStatusVc": "stock on hand inventory",
+    "IVVc": "sales invoices",
+    "VIVc": "purchase invoices supplier invoices",
+    "ORVc": "sales orders",
+    "POVc": "purchase orders",
+    "PUVc": "goods receipts",
+    "SHVc": "deliveries shipments",
+    "QTVc": "quotations quotes offers",
+    "IPVc": "receipts incoming payments",
+    "OPVc": "payments outgoing supplier payments",
+    "SVOVc": "service orders",
+    "TRVc": "transactions journal entries",
+    "PMBlock": "payment modes bank cash balances",
+}
 
 
 def describe(registers: dict, register: str = "", search: str = "", *, standard: bool,
@@ -110,7 +132,8 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
     found = [{"register": name, "title": entry.get("title", name)}
              for name, entry in registers.items()
              if isinstance(entry, dict) and not privacy.is_blocked(name)
-             and all(word in (name + " " + str(entry.get("title", ""))).casefold() for word in words)]
+             and all(word in (name + " " + str(entry.get("title", "")) + " "
+                              + ENGLISH_WORDS.get(name, "")).casefold() for word in words)]
     found.sort(key=lambda hit: (len(hit["register"]), hit["register"]))
     if not found:
         return {"registers": [], "count": 0, "truncated": False, "source": source,
