@@ -45,9 +45,8 @@ Your Excellent consultant knows these details.
 ## Your data and approvals
 
 Books data travels from your computer to the AI service you chose: OpenAI for Codex, Anthropic for
-Claude. The connector itself does not send your Books data to Excellent. You decide whether to share
-personal data. The connector asks for your consent before it reads your Books data. Nothing changes
-in Books without your approval.
+Claude. You decide whether to share personal data. The connector asks for your consent before it
+reads your Books data. Nothing changes in Books without your approval.
 
 ## For AI assistants helping someone install this
 

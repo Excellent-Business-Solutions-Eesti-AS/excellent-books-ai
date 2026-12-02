@@ -149,13 +149,13 @@ _KNOWLEDGE = (
 )
 _PRODUCT_HELP_DISCLOSURE = (
     "A question asked through product help is sent to Excellent's knowledge server "
-    "(knowledge.excellent.ee) and is not stored; the connector adds no data from your Excellent "
-    "Books to it."
+    "(knowledge.excellent.ee) and is not stored. Your AI writes that question, so it can contain "
+    "data from your Excellent Books; the connector adds none itself."
 )
 PRODUCT_HELP_DISCLOSURE_ET = (
     "Tooteabi kaudu esitatud küsimus saadetakse Excellenti teadmistebaasi serverisse "
-    "(knowledge.excellent.ee) ja seda ei salvestata; ühendus ei lisa küsimusele Teie Excellent "
-    "Booksi andmeid."
+    "(knowledge.excellent.ee) ja seda ei salvestata. Selle küsimuse koostab Teie tehisintellekt, "
+    "seega võib selles olla Teie Excellent Booksi andmeid; ühendus ise neid ei lisa."
 )
 _APP_DISCLOSURE_EN = {
     "claude-desktop": (
