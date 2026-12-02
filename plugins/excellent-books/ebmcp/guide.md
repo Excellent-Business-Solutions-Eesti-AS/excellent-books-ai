@@ -63,14 +63,29 @@ Limits:
 
 ## ChatGPT on the web, desktop and phone: nothing to install
 
-Works on the web, on your phone and in the desktop app on both Windows and Mac. Add the connector once in the Codex app:
+Works on the web, on your phone and in the desktop app on both Windows and Mac.
 
-1. Open **Plugins**, press **Add** and choose **Add custom MCP server**.
-2. Name: `Excellent Books`. Server URL: `https://booksmcp.excellent.ee/mcp`. Leave Authentication at “OAuth or no authentication”.
-3. Tick “I understand and want to continue” and save.
-4. The **Excellent Books sign-in** page opens in your browser: enter your Books server address and the numbers of the companies you want to use, then sign in with MyStandard.
+### Your company uses ChatGPT Business or Enterprise
 
-Signing in, what leaves your computer and approving a change work as described in the first section of this guide. To sign out, tell ChatGPT: “Sign me out of Excellent Books.”
+Members cannot add a server themselves, so your ChatGPT admin adds Excellent Books once for the whole workspace:
+
+1. At admin.openai.com open **Plugins**, press **Add** and choose **Create MCP plugin**.
+2. Name: `Excellent Books`. Server URL: `https://booksmcp.excellent.ee/mcp`. Authentication: OAuth.
+3. Tick “I understand and want to continue” and press **Create**.
+4. The **Excellent Books sign-in** page opens. The admin signs in with their own Books details; this connects only them.
+5. Set **Availability** to **Available**.
+
+Then everyone turns on Excellent Books under **Plugins** in ChatGPT and signs in with their own Books details the first time. Each person sees only what their own Books user may see.
+
+### Your own ChatGPT (Plus or Pro)
+
+1. Open **Plugins**, the **MCPs** tab, press **Add** and choose **Add MCP server**.
+2. Name: `Excellent Books`. Type: **Streamable HTTP**. URL: `https://booksmcp.excellent.ee/mcp`. Press **Save**.
+3. Press **Authenticate** next to **excellent_books**. On the **Excellent Books sign-in** page enter your Books server address and the numbers of the companies you want to use, then sign in with MyStandard.
+
+In the desktop app it works in **Work** mode.
+
+Signing in, what leaves your computer and approving a change work as described in the first section of this guide. Nothing changes in Books without your approval. To sign out, tell ChatGPT: “Sign me out of Excellent Books.”
 
 ### The plugin on your own computer (Codex app on Windows, special cases)
 

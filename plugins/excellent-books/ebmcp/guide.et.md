@@ -63,14 +63,29 @@ Piirangud:
 
 ## ChatGPT veebis, arvutis ja telefonis: midagi ei paigaldata
 
-Töötab veebis, telefonis ning arvutirakenduses nii Windowsis kui ka Macis. Lisage ühendus üks kord Codexi rakenduses:
+Töötab veebis, telefonis ning arvutirakenduses nii Windowsis kui ka Macis.
 
-1. Avage **Plugins**, vajutage **Add** ja valige **Add custom MCP server**.
-2. Name: `Excellent Books`. Server URL: `https://booksmcp.excellent.ee/mcp`. Jätke Authentication väärtuseks „OAuth or no authentication“.
-3. Märkige „I understand and want to continue“ ja salvestage.
-4. Brauseris avaneb **Excellent Booksi sisselogimisleht**: sisestage Booksi serveri aadress ja nende ettevõtete numbrid, mida soovite kasutada, ning logige sisse MyStandardiga.
+### Teie ettevõte kasutab ChatGPT Businessi või Enterprise'i
 
-Sisselogimine, see, mis Teie arvutist välja läheb, ja muudatuse kinnitamine käivad nii, nagu on kirjeldatud selle juhendi esimeses jaotises. Väljalogimiseks kirjutage ChatGPT-le: „Logi mind Excellent Booksist välja.“
+Liikmed ei saa serverit ise lisada, seega lisab ChatGPT administraator Excellent Booksi kogu tööruumile ühe korra:
+
+1. Avage admin.openai.com-is **Plugins**, vajutage **Add** ja valige **Create MCP plugin**.
+2. Name: `Excellent Books`. Server URL: `https://booksmcp.excellent.ee/mcp`. Authentication: OAuth.
+3. Märkige „I understand and want to continue“ ja vajutage **Create**.
+4. Avaneb **Excellent Booksi sisselogimisleht**. Administraator logib sisse oma Booksi andmetega; see ühendab ainult tema enda konto.
+5. Valige **Availability** väärtuseks **Available**.
+
+Seejärel lülitab igaüks ChatGPT-s jaotises **Plugins** Excellent Booksi sisse ja logib esimesel korral sisse oma Booksi andmetega. Igaüks näeb ainult seda, mida tema enda Booksi kasutaja tohib näha.
+
+### Teie oma ChatGPT (Plus või Pro)
+
+1. Avage **Plugins**, vahekaart **MCPs**, vajutage **Add** ja valige **Add MCP server**.
+2. Name: `Excellent Books`. Type: **Streamable HTTP**. URL: `https://booksmcp.excellent.ee/mcp`. Vajutage **Save**.
+3. Vajutage **excellent_books** kõrval **Authenticate**. **Excellent Booksi sisselogimislehel** sisestage Booksi serveri aadress ja ettevõtete numbrid ning logige sisse MyStandardiga.
+
+Arvutirakenduses töötab see režiimis **Work**.
+
+Sisselogimine, see, mis Teie arvutist välja läheb, ja muudatuse kinnitamine käivad nii, nagu on kirjeldatud selle juhendi esimeses jaotises. Booksis ei muutu midagi ilma Teie kinnituseta. Väljalogimiseks kirjutage ChatGPT-le: „Logi mind Excellent Booksist välja.“
 
 ### Plugin Teie enda arvutis (Codexi rakendus Windowsis, erijuhud)
 
