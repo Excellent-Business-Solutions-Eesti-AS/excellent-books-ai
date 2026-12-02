@@ -594,10 +594,11 @@ def execute_items(session, approved: approval.Approved, plan: approval.Plan,
     envelope = approved.envelope
     # Identify the records from the same immutable bytes being dispatched, never a caller's
     # proposals or a mutable payload. Refusals belong to the approved preview as well.
-    records = []
+    records, barcodes = [], []
     for method, path, body in envelope.writes:
         fields = dict(urllib.parse.parse_qsl(body))
         records.append({"code": fields["set_field.Code"], "name": fields["set_field.Name"]})
+        barcodes.append(_clean(fields.get("set_field.BarCode")))
     # Every planned write ends in exactly one bucket, keyed by its place in the envelope; the
     # plan-time refusals come first in `refused` (write_outcome.Outcomes).
     out = write_outcome.Outcomes(ITEM_BUCKETS)
@@ -701,7 +702,15 @@ def execute_items(session, approved: approval.Approved, plan: approval.Plan,
                 item = records[index]
                 verdict, theirs = write_outcome.judge_create(after.get(item["code"]),
                                                              item["code"], item["name"])
-                if verdict == write_outcome.ABSENT and index in unclear:
+                stored_barcode = _clean((after.get(item["code"]) or {}).get("BarCode"))
+                if (verdict == write_outcome.CREATED and barcodes[index]
+                        and stored_barcode != barcodes[index]):
+                    # Sol document-plan review MUST 3: the item is ours, its barcode is not there.
+                    out.put(index, "created", dict(item, barcode_warning=(
+                        "Excellent Books shows barcode %s for this item, not the planned %s. "
+                        "Check the item's barcode in Excellent Books before scanning it."
+                        % (stored_barcode or "(none)", barcodes[index]))))
+                elif verdict == write_outcome.ABSENT and index in unclear:
                     # Task 22 gate round 4 (Sol MUST): an empty 401 after a sent write is never
                     # "not found after create"; it stays unverified with the access note. A
                     # read-back that shows the item still decides it was created.

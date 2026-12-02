@@ -100,11 +100,13 @@ ROW_COLUMNS = [
     ("UnitCode", "Ühik", "text"), ("Price", "Ühikuhind", "money"), ("vRebate", "%", "qty"),
     ("AccNumber", "Konto", "code"), ("Comment", "Selgitus", "text"),
     ("Objects", "Objekt", "text"), ("VATCode", "KM", "text"), ("Sum", "Summa", "money"),
+    ("DebVal", "Deebet", "money"), ("CredVal", "Kreedit", "money"),
 ]
 
 # Totals along the bottom, in the order Books prints them.
 TOTALS = [("Sum1", "Vahesumma"), ("DiscSum", "Allahindlus"), ("Sum3", "KM"),
-          ("Sum4", "KOKKU"), ("PayVal", "KOKKU"), ("RecVal", "Kokku")]
+          ("Sum4", "KOKKU"), ("PayVal", "KOKKU"), ("RecVal", "Kokku"),
+          ("DSum", "Deebet kokku"), ("CSum", "Kreedit kokku")]
 
 _OK = {"1": "Jah", "0": "Ei"}
 # The grand total, as opposed to a subtotal. Sum1 is Vahesumma and must never be reported as

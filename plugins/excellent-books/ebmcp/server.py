@@ -2368,7 +2368,7 @@ async def plan_contacts(new_contacts: list, company: str | int | None = None) ->
              "postcode": "111 35", "region": "", "country": "SE",
              "email": "order@example.com", "phone": "+46 8 123 456",
              "mobile": "", "website": "", "comment": "", "contact_person": ""}
-        `code` and `name` are required. A delivery preview may propose a code for the
+        A new contact needs `code` and `name`. A delivery preview may propose a code for the
         person to review. A code already in use is refused for a new contact.
             `"role"` is "supplier" (the default: a delivery, a purchase invoice) or "customer"
             (the sales side); it ticks that checkbox on the new contact and no other.
@@ -2408,6 +2408,13 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
     Only manual entries with a code from the company's fiscal years can be changed here.
     Correct document-made transactions at their source in Books or plan a correcting journal entry.
 
+    An activity (ActVc) needs ActType. A price (PLVc) is PLCode, ArtCode and ExVatPrice; change
+    one with record_id "<price list>/<item>".
+
+    Done in Excellent Books, not here: an order from a quotation (the quotation's Operations
+    menu, Create Order) and a credit note (the invoice's Operations menu, Create Credit Note).
+    An order planned here from a quotation's lines is a new order, not linked to it.
+
     On orders, quotations and purchase orders the visible planned ship date is PlanShip (YYYY-MM-DD, or a week number where the company keeps weeks); PlanShipDate alone does not update it.
 
     Returns a preview and a `plan_id` for the person's approval. A chat preview includes
@@ -2435,7 +2442,7 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
         rows: lines, one entry each, {"ArtCode": "2011", "Quant": 2}. On a change, give each
         line its number as "line": N, from 1. The preview shows that line as it is now.
         record_id: empty to create a record. To change one, give its number or code, or
-            "<year code>/<number>" for TRVc.
+            "<year code>/<number>" for TRVc, "<price list>/<item>" for PLVc.
         company: the configured Books company number or name (required when several are configured)
     """
     refused = await asyncio.to_thread(_writes_off)

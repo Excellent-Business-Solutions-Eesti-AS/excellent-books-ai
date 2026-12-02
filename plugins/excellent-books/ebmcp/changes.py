@@ -125,7 +125,7 @@ PAYMENT_FIELDS = {
 # docs/2026-11-16-write-recipes.md); checked at plan so the person approves nothing doomed.
 REQUIRED_ON_CREATE = {"qtvc": ("CustCode",), "ivvc": ("CustCode",), "povc": ("PayDeal",),
                       "vivc": ("PayDeal",), "shvc": ("SerNr",), "opvc": ("PayDate",),
-                      "trvc": ("TransDate",)}
+                      "trvc": ("TransDate",), "actvc": ("ActType",), "plvc": ("PLCode", "ArtCode")}
 REQUIRED_ON_ANY_CREATE_LINE = {"trvc": ("AccNumber",)}
 REQUIRED_ON_LINE = {"vivc": ("AccNumber",)}       # 1010 even when the line names an item
 # Measured Books error codes and messages for missing fields.
@@ -133,6 +133,7 @@ REQUIRED_CODES = {"custcode": ("1125", "Enter Customer Code"),
                   "paydeal": ("1256", "Enter payment term"),
                   "sernr": ("1557", "Not in any defined series"),
                   "paydate": ("1053", "Enter date"),
+                  "acttype": ("1058", "May not be blank Activity Type"),
                   "accnumber": ("1010", "Account missing")}
 # A field Books accepts and silently drops on that register: refused, with the one to use.
 FIELD_HINTS = {("ivvc", "Comment"): "InvComment"}
@@ -202,7 +203,11 @@ DERIVED = {
                               "UnitComment", "VATCode", "rowGP", "stp")},
     },
 }
-LINE_ONLY_REFUSED = ("stp",)                   # a line's type: Books sets it
+LINE_ONLY_REFUSED = ("stp",)
+# Sol document-plan review MUST 4: say where a credit note is made (Excellent Knowledge: the
+# invoice's Operations menu, "Koosta kreeditarve").
+CREDIT_NOTE_ROUTE = ("A credit note is made in Excellent Books from the original invoice "
+                     "(Operations menu, Create Credit Note); this connector does not credit an invoice.")                   # a line's type: Books sets it
 
 _SETTINGS = ("{name} is a settings block. Settings, number series and access rules change how "
              "the whole company's Excellent Books works, so a person changes them in Excellent "
@@ -323,6 +328,9 @@ def payment_warning(register: str, header: dict) -> str:
 
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 _TRANSACTION_ID = re.compile(r"[0-9]+/[0-9]+")
+# Registers keyed by two fields, addressed as "<first>/<second>" (measured: TRVc 2026-12-02,
+# PLVc 2026-12-03, docs/2026-11-16-write-recipes.md sections 10 and 12).
+COMPOSITE_KEYS = {"trvc": ("IntYc", "Number"), "plvc": ("PLCode", "ArtCode")}
 _URL = re.compile(r"""\burl=['"]/api/[^/'"]+/([^/'"]+)/([^'"]+)['"]""")
 
 
@@ -453,6 +461,12 @@ def _record_id(register: str, record_id) -> str:
         if not _TRANSACTION_ID.fullmatch(rid):
             raise ChangeError("Give the transaction ID as '<year code>/<number>', e.g. '60/1'.")
         return rid
+    if rid and register.casefold() == "plvc":
+        price_list, slash, item = rid.partition("/")
+        if (not slash or not price_list.strip() or not item.strip() or len(rid) > 60
+                or any(c in rid for c in "?#\\") or not rid.isprintable() or has_control(rid)):
+            raise ChangeError("Give the price as '<price list code>/<item code>', e.g. 'A1/2007'.")
+        return rid
     if rid and (len(rid) > 60 or any(c in rid for c in "/?#\\") or not rid.isprintable()
                 or has_control(rid) or set(rid) == {"."}):
         raise ChangeError("%r is not a record number or code." % rid)
@@ -462,12 +476,19 @@ def _record_id(register: str, record_id) -> str:
 def _record_path(register: str, record_id: str | None = None) -> str:
     if record_id is None:
         return "/" + register
-    parts = record_id.split("/") if register.casefold() == "trvc" else [record_id]
+    folded = register.casefold()
+    parts = (record_id.split("/") if folded == "trvc"
+             else record_id.split("/", 1) if folded == "plvc" else [record_id])
     return "/" + register + "/" + "/".join(urllib.parse.quote(part, safe="") for part in parts)
 
 
 def _transaction_id(header: dict) -> str:
     return "%s/%s" % (header.get("IntYc", ""), header.get("Number", ""))
+
+
+def _composite_id(register: str, header: dict) -> str:
+    first, second = COMPOSITE_KEYS[register.casefold()]
+    return "%s/%s" % (header.get(first, ""), header.get(second, ""))
 
 
 def _lines(rows, update: bool) -> list:
@@ -536,10 +557,13 @@ def _check_names(session, entry, register: str, header: dict, lines: list) -> tu
     types = entry.get("types") or {}
     system = [n for n in list(header) + [k for line in lines for k in line if k != "line"]
               if n.casefold() in SYSTEM_FIELDS or types.get(n) == register_fields.PACKED]
-    system += [k for line in lines for k in line if k.casefold() in LINE_ONLY_REFUSED]
+    credit = [k for line in lines for k in line if k.casefold() in LINE_ONLY_REFUSED]
+    system += credit
     if system:
         raise ChangeError("%s is kept by Excellent Books itself and is not written through this "
-                          "connector." % ", ".join(sorted(set(system))))
+                          "connector.%s" % (", ".join(sorted(set(system))),
+                                            " " + CREDIT_NOTE_ROUTE
+                                            if credit and register.casefold() == "ivvc" else ""))
     return header, lines
 
 
@@ -694,9 +718,11 @@ def _check_required(register: str, header: dict, lines: list, record_id: str,
     def refuse(field, where=""):
         error = REQUIRED_CODES.get(field.casefold())
         said = ' (its error %s, "%s")' % error if error else ""
+        source = write_outcome.FIELD_SOURCES.get(field.casefold())
         raise ChangeError("Excellent Books refuses a %s without %s%s%s. "
-                          "Nothing was planned. Give %s and plan again."
-                          % (register, field, where, said, field))
+                          "Nothing was planned. Give %s%s and plan again."
+                          % (register, field, where, said, field,
+                             " (%s)" % source if source else ""))
 
     if not record_id:
         for field in REQUIRED_ON_CREATE.get(folded, ()):
@@ -706,7 +732,9 @@ def _check_required(register: str, header: dict, lines: list, record_id: str,
         for field in REQUIRED_ON_ANY_CREATE_LINE.get(folded, ()):
             if not any(k.casefold() == field.casefold() and str(v).strip()
                        for line in lines for k, v in line.items()):
-                raise ChangeError("Give %s on at least one %s line and plan again." % (field, register))
+                source = write_outcome.FIELD_SOURCES.get(field.casefold())
+                raise ChangeError("Give %s on at least one %s line%s and plan again."
+                                  % (field, register, " (%s)" % source if source else ""))
     for line in lines:
         existing = record_id and line["line"] in (current_lines or {})
         for field in REQUIRED_ON_LINE.get(folded, ()):
@@ -740,8 +768,12 @@ def _read_whole(session, register: str, record_id: str) -> tuple:
         return None, {}, ""
     for raw, (header, lines) in zip(erp._elements(response.body, register),
                                     erp.records_with_lines(response.body, register)):
-        keys = ((_transaction_id(header),) if register.casefold() == "trvc"
+        keys = ((_composite_id(register, header),) if register.casefold() in COMPOSITE_KEYS
                 else (header.get("SerNr"), header.get("Code")))
+        if (register.casefold() == "plvc"
+                and header.get("PLCode") != record_id.partition("/")[0]):
+            continue        # Sol review 2026-12-03: the joined text alone is ambiguous
+
         if record_id in keys:
             return header, lines, raw
     problems = erp.reply_problems(response.text)
@@ -810,6 +842,13 @@ def _code_key(header: dict) -> Optional[str]:
 
 
 def _refuse_existing_code(session, register: str, header: dict) -> None:
+    if register.casefold() == "plvc" and all(str(header.get(k, "")).strip()
+                                             for k in COMPOSITE_KEYS["plvc"]):
+        price = _composite_id(register, header)
+        if _read(session, register, price)[0] is not None:
+            raise ChangeError("Item %s has a price on price list %s already. Nothing was planned: "
+                              "to change it, plan an update with record_id '%s'."
+                              % (header["ArtCode"], header["PLCode"], price))
     for key in [k for k in header if k.casefold() in KEY_FIELDS]:
         if _read(session, register, header[key])[0] is not None:
             raise ChangeError("A %s record with the %s %s exists already. Nothing was planned: "
@@ -922,6 +961,12 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         if own:
             raise ChangeError("%s is not set through this connector: Excellent Books numbers "
                               "a journal entry itself. Nothing was planned." % ", ".join(own))
+    if register.casefold() == "plvc" and record_id:
+        own = [k for k in header if k.casefold() in ("plcode", "artcode")]
+        if own:
+            raise ChangeError("%s names the price itself and is not changed through this "
+                              "connector: plan a new price on that list or for that item. "
+                              "Nothing was planned." % ", ".join(own))
     key = [k for k in header if k.casefold() in KEY_FIELDS]
     if record_id and key:
         raise ChangeError("%s is the record's own number or code and is not changed through "
@@ -1470,7 +1515,8 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
     elif not record_id:
         made = _URL.search(reply)
         if made and made.group(1).casefold() == register.casefold():
-            record_id = urllib.parse.unquote(made.group(2))
+            # Books ends a code-keyed URL with "/" (PLVc, measured 2026-12-03); a key never does.
+            record_id = urllib.parse.unquote(made.group(2).rstrip("/"))
         elif code_key:
             record_id = header[code_key]          # a code-keyed register: look for that code
         else:
@@ -1545,6 +1591,13 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
             continue
         not_saved += [{"line": number, "field": k, "wanted": v, "stored": now.get(k, "")}
                       for k, v in fields.items() if not field_saved(k, v, now.get(k), "lines")]
+    if created and register.casefold() == "plvc" and any("line" not in e for e in not_saved):
+        # Sol review 2026-12-03 MUST 1: "Already registered" in a race echoes our price and keeps
+        # theirs; a price not stored as approved may not be ours.
+        return _unverified(register, reply, "identity_not_confirmed", len(lines),
+                           "A price for item %s on price list %s is there, but not as approved; "
+                           "it may be someone else's. Check it in Excellent Books."
+                           % (header.get("ArtCode"), header.get("PLCode")), approved=approved)
     # A create that happened is "created" even when Books changed a value: the record exists,
     # and calling it anything else invites a second create.
     status = "created" if created else "not_saved" if not_saved else "updated"

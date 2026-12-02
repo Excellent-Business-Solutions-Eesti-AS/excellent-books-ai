@@ -46,11 +46,19 @@ NOT_LOGGED_IN = ("Excellent Books could not be logged in to before this write, s
 _CHRONOLOGY = ("Books keeps stock in date order: earlier goods receipts are waiting for OK. "
                "Check and confirm them in Excellent Books: they may be waiting for prices or an "
                "invoice, and an OK cannot be undone through this connector.")
+# Where a valid value for a required field is read (Sol document-plan review 2026-12-02 MUST 1,
+# registers read on pkorea 2026-12-03: PDVc Code/pdComment, AccVc AccNumber/Comment).
+FIELD_SOURCES = {"custcode": 'a contact code from find_records(register="CUVc", sort="Code")',
+                 "paydeal": 'a payment term code from find_records(register="PDVc", sort="Code")',
+                 "accnumber": 'an account number from find_records(register="AccVc", sort="AccNumber")',
+                 "acttype": 'an activity type code from find_records(register="ActTypeVc", sort="Code")'}
 BOOKS_REFUSALS = {
     "1985": _CHRONOLOGY,
-    "1256": "Books needs a payment term. Choose one for this document.",
-    "1125": "Books needs a customer code. Choose the customer for this document.",
-    "1010": "Books says an account is missing. Enter the account it asks for.",
+    "1256": "Books needs a payment term. Choose one for this document, %s." % FIELD_SOURCES["paydeal"],
+    "1125": ("Books needs a customer code. Choose the customer for this document, %s."
+             % FIELD_SOURCES["custcode"]),
+    "1010": ("Books says an account is missing. Enter the account it asks for, %s."
+             % FIELD_SOURCES["accnumber"]),
     "1011": "Books refused the transaction because its debits and credits are out of balance.",
     "1053": "Books needs a date that is missing. Enter the date Books asks for.",
     "1557": ("Books needs a document number from a series that covers this date. Check the "
@@ -61,7 +69,8 @@ BOOKS_REFUSALS = {
 }
 # With the field Books names: the measured meaning on its own field, else the general one.
 FIELD_REFUSALS = {
-    ("1010", "AccNumber"): "A line is missing an account. Enter the account on that line.",
+    ("1010", "AccNumber"): ("A line is missing an account. Enter the account on that line, %s."
+                            % FIELD_SOURCES["accnumber"]),
     ("1053", "PayDate"): "Books needs the payment date. Enter the date of the payment.",
     ("1142", "ValidUntilDate"): ("Books did not accept the valid-until date. Set the date on the "
                                  "quotation in Books."),
@@ -71,7 +80,8 @@ FIELD_REFUSALS = {
 # A line's meaning only when Books names the row (Sol re-check, SF3 PARTLY; measured:
 # `<error code='1010' row='0' field='AccNumber'/>`); without one the field is named instead.
 LINE_REFUSALS = {("1010", "AccNumber")}
-NAMED_FIELD = {"1010": "Books needs an account in %s. Enter that account.",
+NAMED_FIELD = {"1010": ("Books needs an account in %%s. Enter that account, %s."
+                        % FIELD_SOURCES["accnumber"]),
                "1053": "Books needs a date in %s. Enter that date.",
                "1142": "Books did not accept the date in %s. Check that date."}
 _FIELD_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
