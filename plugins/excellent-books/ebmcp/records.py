@@ -529,6 +529,16 @@ def apply_currency_rule(rows: list, rule: dict, where: Optional[dict], sums: Opt
             "note": note}
 
 
+def _one_currency_note(rows: list, rule: dict) -> str:
+    """The rule checked every record and none is in another currency: say so, or the AI
+    hedges ("I did not check the rest": live claude.ai test 2026-12-02, 193 open orders)."""
+    serial = rule.get("serial")
+    keyed = bool(serial) and all(r.get(serial) for r in rows)
+    count = len({r.get(serial) for r in rows}) if keyed else len(rows)
+    return ("All %d %s are in the base currency (%s equals %s on each), so the totals need no "
+            "conversion." % (count, rule.get("noun") or "invoices", rule["base"], rule["amount"]))
+
+
 def rule_of(entry: Optional[dict]) -> Optional[dict]:
     """The register's count rule, if its file declares one."""
     return (entry or {}).get("count_rule")
@@ -1054,6 +1064,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if currency:
         shaped["totals"], shaped["groups"] = currency["totals"], currency["groups"]
         notes.append(currency["note"])
+    elif crule and rows and sums and not over_cap and not crule.get("field"):
+        notes.append(_one_currency_note(rows, crule))
     if currency and "totals_by_currency" in currency:
         shaped["totals_by_currency"] = currency["totals_by_currency"]
 
