@@ -35,7 +35,7 @@ Kasutage arvutis Claude Desktopi laiendust ja telefonis majutatud ühendust. Kui
 
 Te logite sisse MyStandardiga. Excellent ei näe kunagi Teie Booksi parooli. Te jääte sisse logituks, kuni logite välja. Väljalogimiseks kirjutage oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Kui eemaldate ühenduse ainult oma tehisintellekti rakendusest, jääte endiselt sisse logituks. Kui Te ühendust 30 päeva ei kasuta, logitakse Teid automaatselt välja. Tööriistapäringud Teie ühendatud tehisintellekti teenusepakkujalt ja vastused Teie Excellent Booksist liiguvad läbi majutatud ühenduse. Ühendust on testitud Claude'iga (claude.ai). Kui lisate ka Excellent Knowledge'i ühenduse, võib Teie tehisintellekt saata sellele otsingusõnu või kogu Teie küsimuse. Küsimuses võib olla Teie Excellent Booksi andmeid. Otsingusõnad ja küsimus jõuavad Excellentini. Selle teadmistebaasi otsing hoiab kasutusstatistika jaoks mälus viimast 1000 otsingufraasi koos aja ja võrguaadressiga, kust need tulid; selle serveri taaskäivitamisel need kaovad. Selle aruannete otsing ei säilita küsimusest midagi. Selle veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu. Tooteabi kaudu esitatud küsimus saadetakse Excellenti teadmistebaasi serverisse (knowledge.excellent.ee) ja seda ei salvestata. Selle küsimuse koostab Teie tehisintellekt, seega võib selles olla Teie Excellent Booksi andmeid; ühendus ise neid ei lisa.
 
-Mida Excellenti server Teie kasutuse kohta salvestab (kasutusread, sisselogimiskirjed, salvestamise auditijälg), on loetletud sisselogimislehe isikuandmete tekstis ja [privaatsuspoliitikas](https://booksmcp.excellent.ee/privacy/). Väljalogimise kohta vaadake ka [väljalogimise abilehte](https://booksmcp.excellent.ee/signout).
+Mida Excellenti server Teie kasutuse kohta salvestab (kasutusread, sisselogimiskirjed, salvestamise auditijälg), on loetletud sisselogimislehe isikuandmete tekstis ja [privaatsuspoliitikas](https://booksmcp.excellent.ee/privacy/); [kasutustingimused](https://booksmcp.excellent.ee/terms/) on eraldi. Väljalogimise kohta vaadake ka [väljalogimise abilehte](https://booksmcp.excellent.ee/signout).
 
 ### Muudatuse kinnitamine
 
@@ -197,4 +197,4 @@ Arendaja ZIP aadressilt https://booksmcp.excellent.ee/download käivitab ühendu
 ## Abi
 
 - Kui soovite teada, kuidas Excellent Booksis midagi teha, paluge tehisintellektil kasutada tooteabi. Soovi korral saate lisada Excellent Knowledge'i ühenduse, https://knowledge.excellent.ee/mcp.
-- Küsimused ja probleemid: excellentinfo@excellent.ee
+- Küsimused ja probleemid: info@excellent.ee

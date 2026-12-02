@@ -29,7 +29,7 @@ approve too; the connector cannot tell its click from yours.
 **The AI can be wrong.** Ask it which report or register an answer came from, and check important
 figures in Excellent Books before you act on them.
 
-**excellentinfo@excellent.ee**
+**info@excellent.ee**
 
 ## Third-party licences
 

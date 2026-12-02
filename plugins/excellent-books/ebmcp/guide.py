@@ -138,7 +138,7 @@ The connector reads your login from its own settings, saved on the Connect Excel
 ## Help
 
 - How Excellent Books works: add the free Excellent Knowledge connector, https://knowledge.excellent.ee/mcp
-- Questions and problems: excellentinfo@excellent.ee
+- Questions and problems: info@excellent.ee
 """
 
 

@@ -35,7 +35,7 @@ Use the Claude Desktop extension on your computer and the hosted connector on yo
 
 You sign in with MyStandard. Excellent never sees your Books password. You stay signed in until you sign out. To sign out, tell your AI: “Sign me out of Excellent Books.” Removing the connector from your AI app alone does not sign you out. If you do not use it for 30 days, you are signed out automatically. Tool requests from your connected AI provider and answers from your Excellent Books pass through the hosted connector; Claude at claude.ai is the AI client it is tested with. If you also add the Excellent Knowledge connector, your AI can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words. A question asked through product help is sent to Excellent's knowledge server (knowledge.excellent.ee) and is not stored. Your AI writes that question, so it can contain data from your Excellent Books; the connector adds none itself.
 
-What Excellent's server records about your use (usage lines, sign-in records, the write audit trail) is listed in the personal data text on the sign-in page and in the [privacy policy](https://booksmcp.excellent.ee/privacy/en.html). To sign out, see also the [sign-out help page](https://booksmcp.excellent.ee/signout).
+What Excellent's server records about your use (usage lines, sign-in records, the write audit trail) is listed in the personal data text on the sign-in page and in the [privacy policy](https://booksmcp.excellent.ee/privacy/en.html); the [terms of use](https://booksmcp.excellent.ee/terms/en.html) are separate. To sign out, see also the [sign-out help page](https://booksmcp.excellent.ee/signout).
 
 ### Approving a change
 
@@ -197,4 +197,4 @@ The developer ZIP from https://booksmcp.excellent.ee/download runs the connector
 ## Help
 
 - For how-to questions about Excellent Books, ask your AI to use product help. The optional Excellent Knowledge connector is at https://knowledge.excellent.ee/mcp.
-- Questions and problems: excellentinfo@excellent.ee
+- Questions and problems: info@excellent.ee
