@@ -112,6 +112,12 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
              if isinstance(entry, dict) and not privacy.is_blocked(name)
              and all(word in (name + " " + str(entry.get("title", ""))).casefold() for word in words)]
     found.sort(key=lambda hit: (len(hit["register"]), hit["register"]))
+    if not found:
+        return {"registers": [], "count": 0, "truncated": False, "source": source,
+                "why": "No register code or title holds those words. " + (
+                    "Titles in the standard listing are Estonian: try an Estonian word, or a "
+                    "register code." if standard else "Titles are in the Books user's language: "
+                    "try the word in that language, or a register code.")}
     return {"registers": found[:SEARCH_LIMIT], "count": len(found),
             "truncated": len(found) > SEARCH_LIMIT, "source": source,
             "note": ("Titles are in Estonian (the standard listing was read in Estonian); search also matches codes." if standard else

@@ -51,6 +51,21 @@ PAGE_ROWS = 50
 PAGE_HINT = ("Showing %d of %d rows. Do not page through them: sum=[...] totals every row, and "
              "group_by=<field> answers \"by customer\" or \"by supplier\" in one call. Pass "
              "max_rows only when the person asked to see the rows themselves.")
+# where={"Closed": ""} matched no order: a checkbox is "0" or "1", never blank, and an empty
+# answer read as "no open orders" (live claude.ai test, 2026-12-02).
+BLANK_FILTER_NOTE = ("Nothing matched, and a filter value was blank (\"\"). A blank matches "
+                     "only an empty field; a checkbox such as Closed is \"0\" or \"1\". Do not "
+                     "report \"none\" before checking the value.")
+
+
+def _has_blank(*filters) -> bool:
+    """True when a where/match filter asks for a blank value."""
+    for given in filters:
+        for value in (given or {}).values() if isinstance(given, dict) else ():
+            values = value if isinstance(value, list) else [value]
+            if any(isinstance(v, str) and v.strip() in ("", "=") for v in values):
+                return True
+    return False
 # A floor under the hang above. Long enough for the slowest measured good call (1.82 s
 # untrimmed over 5,611 records) with room to spare, short enough to be an answer.
 TIMEOUT = 60.0
@@ -1054,6 +1069,9 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             note = note.removeprefix("Amounts are in each invoice's own currency.").lstrip()
         if note:
             notes.append(note)
+    # Not over the cap: rows past it were never read, so "nothing matched" would be unproven.
+    if not over_cap and not shaped["row_count_total"] and _has_blank(where, match):
+        notes.append(BLANK_FILTER_NOTE)
     earlier = _earlier_count(session, register, sort, span, timeout,
                              filtered=bool(match or where), cap=cap)
     answer = {"register": register, "sort": sort, "range": span,

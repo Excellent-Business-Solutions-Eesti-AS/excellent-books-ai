@@ -1649,7 +1649,12 @@ HELP_PER_HOUR = 60
 
 
 async def product_help(question: str, language: str = "") -> dict:
-    """Search Excellent's public help pages (manuals, FAQ, excellent.ee). Keep customer data out of the question."""
+    """Search Excellent's public help pages (manuals, FAQ, excellent.ee). Keep customer data out of the question.
+
+    Most help pages are in Estonian (about 3,500 FAQ articles); English pages are few. For a
+    how-to question in another language, ask in Estonian (translate it, language="et") and
+    answer in the person's language. An error number ("viga 1985") is looked up as well.
+    """
     if credentials.contains_config(question) or credentials.contains_config(language):
         return _config_refusal("product_help")
     if not isinstance(question, str) or not 0 < len(question.strip()) <= help_search.MAX_QUESTION:
@@ -2027,7 +2032,8 @@ async def describe_register(register: str = "", search: str = "",
         register: a register code, e.g. "IVVc", "CUVc", "INVc": returns its header and line
             fields with their types.
         search: words from a register's code or title, e.g. "arve" or "Arved": returns up to 25
-            matching registers. Titles are in the Books user's language.
+            matching registers. Titles are in the Books user's language: search in that
+            language, or take the code from find_records' register list (CUVc = contacts).
         company: the configured Books company number or name (required when several are configured)
     """
     if credentials.contains_config([register, search, company]):
@@ -2035,6 +2041,8 @@ async def describe_register(register: str = "", search: str = "",
     if not str(register or "").strip() and not str(search or "").strip():
         from . import register_fields
         return register_fields.describe({}, standard=False)    # invalid_arguments, before Books
+    if privacy.is_blocked(str(register or "").strip()):
+        return privacy.refusal(str(register).strip())          # no company question first
     company, connection, refusal = await asyncio.to_thread(_company_choice, company)
     if refusal:
         return refusal
