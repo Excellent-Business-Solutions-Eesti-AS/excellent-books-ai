@@ -52,6 +52,7 @@ FIELD_SOURCES = {"custcode": 'a contact code from find_records(register="CUVc", 
                  "artcode": 'an item code from find_records(register="INVc", sort="Code")',
                  "paydeal": 'a payment term code from find_records(register="PDVc", sort="Code")',
                  "accnumber": 'an account number from find_records(register="AccVc", sort="AccNumber")',
+                 "vecode": 'a supplier code from find_records(register="CUVc", sort="Code")',
                  "acttype": 'an activity type code from find_records(register="ActTypeVc", sort="Code")',
                  # Persons (UserVc) are never read here (privacy.is_blocked): earlier claims name them.
                  "person": ('the person code as in Books, e.g. from earlier expense claims: '
@@ -70,6 +71,10 @@ BOOKS_REFUSALS = {
     "1142": "Books did not accept a date. Check the dates of this document.",
     "1202": "Books needs the payment ordered before it can be reconciled. Order it in Excellent Books first.",
     "1102": "Books refused this change to a confirmed record. Check in Books how to correct it.",
+    # Books' own message 1547 is "Already registered" on every register (ERA message codes); kept
+    # here because hosted mode withholds Books' wording (Sol re-check of 2d2e8d3a).
+    "1547": ("Books says this is already registered, a duplicate: for example a supplier's "
+             "invoice number entered before. Check whether this is entered already."),
     # Incoming payments, measured on pkorea 2026-12-03 (write recipes section 8c).
     "20852": "Books did not accept a date: it is before the date of the document it refers to.",
     "1289": ("A payment line without an invoice is a prepayment: give the sales order it is for "
@@ -119,11 +124,17 @@ FIELD_REFUSALS = {
     ("1120", "VATCode"): ("Books does not know the VAT code on this line. Use a VAT code this "
                           "company has, as on its earlier documents; on an item line, leave "
                           "VATCode out and Books takes the item's own."),
+    # Purchase invoices booked to accounts, measured on pkorea 2026-12-03 (write recipes section 16).
+    ("1007", "AccNumber"): ("Books does not know the account on this line. Use %s."
+                            % FIELD_SOURCES["accnumber"]),
+    ("1120", "VECode"): ("Books does not know this supplier code. Choose the supplier, %s."
+                         % FIELD_SOURCES["vecode"]),
 }
 # A line's meaning only when Books names the row (Sol re-check, SF3 PARTLY; measured:
 # `<error code='1010' row='0' field='AccNumber'/>`); without one the field is named instead.
 LINE_REFUSALS = {("1010", "AccNumber"), ("1120", "CustCode"), ("1120", "ArtCode"),
-                 ("1574", "Quant"), ("2210", "ArtCode"), ("1120", "VATCode")}
+                 ("1574", "Quant"), ("2210", "ArtCode"), ("1120", "VATCode"),
+                 ("1007", "AccNumber")}
 # The same code on the header, where Books names no row (measured on pkorea 2026-12-03: an order
 # or a quotation for a customer code Books does not have).
 HEADER_REFUSALS = {

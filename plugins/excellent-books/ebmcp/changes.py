@@ -212,13 +212,32 @@ APPROVED_ORDER_REFUSED = ("Sales order %s is approved (OK) in Excellent Books, a
                           "change to an approved order through its API (measured 2026-12-03: a "
                           "quantity and the customer's order number were both refused). Change it "
                           "in Excellent Books itself. Nothing was planned.")
-# Measured on pkorea 2026-12-03 (write recipes section 15): Books answers 1102 to every change of
-# an OK'd sales invoice, its comment and due date included.
-APPROVED_INVOICE_REFUSED = ("Sales invoice %s is approved (OK) in Excellent Books, and Books takes "
-                            "no change to an approved invoice through its API, not even to its "
-                            "comment or due date (measured 2026-12-03). A correction is a credit "
+# Measured on pkorea 2026-12-03 (write recipes section 15): Books' API answers 1102 to every change
+# of an OK'd sales invoice, its comment included, although the window lets the comment be changed
+# (Kaupo, 2026-12-03; IVVc 360 InvComment via the API: 1102).
+APPROVED_INVOICE_REFUSED = ("Sales invoice %s is approved (OK) in Excellent Books, and Books' API "
+                            "refuses every change to an approved invoice, its comment included "
+                            "(measured 2026-12-03). The comment can still be changed in the "
+                            "invoice window in Excellent Books. Any other correction is a credit "
                             "note, made in Excellent Books from this invoice (Operations menu, "
                             "Create Credit Note). Nothing was planned.")
+# Measured on pkorea 2026-12-03 (write recipes section 16): a VAT amount on a purchase invoice
+# line, sent with the invoice total, made Books store a header VAT of 2,400,000.16 and its OK post
+# 2,399,976.16 of input VAT (VIVc 173); with mixed lines the total itself came out wrong (VIVc 177).
+VIVC_LINE_VAT_REFUSED = ("VATVal on a purchase invoice line is not sent through this connector: "
+                         "Excellent Books computes each line's VAT from its VAT code (VATCode), "
+                         "and a VAT amount given on a line made Books post a wrong VAT amount "
+                         "(measured 2026-12-03). Leave VATVal off the lines. The supplier's own "
+                         "VAT total goes on the invoice itself, as VATVal: Books takes it as "
+                         "given and adds it to the lines for the total. Nothing was planned.")
+# Books' API answers 1102 to every change of an OK'd purchase invoice, its comment included
+# (VIVc 172 and 215, 2026-12-03), although the window lets the comment be changed (Kaupo).
+APPROVED_PURCHASE_INVOICE_REFUSED = (
+    "Purchase invoice %s is approved (OK) in Excellent Books, and Books' API refuses every change "
+    "to an approved purchase invoice, its comment included (measured 2026-12-03). The comment can "
+    "still be changed in the purchase invoice window in Excellent Books. Any other correction is "
+    "made in Excellent Books; a supplier's credit note is entered as a new purchase invoice with "
+    "negative amounts. Nothing was planned.")
 UPDATE_REFUSED = ("%s of an existing %s is not changed through this connector: Excellent Books "
                   "refuses that change through its API in every date form (measured 2026-11-18). "
                   "Set it in Excellent Books itself. Nothing was planned.")
@@ -611,6 +630,9 @@ def _check_names(session, entry, register: str, header: dict, lines: list) -> tu
         whole = sorted(k for k in header if k.casefold() == "discperc")
         if whole:
             raise ChangeError(WHOLE_DISCOUNT_REFUSED % ", ".join(whole))
+    if register.casefold() == "vivc" and any(
+            k.casefold() == "vatval" for line in lines for k in line):
+        raise ChangeError(VIVC_LINE_VAT_REFUSED)
     return header, lines
 
 
@@ -1134,6 +1156,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             raise ChangeError(APPROVED_ORDER_REFUSED % record_id)
         if register.casefold() == "ivvc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(APPROVED_INVOICE_REFUSED % record_id)
+        if register.casefold() == "vivc" and str(current.get("OKFlag", "")).strip() == "1":
+            raise ChangeError(APPROVED_PURCHASE_INVOICE_REFUSED % record_id)
         _check_required(register, header, lines, record_id, current_lines)
         if privacy.is_hr(register=register) and len(current_lines) > privacy.PAYROLL_MAX_ROWS:
             raise ChangeError("An HR or payroll preview covers at most %d lines at once. "
@@ -1208,7 +1232,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         writes=tuple(("PATCH" if record_id else "POST", path,
                       _form(variant, [(r["line"], _fields_of(r)) for r in lines],
                             approval_fields(register),
-                            register.casefold() in APPROVAL_FIELDS).decode("ascii"))
+                            register.casefold() in APPROVAL_FIELDS,
+                            BEFORE_LINES.get(register.casefold(), frozenset())).decode("ascii"))
                      for variant in variants),
         before=fingerprint(current, current_lines, current_raw) if record_id else "",
         preview=json.dumps(preview, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
@@ -1432,20 +1457,29 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
 
 
 CONTACT_FIRST = frozenset({"set_field.custcode", "set_field.vecode"})
+# A header total that goes BEFORE the lines on this register (measured on pkorea 2026-12-03,
+# write recipes section 16): a purchase invoice's VATVal sent before the rows is the supplier's
+# VAT, saved and posted as given (VIVc 188, 190); after the rows Books answers 1011. PayVal stays
+# after: before the rows it saved a VAT of 2,400,000.16 (VIVc 185).
+BEFORE_LINES = {"vivc": frozenset({"vatval"})}
 
 
 def _form(header: dict, lines: list, approving=DEFAULT_APPROVAL_FIELDS,
-          ordered=False) -> bytes:
+          ordered=False, before_lines=frozenset()) -> bytes:
     """The previewed order: header fields, then the lines, then the header totals, then the
     approval fields last: in `approving`'s order when the register's order is measured
-    (`ordered`), else in the order given, as before Task 19a."""
+    (`ordered`), else in the order given, as before Task 19a. A total in `before_lines`
+    stays with the header fields."""
     approval = [(k, v) for k, v in header.items() if k.casefold() in approving]
     if ordered:
         approval.sort(key=lambda pair: approving.index(pair[0].casefold()))
-    totals = [(k, v) for k, v in header.items()
-              if AFTER_LINES.match(k) and k.casefold() not in approving]
+
+    def after(k):
+        return AFTER_LINES.match(k) and k.casefold() not in before_lines
+
+    totals = [(k, v) for k, v in header.items() if after(k) and k.casefold() not in approving]
     pairs = [("set_field.%s" % k, v) for k, v in header.items()
-             if k.casefold() not in approving and not AFTER_LINES.match(k)]
+             if k.casefold() not in approving and not after(k)]
     # The customer or supplier first, as the window does: Books fills the payment term and the
     # currency from it over a value sent before (pkorea 2026-12-03, write recipes section 15).
     pairs.sort(key=lambda pair: pair[0].casefold() not in CONTACT_FIRST)
