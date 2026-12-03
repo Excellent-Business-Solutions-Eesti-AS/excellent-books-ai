@@ -74,6 +74,7 @@ FIELD_LIMITS = {"invc": {"Code": 20, "Name": 100, "Unittext": 10, "Group": 5, "B
 APPROVAL_FIELDS = {
     "ivvc": ("OKFlag",), "orvc": ("OKFlag",), "shvc": ("OKFlag",), "povc": ("OKFlag",),
     "puvc": ("OKFlag",), "vivc": ("OKFlag",), "ipvc": ("OKFlag",),
+    "expvc": ("OKFlag",),                # measured 2026-12-03, write recipes section 13
     "opvc": (),
     "qtvc": (),
 }
@@ -92,6 +93,9 @@ POSTING_TICK = re.compile(r"(?<!o)ok(flag|status)?$|done(flag)?$|finn?ish(ed)?(f
                           r"|sent(ok)?flag$|closedflag$|prelbook$|stockedflag$|transferflag$"
                           r"|confirmedflag$|approvalstatus|unok", re.I)
 MEASURED_TICKS = frozenset()
+# Not a tick but a link to the step after this one: an expense claim's paid-by payout (Sol review
+# of a253c403). Refused like a posting tick.
+LINK_FIELDS = frozenset({("expvc", "ppoknr")})
 # Round 2 (Kaupo 2026-11-18): on a register with a measured approval table (APPROVAL_FIELDS),
 # EVERY field ending in "Flag" is refused unless it approves that register: the write recipes
 # measured no other Flag as safe to send. On the other registers these state flags are refused
@@ -114,10 +118,13 @@ NO_APPROVAL = {
             "as a draft.",
 }
 PAYMENT_REGISTERS = ("ipvc", "opvc")
-# The measured draft fields and incoming payment confirmation (write recipes sections 8 and 8b).
-# Other status fields may send or change a payment.
+# The measured draft fields and incoming payment confirmation (write recipes sections 8, 8b and
+# 8c). Other status fields may send or change a payment. IPVc TransDate is the day the money
+# arrived: Books copies it to each line's PayDate and to the posting (8c). A prepayment line is
+# OrderNr + RecVal, or CustCode + CUPNr + VATCode + RecVal (8c).
 PAYMENT_FIELDS = {
-    "ipvc": {"header": ("PayMode", "Comment", "OKFlag"), "lines": ("InvoiceNr", "RecVal")},
+    "ipvc": {"header": ("PayMode", "TransDate", "Comment", "OKFlag"),
+             "lines": ("InvoiceNr", "RecVal", "OrderNr", "CustCode", "CUPNr", "VATCode")},
     "opvc": {"header": ("PayMode", "PayDate"),
              "lines": ("VISerNr", "RecVal", "Comment")},
 }
@@ -125,7 +132,15 @@ PAYMENT_FIELDS = {
 # docs/2026-11-16-write-recipes.md); checked at plan so the person approves nothing doomed.
 REQUIRED_ON_CREATE = {"qtvc": ("CustCode",), "ivvc": ("CustCode",), "povc": ("PayDeal",),
                       "vivc": ("PayDeal",), "shvc": ("SerNr",), "opvc": ("PayDate",),
-                      "trvc": ("TransDate",), "actvc": ("ActType",), "plvc": ("PLCode", "ArtCode")}
+                      "trvc": ("TransDate",), "actvc": ("ActType",), "plvc": ("PLCode", "ArtCode"),
+                      "expvc": ("Person",)}
+# Required although Books saves without it, because it then saves the wrong thing (measured
+# 2026-12-03, write recipes section 13: an expense claim without Person is filed under the
+# connector's own login user).
+REQUIRED_WHY = {("expvc", "person"): (
+    "An expense claim needs Person, the code of the employee who paid: without it Excellent "
+    "Books files the claim under the connector's own login user. Nothing was planned. Give "
+    "Person%s and plan again.")}
 REQUIRED_ON_ANY_CREATE_LINE = {"trvc": ("AccNumber",)}
 REQUIRED_ON_LINE = {"vivc": ("AccNumber",)}       # 1010 even when the line names an item
 # Measured Books error codes and messages for missing fields.
@@ -157,8 +172,17 @@ TEXT_DATES = {"QTVc": "ValidUntilDate"}
 FALLBACK_ERROR = "1142"
 # What the person reads, one line per field (Kaupo, 2026-11-28: the old set_by + fallback lines
 # named error 1142 and the steps; the steps themselves are unchanged, see fallback_note).
-DEFAULT_SHOWN = ("Books' own default (if Books refuses it, the quotation is saved with this date "
-                 "blank)")                # the field is left out: Books fills its quotation default
+# Decided 2026-12-03 (Kaupo), after pkorea 1377 and the source: Books' own default and any date
+# sent through the API are stored as ISO text ("2027-01-31", shown so in the window), and Books
+# then refuses every later change of that quotation through the API (1142 on ValidUntilDate).
+# A quotation created with the date blank stays changeable, so a create with no date given sends
+# it blank and says so (write recipes section 14).
+DEFAULT_SHOWN = ("Left blank: set it in Excellent Books (a date set through the connector "
+                 "would block later changes of this quotation)")
+GIVEN_DATE_NOTE = (" Through the connector Books stores this date as 2027-01-31-style text and "
+                   "then takes no further change of this quotation; change it in Excellent Books.")
+BLANK_DEFAULT_RESULT = ("The quotation was saved with a blank valid-until date, as planned. Set "
+                        "the valid-until date in Excellent Books itself.")
 BLANK_SHOWN = "Leave blank"              # ... and when the person gave it empty
 BLANK_RESULT = ("The quotation was saved with a blank valid-until date: Excellent Books refused "
                 "the date in every form this connector may send. Set the valid-until date in "
@@ -177,6 +201,17 @@ def fallback_note(date: str, forms: list) -> str:
     return "%s (if Books refuses this date, the quotation is saved with this date blank)" % date
 
 
+# Measured on pkorea 2026-12-03 (write recipes section 14): Books keeps a whole-document discount
+# sent through its API but leaves every amount at full price, on orders, quotations and invoices.
+WHOLE_DISCOUNT_IGNORED = frozenset({"orvc", "qtvc", "ivvc"})
+WHOLE_DISCOUNT_REFUSED = ("%s (a discount on the whole document) is kept by Excellent Books when sent "
+                          "through its API, but the amounts stay at full price (measured "
+                          "2026-12-03). Put the discount on each line instead, as vRebate (per "
+                          "cent). Nothing was planned.")
+APPROVED_ORDER_REFUSED = ("Sales order %s is approved (OK) in Excellent Books, and Books takes no "
+                          "change to an approved order through its API (measured 2026-12-03: a "
+                          "quantity and the customer's order number were both refused). Change it "
+                          "in Excellent Books itself. Nothing was planned.")
 UPDATE_REFUSED = ("%s of an existing %s is not changed through this connector: Excellent Books "
                   "refuses that change through its API in every date form (measured 2026-11-18). "
                   "Set it in Excellent Books itself. Nothing was planned.")
@@ -312,7 +347,8 @@ APPROVE_WARNING = ("This approves the document (OK). That does what approving it
 # customer invoice's open amount by the payment amount.
 PAYMENT_STEPS = {
     ("ipvc", "okflag"): "This confirms an incoming payment: the customer invoice's open amount "
-                        "goes down by the amount paid at once.",
+                        "goes down by the amount paid at once (a prepayment is kept as the "
+                        "customer's credit).",
 }
 PAYMENT_END = ("It cannot be undone through this connector: only a person in Excellent Books can "
                "correct it. Say this to the person in plain words and apply only if they confirm "
@@ -564,6 +600,10 @@ def _check_names(session, entry, register: str, header: dict, lines: list) -> tu
                           "connector.%s" % (", ".join(sorted(set(system))),
                                             " " + CREDIT_NOTE_ROUTE
                                             if credit and register.casefold() == "ivvc" else ""))
+    if register.casefold() in WHOLE_DISCOUNT_IGNORED:
+        whole = sorted(k for k in header if k.casefold() == "discperc")
+        if whole:
+            raise ChangeError(WHOLE_DISCOUNT_REFUSED % ", ".join(whole))
     return header, lines
 
 
@@ -622,6 +662,8 @@ def posting_tick(register: str, name) -> bool:
     reg = str(register).casefold()
     if folded in RESERVED_APPROVALS or (reg, folded) in MEASURED_TICKS:
         return False
+    if (reg, folded) in LINK_FIELDS:
+        return True
     # Round 4 (Sol re-check MUST): a document state without a Flag suffix (QTVc
     # AcceptanceStatus, ORVc OrderStatus, IVVc Status...) is refused there too: none is measured.
     if reg in APPROVAL_FIELDS and folded.endswith(("flag", "status")):
@@ -659,6 +701,94 @@ def _check_payment_fields(register: str, header: dict, lines: list) -> None:
             "itself. Nothing was planned." % (
                 ", ".join(sorted(set(other))), register, ", ".join(allowed["header"]),
                 ", ".join(allowed["lines"])))
+
+
+AMOUNT_DIGITS = 12                # under a trillion: 999,999,999,999.99 at most
+
+
+def _amount(value) -> Optional[Decimal]:
+    """A finite amount written with a decimal point, else None (Sol review: "NaN" raised at the
+    comparison, "49,60" was dropped from a total). An amount of a trillion or more is no payment
+    a warning can judge: "1e1000000" is finite but overflows a sum (Sol re-check of 7c431af1)."""
+    try:
+        amount = Decimal(str(value).strip())
+    except (ArithmeticError, ValueError):
+        return None
+    # adjusted() reads the exponent; abs() or a comparison would round and overflow.
+    return amount if amount.is_finite() and amount.adjusted() < AMOUNT_DIGITS else None
+
+
+def payment_warnings(session, register: str, lines: list, current: dict | None = None,
+                     current_lines: dict | None = None) -> list:
+    """Measured 2026-12-03 (write recipes section 8c): Books accepts an incoming payment above an
+    invoice's open amount, also on an invoice paid already, and leaves the customer in credit.
+    The preview says so; nothing is refused (Kaupo 2026-11-24: no more walls). Only a sure case
+    warns: a failed or substituted read, or an invoice in another currency, says nothing.
+    A change to a draft payment (an amount alone, or its OK) is checked as the whole payment will
+    stand: its lines now with the planned fields over them. An approved payment is already in
+    the open amount, so it is not compared again."""
+    if register.casefold() != "ipvc":
+        return []
+    if current is not None:
+        if str(current.get("OKFlag", "")).strip() == "1":
+            return []
+        merged = {n: dict(fields) for n, fields in (current_lines or {}).items()}
+        for line in lines:
+            merged.setdefault(line.get("line"), {}).update(_fields_of(line))
+        lines = list(merged.values())
+    paid, unsure = {}, set()
+    for line in lines:
+        named = {str(k).casefold(): v for k, v in _fields_of(line).items()}
+        number = str(named.get("invoicenr") or "").strip()
+        if not re.fullmatch(r"[0-9]{1,12}", number):     # "²" passes isdigit, not int (Sol)
+            continue
+        number = str(int(number))                         # Books keeps 5, not 005
+        value = _amount(named.get("recval"))
+        if value is None:
+            unsure.add(number)                            # a total without it would be too low
+        else:
+            paid[number] = paid.get(number, Decimal(0)) + value
+    warnings = []
+    for number, value in paid.items():
+        if number in unsure:
+            continue
+        span = "%s:%s" % (number, number)
+        try:
+            response = session.rest_get("/ARVc", sort="InvoiceNr", range=span,
+                                        fields="InvoiceNr,RVal,BookRVal", timeout=30)
+            rows = write_outcome.checked_records(response, "ARVc")
+            echo = erp.data_attrs(response.body)
+        except Exception:  # a warning only: no read, no warning
+            continue
+        # Books echoes what it read; a missing or substituted span or key proves nothing.
+        if echo.get("range", "").strip() not in (number, span) or echo.get("sort", "InvoiceNr") != "InvoiceNr":
+            continue
+        rows = [r for r in rows if str(r.get("InvoiceNr", "")).strip() == number]
+        amounts = [(_amount(r.get("RVal")), _amount(r.get("BookRVal"))) for r in rows]
+        if any(o is None or b is None or b != o for o, b in amounts):
+            continue                                      # another currency or unreadable
+        try:
+            warning = _overpaid(number, value, sum((o for o, _ in amounts), Decimal(0)))
+        except ArithmeticError:       # an amount too big to round (Sol review of the change path)
+            continue
+        if warning:
+            warnings.append(warning)
+    return warnings
+
+
+def _overpaid(number: str, value: Decimal, still_open: Decimal) -> Optional[str]:
+    if value <= still_open:
+        return None
+    more = (value - still_open).quantize(Decimal("0.01"))
+    if still_open <= 0:
+        return ("Invoice %s has nothing left to pay in Excellent Books: it is paid already, or "
+                "it is not an approved invoice. A paid invoice still takes this payment, which "
+                "leaves the customer %s in credit: check that it was not entered twice."
+                % (number, more))
+    return ("Invoice %s has %s left to pay; this payment is %s, which is %s more. Books "
+            "accepts it and leaves the customer %s in credit." % (
+                number, still_open.quantize(Decimal("0.01")), value.quantize(Decimal("0.01")),
+                more, more))
 
 
 CONTROL_REFUSAL = ("%s holds a line break, tab, invisible character, special space or other "
@@ -716,9 +846,12 @@ def _check_required(register: str, header: dict, lines: list, record_id: str,
     folded = register.casefold()
 
     def refuse(field, where=""):
+        source = write_outcome.FIELD_SOURCES.get(field.casefold())
+        if (folded, field.casefold()) in REQUIRED_WHY:
+            raise ChangeError(REQUIRED_WHY[(folded, field.casefold())]
+                              % (" (%s)" % source if source else ""))
         error = REQUIRED_CODES.get(field.casefold())
         said = ' (its error %s, "%s")' % error if error else ""
-        source = write_outcome.FIELD_SOURCES.get(field.casefold())
         raise ChangeError("Excellent Books refuses a %s without %s%s%s. "
                           "Nothing was planned. Give %s%s and plan again."
                           % (register, field, where, said, field,
@@ -990,6 +1123,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             raise ChangeError("Supplier payment %s is already ordered in Excellent Books, so it "
                               "is not changed through this connector: only a draft is. Change "
                               "it in Excellent Books itself. Nothing was planned." % record_id)
+        if register.casefold() == "orvc" and str(current.get("OKFlag", "")).strip() == "1":
+            raise ChangeError(APPROVED_ORDER_REFUSED % record_id)
         _check_required(register, header, lines, record_id, current_lines)
         if privacy.is_hr(register=register) and len(current_lines) > privacy.PAYROLL_MAX_ROWS:
             raise ChangeError("An HR or payroll preview covers at most %d lines at once. "
@@ -1030,6 +1165,9 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             # see every line they approve.
             preview["lines"] = lines
     _check_contact(session, register, header, current)
+    if warnings := payment_warnings(session, register, lines, current if record_id else None,
+                                    current_lines if record_id else None):
+        preview["warnings"] = warnings
     build = getattr(session, "system_version", None)
     if reason := vivc_build_reason(register, build):
         raise VivcBuildUnverified(reason)
@@ -1149,8 +1287,8 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
 
     A TEXT_DATES field is the exception (QTVc ValidUntilDate): `variants` are the headers of the
     bound writes of one create, in the order they may be sent: the person's date in the company
-    form, then in ISO, then empty; with no date given, the field left out, then empty; given
-    empty, that one write. `header` is what the person sees (the date as ISO), `shown` adds what
+    form, then in ISO, then empty; with no date given or given empty, one write with it empty
+    (Kaupo 2026-12-03: Books' own default would block later changes). `header` is what the person sees (the date as ISO), `shown` adds what
     the preview says about it. A change of it on an existing record is refused.
     `date_format` is the company format the bytes depend on, or None when none was needed."""
     text_field = TEXT_DATES.get(register)
@@ -1185,8 +1323,8 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
         return ChangeError(
             "%s is read by Excellent Books in the company's own date format, and this connector "
             "could not read that format (SysFormatBlock), so the date cannot be sent reliably. "
-            "Nothing was planned. Leave %s out (Excellent Books fills its default), or set it in "
-            "Excellent Books." % (name, name))
+            "Nothing was planned. Leave %s out (the quotation is then saved with it blank), or set "
+            "it in Excellent Books." % (name, name))
 
     def convert(name, value, local, *, date_only=False):
         value = str(value).strip()
@@ -1263,7 +1401,8 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
         date_header.add(text_field)
         given = header.get(text_field)
         if given is None:
-            variants = [dict(header), dict(header, **{text_field: ""})]
+            header[text_field] = ""
+            variants = [header]
             shown[text_field] = {"value": DEFAULT_SHOWN}
         elif str(given).strip():
             company = convert(text_field, given, True)
@@ -1273,7 +1412,8 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
                 if value not in forms:
                     forms.append(value)
             variants = [dict(header, **{text_field: value}) for value in forms]
-            shown[text_field] = {"value": fallback_note(header[text_field], forms)}
+            shown[text_field] = {"value": fallback_note(header[text_field], forms)
+                                 + GIVEN_DATE_NOTE}
         else:
             header[text_field] = ""
             variants = [header]
@@ -1494,6 +1634,9 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                 **write_outcome.refusal_explanations(said), "note": note}
     header = variants[index] if index < len(variants) else header
     blank = bool(text_field) and len(variants) > 1 and header.get(text_field) == ""
+    # One write with the date blank: planned so (no date given, or the person's own blank).
+    blank_default = (bool(text_field) and not record_id and len(variants) == 1
+                     and header.get(text_field) == "")
 
     code_key = _code_key(header)
     made = None
@@ -1632,10 +1775,11 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
               "not_saved": not_saved,
               "note": "The record and its lines were read back from Excellent Books after "
                       "writing."}
-    if blank and created:
+    if (blank or blank_default) and created:
         # Said from the read-back, not from what was sent (Sol review 2026-11-18, SHOULD).
         kept = str(stored.get(text_field) or "").strip()
-        result["valid_until"] = BLANK_NOT_STORED % kept if kept else BLANK_RESULT
+        result["valid_until"] = (BLANK_NOT_STORED % kept if kept else
+                                 BLANK_RESULT if blank else BLANK_DEFAULT_RESULT)
         result["note"] += " " + result["valid_until"]
     said = erp.reply_problems(reply)
     if said:

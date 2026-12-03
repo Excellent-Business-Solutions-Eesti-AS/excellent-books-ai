@@ -1146,8 +1146,10 @@ def chat_confirmation(envelope, register, language, *, company=""):
                               or (key != "matched_on" and value not in (None, ""))))
     if _changes_existing_record(envelope):
         parts.append(copy["race_gap"])
-    parts.extend(f"{copy['warning']}: {_chat_value(warning)}"
-                 for warning in _person_warnings(data, envelope.kind))
+    # A list (a payment's overpayment notes) is one line per note, never a raw list.
+    parts.extend(f"{copy['warning']}: {_chat_value(item)}"
+                 for warning in _person_warnings(data, envelope.kind)
+                 for item in (warning if isinstance(warning, list) else [warning]))
     if envelope.kind == "goods_receipt" and (note := _for_the_person(data.get("confirm"))):
         parts.append(f"{copy['warning']}: {_chat_value(note)}")
     if envelope.needs_ack:

@@ -49,9 +49,13 @@ _CHRONOLOGY = ("Books keeps stock in date order: earlier goods receipts are wait
 # Where a valid value for a required field is read (Sol document-plan review 2026-12-02 MUST 1,
 # registers read on pkorea 2026-12-03: PDVc Code/pdComment, AccVc AccNumber/Comment).
 FIELD_SOURCES = {"custcode": 'a contact code from find_records(register="CUVc", sort="Code")',
+                 "artcode": 'an item code from find_records(register="INVc", sort="Code")',
                  "paydeal": 'a payment term code from find_records(register="PDVc", sort="Code")',
                  "accnumber": 'an account number from find_records(register="AccVc", sort="AccNumber")',
-                 "acttype": 'an activity type code from find_records(register="ActTypeVc", sort="Code")'}
+                 "acttype": 'an activity type code from find_records(register="ActTypeVc", sort="Code")',
+                 # Persons (UserVc) are never read here (privacy.is_blocked): earlier claims name them.
+                 "person": ('the person code as in Books, e.g. from earlier expense claims: '
+                            'find_records(register="ExpVc", sort="Person", group_by="Person")')}
 BOOKS_REFUSALS = {
     "1985": _CHRONOLOGY,
     "1256": "Books needs a payment term. Choose one for this document, %s." % FIELD_SOURCES["paydeal"],
@@ -66,20 +70,55 @@ BOOKS_REFUSALS = {
     "1142": "Books did not accept a date. Check the dates of this document.",
     "1202": "Books needs the payment ordered before it can be reconciled. Order it in Excellent Books first.",
     "1102": "Books refused this change to a confirmed record. Check in Books how to correct it.",
+    # Incoming payments, measured on pkorea 2026-12-03 (write recipes section 8c).
+    "20852": "Books did not accept a date: it is before the date of the document it refers to.",
+    "1289": ("A payment line without an invoice is a prepayment: give the sales order it is for "
+             "(OrderNr), or a prepayment number (CUPNr) with its VAT code (VATCode)."),
+    "1252": "Books did not find the order this refers to. Check the order number.",
 }
 # With the field Books names: the measured meaning on its own field, else the general one.
 FIELD_REFUSALS = {
     ("1010", "AccNumber"): ("A line is missing an account. Enter the account on that line, %s."
                             % FIELD_SOURCES["accnumber"]),
     ("1053", "PayDate"): "Books needs the payment date. Enter the date of the payment.",
-    ("1142", "ValidUntilDate"): ("Books did not accept the valid-until date. Set the date on the "
-                                 "quotation in Books."),
+    ("1142", "ValidUntilDate"): ("Books did not accept the quotation's valid-until date. A "
+                                 "quotation whose valid-until date was set through the API "
+                                 "(it shows like 2027-01-31) takes no change through the API: "
+                                 "make this change, or set the date, in Excellent Books itself."),
     ("1102", "OKFlag"): ("Books refused to undo the confirmation. Check in Books how to correct "
                          "the record."),
+    ("20852", "InvoiceNr"): ("The payment is dated before the invoice date. Use the day the money "
+                             "arrived (TransDate), which cannot be before the invoice date."),
+    # A payment line's customer comes from its invoice: an invoice Books cannot pay (not OK'd,
+    # or no such number) answers 1120 on the line's CustCode.
+    ("1120", "CustCode"): ("Books did not find the customer of this payment line. On an invoice "
+                           "line it comes from the invoice: that invoice is not an approved sales "
+                           "invoice with an amount to pay; check the number against the open "
+                           'invoices, find_records(register="ARVc", sort="InvoiceNr"). On a '
+                           "prepayment line, check the customer code."),
+    ("1252", "CUPNr"): ("This company uses sales order numbers as prepayment numbers: give an "
+                        "existing sales order as OrderNr instead."),
+    # Expense claims (ExpVc), measured on pkorea 2026-12-03 (write recipes section 13); only in
+    # the measured form (Sol review of a253c403: by code alone they would mislead elsewhere).
+    ("2130", "SerNr"): ("Books cannot confirm this: the person's card has no account it needs "
+                        "(for an expense claim, the claim account). Set it on the person's card "
+                        "in Excellent Books, then confirm again."),
+    ("1028", "Person"): "Books does not know this person code. Give %s." % FIELD_SOURCES["person"],
+    ("1058", "VATCode"): ("Books needs a VAT code (VATCode) on this line. On a prepayment it is "
+                          "the VAT code of the sale the prepayment is for."),
+    # A quotation line with an item code Books does not have (pkorea 2026-12-03).
+    ("1120", "ArtCode"): ("Books does not know the item code on this line. Use %s."
+                          % FIELD_SOURCES["artcode"]),
 }
 # A line's meaning only when Books names the row (Sol re-check, SF3 PARTLY; measured:
 # `<error code='1010' row='0' field='AccNumber'/>`); without one the field is named instead.
-LINE_REFUSALS = {("1010", "AccNumber")}
+LINE_REFUSALS = {("1010", "AccNumber"), ("1120", "CustCode"), ("1120", "ArtCode")}
+# The same code on the header, where Books names no row (measured on pkorea 2026-12-03: an order
+# or a quotation for a customer code Books does not have).
+HEADER_REFUSALS = {
+    ("1120", "CustCode"): ("Books does not know this customer code. Choose the customer, %s."
+                           % FIELD_SOURCES["custcode"]),
+}
 NAMED_FIELD = {"1010": ("Books needs an account in %%s. Enter that account, %s."
                         % FIELD_SOURCES["accnumber"]),
                "1053": "Books needs a date in %s. Enter that date.",
@@ -195,13 +234,14 @@ def refusal_explanations(problems: list) -> dict:
     explanations = {}
     for problem in problems:
         code = problem.get("error")
-        if code not in BOOKS_REFUSALS:
-            continue
         field = str(problem.get("field") or "")
         field = field if _FIELD_NAME.match(field) else ""
         measured = FIELD_REFUSALS.get((code, field))
         if (code, field) in LINE_REFUSALS and not str(problem.get("row") or "").strip():
-            measured = None
+            measured = HEADER_REFUSALS.get((code, field))
+        # 1120 and 1058 are explained only in their measured payment forms (FIELD_REFUSALS).
+        if not (measured or code in BOOKS_REFUSALS):
+            continue
         sentence = measured or (
             NAMED_FIELD[code] % field if field and code in NAMED_FIELD else BOOKS_REFUSALS[code])
         if sentence not in explanations.get(code, ""):

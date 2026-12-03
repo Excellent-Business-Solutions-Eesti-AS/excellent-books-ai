@@ -2408,6 +2408,13 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
     Only manual entries with a code from the company's fiscal years can be changed here.
     Correct document-made transactions at their source in Books or plan a correcting journal entry.
 
+    An incoming payment (IPVc) is PayMode, TransDate (the day the money arrived) and one line
+    per invoice with InvoiceNr and RecVal. A prepayment line is OrderNr and RecVal, or CustCode,
+    CUPNr, VATCode and RecVal. The preview warns when a payment is more than an invoice's open amount.
+
+    A new expense claim (ExpVc, an employee's receipts) needs Person; lines AccNumber, Sum,
+    VATCode, Comment, and the receipt's ExpDate, VECode and DocNr.
+
     An activity (ActVc) needs ActType. A price (PLVc) is PLCode, ArtCode and ExVatPrice; change
     one with record_id "<price list>/<item>".
 
@@ -2416,6 +2423,10 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
     An order planned here from a quotation's lines is a new order, not linked to it.
 
     On orders, quotations and purchase orders the visible planned ship date is PlanShip (YYYY-MM-DD, or a week number where the company keeps weeks); PlanShipDate alone does not update it.
+    A discount goes on each line as vRebate (per cent); Books does not apply a whole-document
+    DiscPerc sent here. An approved (OK) sales order is changed in Excellent Books.
+    A new quotation gets a blank valid-until date unless the person names one: a date set here
+    blocks later changes of that quotation, so the person sets it in Excellent Books.
 
     Returns a preview and a `plan_id` for the person's approval. A chat preview includes
     `confirm_text`. A different change needs a new preview.
