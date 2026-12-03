@@ -212,6 +212,13 @@ APPROVED_ORDER_REFUSED = ("Sales order %s is approved (OK) in Excellent Books, a
                           "change to an approved order through its API (measured 2026-12-03: a "
                           "quantity and the customer's order number were both refused). Change it "
                           "in Excellent Books itself. Nothing was planned.")
+# Measured on pkorea 2026-12-03 (write recipes section 15): Books answers 1102 to every change of
+# an OK'd sales invoice, its comment and due date included.
+APPROVED_INVOICE_REFUSED = ("Sales invoice %s is approved (OK) in Excellent Books, and Books takes "
+                            "no change to an approved invoice through its API, not even to its "
+                            "comment or due date (measured 2026-12-03). A correction is a credit "
+                            "note, made in Excellent Books from this invoice (Operations menu, "
+                            "Create Credit Note). Nothing was planned.")
 UPDATE_REFUSED = ("%s of an existing %s is not changed through this connector: Excellent Books "
                   "refuses that change through its API in every date form (measured 2026-11-18). "
                   "Set it in Excellent Books itself. Nothing was planned.")
@@ -1125,6 +1132,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
                               "it in Excellent Books itself. Nothing was planned." % record_id)
         if register.casefold() == "orvc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(APPROVED_ORDER_REFUSED % record_id)
+        if register.casefold() == "ivvc" and str(current.get("OKFlag", "")).strip() == "1":
+            raise ChangeError(APPROVED_INVOICE_REFUSED % record_id)
         _check_required(register, header, lines, record_id, current_lines)
         if privacy.is_hr(register=register) and len(current_lines) > privacy.PAYROLL_MAX_ROWS:
             raise ChangeError("An HR or payroll preview covers at most %d lines at once. "
@@ -1422,6 +1431,9 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
     return header, lines, shown, (known[0] if known else None), variants, date_checks
 
 
+CONTACT_FIRST = frozenset({"set_field.custcode", "set_field.vecode"})
+
+
 def _form(header: dict, lines: list, approving=DEFAULT_APPROVAL_FIELDS,
           ordered=False) -> bytes:
     """The previewed order: header fields, then the lines, then the header totals, then the
@@ -1434,6 +1446,9 @@ def _form(header: dict, lines: list, approving=DEFAULT_APPROVAL_FIELDS,
               if AFTER_LINES.match(k) and k.casefold() not in approving]
     pairs = [("set_field.%s" % k, v) for k, v in header.items()
              if k.casefold() not in approving and not AFTER_LINES.match(k)]
+    # The customer or supplier first, as the window does: Books fills the payment term and the
+    # currency from it over a value sent before (pkorea 2026-12-03, write recipes section 15).
+    pairs.sort(key=lambda pair: pair[0].casefold() not in CONTACT_FIRST)
     for number, fields in lines:
         pairs += [("set_row_field.%d.%s" % (number - 1, k), v) for k, v in fields.items()]
     pairs += [("set_field.%s" % k, v) for k, v in totals + approval]
@@ -1464,6 +1479,35 @@ UNVERIFIED = ("Excellent Books did not confirm this write, and that does not pro
               "a create can answer with messages only and still make the record. Do NOT plan "
               "the same change again. Read the register first (find_records, newest records, "
               "or the record itself) and tell the person what you find.")
+
+
+NOTHING_SAVED_NOTE = ("Excellent Books refused this and nothing was saved: it answered with an "
+                      "error and no record, and nothing at all was written on the Books server "
+                      "between the moment before the write and the moment after it.")
+
+
+def _server_sequence(session, register: str) -> Optional[str]:
+    """Books' server-wide write sequence (`<data sequence=...>`), read with the smallest read of
+    `register`; None when it cannot be read. Measured on pkorea 1377, 2026-12-03: the same value
+    on every register, unchanged by reads (password and MyStandard sign-ins alike, after the
+    session's first request), moved by every write anywhere on the server."""
+    try:
+        response = session.rest_get("/%s" % register, timeout=30, sort="SerNr", limit=1,
+                                    fields="SerNr")
+    except Exception:
+        return None
+    if getattr(response, "status", None) != 200:
+        return None
+    return write_outcome.server_sequence(response.body)
+
+
+def _nothing_saved(session, register: str, status, body, before: Optional[str]) -> bool:
+    """True only when Books' answer is a refusal by shape (HTTP 200, no <data> root, at least
+    one <error code=...>) AND its server-wide write sequence did not move across the write: then
+    no record was saved, by this write or anyone's. Anything else stays unverified."""
+    if status != 200 or before is None or not write_outcome.is_refusal_shape(body):
+        return False
+    return _server_sequence(session, register) == before
 
 
 def _unverified(register: str, reply: str, why: str, lines: int,
@@ -1551,6 +1595,13 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
     variants = [dict(v) for v in planned.get("variants") or (planned["header"],)]
     text_field = TEXT_DATES.get(register)
     index = 0
+    # A serial-numbered create (not code-keyed, not a composite key: a journal entry or a
+    # price): Books' server-wide write sequence is read once, last before the FIRST send, so a
+    # refusal can be proven (_nothing_saved) and a save by an earlier variant is never hidden by
+    # a later baseline (Sol review of 24071fa6, MUST 1).
+    sequenced = (not record_id and register.casefold() not in COMPOSITE_KEYS
+                 and not _code_key(variants[0]))
+    sequence_before = None
     try:
         try:
             _before_writing(session, planned, envelope, register, record_id, header)
@@ -1567,6 +1618,14 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                 erp.check_desktop_write_budget()
                 if index and still_allowed is not None and not still_allowed():
                     raise erp.WritePolicyRefused(write_outcome.NOT_SENT)
+                if sequenced and not index:
+                    sequence_before = _server_sequence(session, register)
+                elif sequenced and sequence_before is not None and _server_sequence(
+                        session, register) != sequence_before:
+                    # The form before answered 1142, yet the server wrote: it may have been
+                    # saved, so no further form goes out (Sol re-check of a68b191d, MUST 1).
+                    return _unverified(register, "", "server_wrote_between_forms", len(lines),
+                                       approved=approved)
                 response = session.request(session.cfg.origin + path,
                                            form_body.encode("ascii"), headers,
                                            method=method, approved=approved)
@@ -1613,6 +1672,13 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
         for later in envelope.writes[index:]:
             if approved.peek_next(*later):
                 approved.skip_next(*later)
+    if refused and sequenced and (sequence_before is None or _server_sequence(
+            session, register) != sequence_before):
+        # Every form answered 1142, but the server wrote meanwhile, or that cannot be read
+        # (before or after): one of them may have been saved (Sol re-checks of 4209d5a0,
+        # a68b191d and 86988c84, MUST 1).
+        return _unverified(register, reply, "refused_while_server_wrote", len(lines),
+                           approved=approved)
     if refused:
         audit.record("apply_record_change", register=register, outcome="failed",
                      reason="refused_%s_every_form" % FALLBACK_ERROR, lines=len(lines),
@@ -1663,6 +1729,17 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
         elif code_key:
             record_id = header[code_key]          # a code-keyed register: look for that code
         else:
+            if sequenced and _nothing_saved(session, register, status, response.body,
+                                            sequence_before):
+                audit.record("apply_record_change", register=register, outcome="failed",
+                             reason="refused_nothing_saved", lines=len(lines),
+                             **audit.approval_facts(approved))
+                said = erp.reply_problems(reply)
+                return {"status": write_outcome.REFUSED, "register": register, "erp_said": said,
+                        **write_outcome.refusal_explanations(said),
+                        "note": NOTHING_SAVED_NOTE + write_outcome.said_note(
+                            " Tell the person what Books asked for (erp_explanations, erp_said) "
+                            "and plan it again with that.", " Then plan it again.")}
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
 
     try:

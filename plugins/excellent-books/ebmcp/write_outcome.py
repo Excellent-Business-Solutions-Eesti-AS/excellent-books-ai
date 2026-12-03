@@ -109,10 +109,21 @@ FIELD_REFUSALS = {
     # A quotation line with an item code Books does not have (pkorea 2026-12-03).
     ("1120", "ArtCode"): ("Books does not know the item code on this line. Use %s."
                           % FIELD_SOURCES["artcode"]),
+    # Sales invoice lines, measured on pkorea 2026-12-03 (write recipes section 15).
+    ("1574", "Quant"): ("Books takes no negative quantity on this line. On an invoice, goods or "
+                        "money taken back is a credit note, made in Excellent Books from the "
+                        "original invoice (Operations menu, Create Credit Note)."),
+    ("2210", "ArtCode"): ("This company needs an item code on every line with a quantity or a "
+                          "price. Use %s. A line with only a text (Spec) needs no item."
+                          % FIELD_SOURCES["artcode"]),
+    ("1120", "VATCode"): ("Books does not know the VAT code on this line. Use a VAT code this "
+                          "company has, as on its earlier documents; on an item line, leave "
+                          "VATCode out and Books takes the item's own."),
 }
 # A line's meaning only when Books names the row (Sol re-check, SF3 PARTLY; measured:
 # `<error code='1010' row='0' field='AccNumber'/>`); without one the field is named instead.
-LINE_REFUSALS = {("1010", "AccNumber"), ("1120", "CustCode"), ("1120", "ArtCode")}
+LINE_REFUSALS = {("1010", "AccNumber"), ("1120", "CustCode"), ("1120", "ArtCode"),
+                 ("1574", "Quant"), ("2210", "ArtCode"), ("1120", "VATCode")}
 # The same code on the header, where Books names no row (measured on pkorea 2026-12-03: an order
 # or a quotation for a customer code Books does not have).
 HEADER_REFUSALS = {
@@ -248,6 +259,57 @@ def refusal_explanations(problems: list) -> dict:
             explanations[code] = ("%s %s" % (explanations[code], sentence)
                                   if code in explanations else sentence)
     return {"erp_explanations": explanations} if explanations else {}
+
+
+_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
+
+
+def server_sequence(body) -> Optional[str]:
+    """The `sequence` on the <data> root of a complete Books document: its server-wide write
+    counter. Parsed, never searched: a comment or a cut-off reply gives None (Sol review of
+    24071fa6, MUST 2)."""
+    text = _evidence_text(body)
+    try:
+        root = ElementTree.fromstring(text) if text is not None else None
+    except (ElementTree.ParseError, LookupError, ValueError):
+        return None
+    sequence = root.get("sequence") if root is not None and root.tag == "data" else None
+    return sequence if sequence and sequence.isdigit() else None
+
+
+def is_refusal_shape(body) -> bool:
+    """A create answer that is a refusal by its shape: a complete reply of top-level elements
+    with no <data> element anywhere (no record) and at least one <error> with a code. Measured
+    on pkorea 1377, 2026-12-03 (write recipes section 15): messages alone come with saved
+    records too. A reply that does not parse is no refusal."""
+    text = _evidence_text(body)
+    if text is None:
+        return False
+    try:
+        root = ElementTree.fromstring("<reply>%s</reply>" % _DECLARATION.sub("", text, 1))
+    except (ElementTree.ParseError, LookupError, ValueError):
+        return False
+    if any(_local(element.tag) == "data" for element in root.iter()):
+        return False
+    # Only Books' own plain <error> counts; a namespaced one is someone else's.
+    return any(element.tag == "error" and (element.get("code") or "").strip()
+               for element in root)
+
+
+def _evidence_text(body) -> Optional[str]:
+    """A reply as text for evidence: strict UTF-8 (a damaged byte is no evidence, Sol re-check
+    of a68b191d), without a leading byte-order mark or blank space."""
+    if isinstance(body, (bytes, bytearray)):
+        try:
+            body = bytes(body).decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    return (body or "").lstrip("\ufeff \t\r\n")
+
+
+def _local(tag) -> str:
+    """An element's name without a namespace (Sol re-check of 4209d5a0)."""
+    return str(tag).rsplit("}", 1)[-1]
 
 
 def has_data_root(body) -> bool:

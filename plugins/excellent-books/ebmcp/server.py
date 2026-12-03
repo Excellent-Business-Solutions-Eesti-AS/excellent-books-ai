@@ -2424,7 +2424,8 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
 
     On orders, quotations and purchase orders the visible planned ship date is PlanShip (YYYY-MM-DD, or a week number where the company keeps weeks); PlanShipDate alone does not update it.
     A discount goes on each line as vRebate (per cent); Books does not apply a whole-document
-    DiscPerc sent here. An approved (OK) sales order is changed in Excellent Books.
+    DiscPerc sent here. An approved (OK) sales order or sales invoice is changed in Excellent
+    Books (an invoice by a credit note).
     A new quotation gets a blank valid-until date unless the person names one: a date set here
     blocks later changes of that quotation, so the person sets it in Excellent Books.
 
