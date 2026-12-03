@@ -54,6 +54,7 @@ FIELD_SOURCES = {"custcode": 'a contact code from find_records(register="CUVc", 
                  "accnumber": 'an account number from find_records(register="AccVc", sort="AccNumber")',
                  "vecode": 'a supplier code from find_records(register="CUVc", sort="Code")',
                  "acttype": 'an activity type code from find_records(register="ActTypeVc", sort="Code")',
+                 "itemgroup": 'an item group from find_records(register="ITVc", sort="Code")',
                  # Persons (UserVc) are never read here (privacy.is_blocked): earlier claims name them.
                  "person": ('the person code as in Books, e.g. from earlier expense claims: '
                             'find_records(register="ExpVc", sort="Person", group_by="Person")')}
@@ -129,6 +130,22 @@ FIELD_REFUSALS = {
                             % FIELD_SOURCES["accnumber"]),
     ("1120", "VECode"): ("Books does not know this supplier code. Choose the supplier, %s."
                          % FIELD_SOURCES["vecode"]),
+    # Contacts and items, measured on pkorea 2026-12-03 (write recipes section 17).
+    ("1256", "PayDeal"): ("Books needs a payment term it knows. Choose one, %s."
+                          % FIELD_SOURCES["paydeal"]),
+    ("1501432", "RegNr1"): ("This company asks for a registration number (RegNr1) on a company "
+                            "contact. Add the company's registration number; a private person "
+                            "needs none."),
+    ("1582", "CurncyCode"): ("Books does not know this currency code. Use a currency this company "
+                             "has, as on its earlier documents (for example EUR or USD)."),
+    ("30229", "eMail"): ("Books did not accept the e-mail address. Give one address, like "
+                         "name@example.com."),
+    ("1120", "CountryCode"): ("Books does not know this country code. Use a country code from "
+                              "Books' own country list (for example EE, LV or FI)."),
+    ("1120", "Group"): "Books does not know this group code. For an item, use %s." % (
+        FIELD_SOURCES["itemgroup"]),
+    ("1951", "VATCode"): ("Books says the VAT code is missing or one it does not know. Use a VAT "
+                          "code this company has, as on its earlier documents or items."),
 }
 # A line's meaning only when Books names the row (Sol re-check, SF3 PARTLY; measured:
 # `<error code='1010' row='0' field='AccNumber'/>`); without one the field is named instead.

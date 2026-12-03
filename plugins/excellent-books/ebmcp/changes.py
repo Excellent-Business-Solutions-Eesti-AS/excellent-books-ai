@@ -644,6 +644,45 @@ def too_long(register: str, fields: dict) -> list:
             if k.casefold() in limits and len(v) > limits[k.casefold()][1]]
 
 
+# Books reads a number field by dropping what is not a digit or a point, at HTTP 200: INVc UPrice1
+# "12,50" was stored as 1250.00, "9,99" as 999.00 and "1 234.50" as 1.00 (pkorea 1377, 2026-12-03).
+_NUMBER_TYPE = re.compile(r"^M4(?:[0-9]*U?Val|Qty|Rate|Int|Long)$")
+_WIRE_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+# A whole number may come as an AI's JSON float (1.0); it goes out as "1" (Sol re-check of 3a54ea28).
+_WHOLE_NUMBER = re.compile(r"([+-]?[0-9]+)(?:\.0*)?")
+
+
+def _check_numbers(entry: dict, header: dict, lines: list) -> None:
+    """A field the customer's listing types as a number takes a plain number (12.50) or empty;
+    a whole-number field a whole number, written without its ".0" in place."""
+    header_types = entry.get("types") or {}
+    # An old listing has no line types; a name on both sides keeps only its header type there.
+    line_types = (entry.get("line_types") if "line_types" in entry else
+                  {n: k for n, k in header_types.items() if n not in set(entry.get("header") or [])})
+    wrong = []
+    for fields, types in [(header, header_types)] + [(line, line_types or {}) for line in lines]:
+        for name, value in fields.items():
+            kind = str(types.get(name) or "")
+            if name == "line" or not _NUMBER_TYPE.match(kind):
+                continue
+            text = str(value).strip()
+            if not text:
+                continue
+            if kind in ("M4Int", "M4Long"):
+                found = _WHOLE_NUMBER.fullmatch(text)
+                if found:
+                    fields[name] = found.group(1)
+                else:
+                    wrong.append("%s %r (a whole number, for example 3)" % (name, value))
+            elif not _WIRE_NUMBER.fullmatch(text):
+                wrong.append("%s %r (for example 12.50)" % (name, value))
+    if wrong:
+        raise ChangeError("%s: a number field takes digits, with a decimal point where it has "
+                          "decimals, and nothing else (no thousands separator, no currency). "
+                          "Excellent Books would read 12,50 as 1250. Nothing was planned."
+                          % ", ".join(wrong))
+
+
 def _check_lengths(register: str, header: dict) -> None:
     over = too_long(register, header)
     if over:
@@ -1112,6 +1151,11 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     header, lines = _check_names(session, entry, register, header, lines)
     _check_payment_fields(register, header, lines)
     _check_lengths(register, header)
+    # Before _dates, which copies the header into a quotation's variants: the whole-number rewrite
+    # ("3.0" -> "3") must reach every copy (Sol re-check of d30cf770, MUST). Ticks first: "true" on
+    # an approval field typed M4Int is a tick, not a number.
+    _normalise_flags(register, header, lines)
+    _check_numbers(entry, header, lines)
     if not record_id:
         _check_required(register, header, lines, record_id)
     header, lines, shown, date_format, variants, date_checks = _dates(

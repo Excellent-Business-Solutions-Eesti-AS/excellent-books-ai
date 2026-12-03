@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import urllib.parse
 from typing import Optional
 
@@ -212,6 +213,50 @@ def _preview_fields(pairs):
     return shown
 
 
+# Books saves a second contact with a VAT or registration number another contact has, with only a
+# message ("VAT Reg. Number already exists: <code>", pkorea 1377, 2026-12-03), and hosted mode
+# withholds Books' wording: the preview names the other contact by code (never by name).
+_NUMBER_FIELDS = (("vat_number", "VATNr", "VAT number"),
+                  ("registration_number", "RegNr1", "registration number"))
+
+
+def _number_key(value) -> str:
+    return re.sub(r"[\s.\-]", "", _clean(value)).upper()
+
+
+def _numbers_in_use(records) -> dict:
+    """{(field, normalised number): first contact code} of the company contacts read. A private
+    person's RegNr1 can be a personal code: people are never matched (Sol review of 669920c8,
+    MUST 1)."""
+    used = {}
+    for record in records:
+        if _clean(record.get("CustType")) not in ("", "0"):
+            continue
+        for _, field, _ in _NUMBER_FIELDS:
+            key = _number_key(record.get(field))
+            if key:
+                used.setdefault((field, key), _clean(record.get("Code")))
+    return used
+
+
+def _same_numbers(used: dict, code: str, contact: dict) -> list:
+    """Warnings for the numbers of a new contact another contact has; records them for the
+    rest of the batch."""
+    found = []
+    if KINDS.get(_clean(contact.get("type")).casefold(), "0") != "0":
+        return found     # a new private person is neither matched nor remembered
+    for key, field, words in _NUMBER_FIELDS:
+        number = _number_key(contact.get(key))
+        if not number:
+            continue
+        other = used.setdefault((field, number), code)
+        if other != code:
+            found.append("Contact %s has the same %s as %s. They may be the same company: check "
+                         "before approving, Excellent Books saves it anyway." % (
+                             other, words, code))
+    return found
+
+
 def plan(session, store: approval.PlanStore, new_contacts: list,
          timeout: float = TIMEOUT, *, max_writes: int = MAX_CONTACTS) -> dict:
     """Read and validate a bounded batch. Issue exact bytes for approval; never write."""
@@ -232,6 +277,7 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
     # Validate the entire batch before issuing any plan.
     entries, shown, writes, refused, already, before = [], [], [], [], [], {}
     reserved, roles_planned = set(existing), set()
+    numbers, warnings = _numbers_in_use(existing.values()), []
     base_path = urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/") + "/CUVc"
     for contact in new_contacts:
         code, role = _clean(contact.get("code")), role_only(contact)
@@ -264,6 +310,7 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
                 refused.append({"code": code, "why": "a contact with this code already exists"})
                 continue
             reserved.add(code)
+            warnings.extend(_same_numbers(numbers, code, contact))
             write = ("POST", base_path, urllib.parse.urlencode(
                 pairs, quote_via=urllib.parse.quote))
             summary = {"code": code, "name": _clean(contact.get("name"))}
@@ -279,6 +326,8 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
     preview = {"status": "planned" if writes else "nothing_to_plan", "contacts": shown,
                "refused": refused, "already": already,
                "note": approval.APPLY_NOTE}
+    if warnings and writes:
+        preview["warnings"] = warnings
     if not writes:
         preview["note"] = ("Nothing to plan or write. All requested roles are already ticked."
                            if already and not refused else
