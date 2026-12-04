@@ -803,7 +803,7 @@ class Session:
                 if register and register.casefold() == "vivc":
                     from .changes import vivc_build_reason
 
-                    if reason := vivc_build_reason(register, self.system_version):
+                    if reason := vivc_build_reason(register, self.system_version, self):
                         raise WritePolicyRefused(reason)
                 # A preflight GET can re-login on a new build before this write starts.
                 # Check the store-owned snapshot at dispatch as well as at the server gate.
@@ -1128,6 +1128,21 @@ class HostedSession(Session):
         return False
 
 
+def employee_mode(session) -> bool:
+    """A hosted session on one of Excellent's own Books servers (hosted.employee_servers): reports
+    and purchase invoices run on any Books build there. Read again on every check, so a server
+    taken off the list loses it at the next call. Never in a local or plugin install."""
+    if not isinstance(session, HostedSession):
+        return False
+    from . import config, hosted
+    try:
+        if config.mode() != "hosted":
+            return False
+    except config.ConfigError:
+        return False
+    return hosted.is_employee_origin(getattr(session.cfg, "origin", None), os.environ)
+
+
 class MyStandardSession(HostedSession):
     """An HSESSION minted with a StandardID bearer for one Books company."""
 
@@ -1296,6 +1311,13 @@ class MyStandardSession(HostedSession):
     def reports_allowed(self) -> bool:
         from . import hosted
 
+        if employee_mode(self):
+            # Any build; the build is learnt first so the crash markers and the run-name
+            # refusals see it (blind review of 0285856d, SHOULD 2).
+            if not self.cookie or self.system_version is None:
+                self.login()
+            # No known build, no report: the crash markers are per build (Astra re-check of 25db7234).
+            return self.system_version is not None
         builds = hosted.report_builds(os.environ)
         # Sign-in learns the build for restored and company sessions. An empty list needs no login.
         if builds and (not self.cookie or self.system_version is None):

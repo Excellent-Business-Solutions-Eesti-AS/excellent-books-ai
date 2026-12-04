@@ -297,10 +297,10 @@ def mystandard_counter_report(run_names, build) -> bool:
     """True when one of the run names ends with the counter on this Books build."""
     folded = {remote_catalog.fold(n) for n in run_names}
     blocked = {remote_catalog.fold(n) for n in MYSTANDARD_COUNTER_RUN_NAMES}
-    try:
-        number = tuple(int(part) for part in str(build).split("."))
-    except ValueError:
-        number = ()                      # an unknown build: assume the oldest
+    text = str(build)
+    # An unknown or malformed build ("9", "", None) is the oldest (Astra review of 0285856d).
+    number = (tuple(int(part) for part in text.split("."))
+              if re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", text) else ())
     if number < (8, 5, 56, 1370):
         blocked |= {remote_catalog.fold(n) for n in MYSTANDARD_COUNTER_BEFORE_1370}
     return bool(folded & blocked)
@@ -522,8 +522,12 @@ def off_its_build(doc: dict, session) -> Optional[str]:
     """The refusal text for a Books-window entry whose fields cannot be checked on this ERP,
     known without asking it: the session's version is not among the entry's checked builds.
     None when that is not the case (another entry, a checked build, or a version not known yet)."""
+    from .erp import employee_mode
+
     version = getattr(session, "system_version", None)
     builds = erp_fields.checked_on(doc)
+    if employee_mode(session):
+        return None       # Excellent's own servers: any build (Kaupo, 2026-12-04)
     if doc.get("spec_source") == "books-window" and version and version not in builds:
         status, until = control.build_status(version)
         if status == "verified":
@@ -1271,6 +1275,13 @@ def check_join(spec: dict) -> Optional[dict]:
         raise SpecError("join needs column, register and field; got %r" % (spec,))
     if privacy.is_blocked(register):
         return privacy.refusal(register)
+    from . import records            # local: records imports this module
+    ranged = records._NEEDS_RANGE_FOLDED.get(str(register).casefold())
+    if ranged:
+        # A join is a filter, and a filter reads every record (Kaupo, 2026-12-04: no full ActVc reads).
+        return {"error": "needs_range", "register": ranged,
+                "why": "A join cannot use %s: it would read every record. " % ranged +
+                       "Read it with find_records and a range instead."}
     for what, name in (("register", register), ("field", field)):
         if not _NAME.match(str(name)):
             raise SpecError("the join's %s must be a plain name such as CUVc or CountryCode, "

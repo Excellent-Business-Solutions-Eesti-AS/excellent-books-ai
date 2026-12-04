@@ -34,6 +34,9 @@ from .erp import reply_problems
 from .erp import unescape as _unescape
 
 MAX_DOCUMENTS = 3
+# One number matches one record, or a few with a shared key; a "number" written as a span
+# ("1:99999999") would otherwise bring the whole register, every field (Sol review, 2026-12-04).
+FETCH_LIMIT = 10
 # A 199-line order renders 45 KB of HTML and carries 199 rows into the model's context. The
 # document stays whole: `line_count` is the true figure, `lines_omitted` says what was cut, and
 # `max_lines` raises the cap for the caller who genuinely wants every line.
@@ -280,6 +283,7 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
     else:
         params, timeout = {"sort": key, "range": number}, 60.0
 
+    params["limit"] = FETCH_LIMIT
     response = session.rest_get("/%s" % register, timeout=timeout, **params)
     status = getattr(response, "status", 200)
     if status >= 400:

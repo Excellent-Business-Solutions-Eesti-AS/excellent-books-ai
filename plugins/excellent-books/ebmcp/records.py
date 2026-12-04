@@ -43,6 +43,15 @@ from . import config, control, privacy, register_fields, remote_catalog, reports
 from .erp import CompanyAccessError, data_attrs, iter_record_lines, list_lines, list_records
 
 READ_CAP = 5000
+# Registers that grow without end are read only with a range on one of their keys (Kaupo,
+# 2026-12-04: "dont GET all ActVc records"; keys measured on pkorea 1377).
+NEEDS_RANGE = {"ActVc": ("TransDate", "CUCode", "ActType", "PRCode", "SerNr")}
+_NEEDS_RANGE_FOLDED = {name.casefold(): name for name in NEEDS_RANGE}
+NEEDS_RANGE_WHY = ("%s (activities: every call, mail and task) is read only with a range: a date "
+                   "span on TransDate (2026-11-01:2026-11-30), one customer on CUCode, one "
+                   "activity type on ActType or one project on PRCode; a span needs both ends. "
+                   "Ask the person which period or customer they mean; do not read it slice "
+                   "by slice to cover everything.")
 MAX_ROWS = 200
 # The page when nothing was filtered, summed or grouped (project review 2026-10-04, Kaupo: yes).
 # The overdue question read 200 rows of ARVc, 44,985 chars, and took 12-15 s against 4-6 s for
@@ -70,6 +79,7 @@ def _has_blank(*filters) -> bool:
 # untrimmed over 5,611 records) with room to spare, short enough to be an answer.
 TIMEOUT = 60.0
 
+# Used with fullmatch: "$" alone lets a trailing newline through (Sol review, 2026-12-04).
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{1,31}$")
 _cache: dict = {}
 
@@ -558,7 +568,7 @@ def _exact_value(span: str) -> str:
 def load(register: str, root: Optional[Path] = None) -> Optional[dict]:
     """The catalogue entry for a register, or None when nobody has written one. From the fetched
     catalogue (remote_catalog); `root` reads `<root>/<register>.yaml` instead (tests)."""
-    if not _IDENTIFIER.match(str(register or "")):
+    if not _IDENTIFIER.fullmatch(str(register or "")):
         return None
     if root is None:
         return remote_catalog.register(register)
@@ -669,14 +679,14 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if secret:
         return {"error": "secret_field", "register": str(register or ""), "fields": secret,
                 "why": privacy.SECRET_FIELD_REFUSAL % ", ".join(secret)}
-    if not _IDENTIFIER.match(str(register or "")):
+    if not _IDENTIFIER.fullmatch(str(register or "")):
         return {"error": "bad_register",
                 "why": "%r is not a register name. Give a plain code such as ARVc or APVc."
                        % register}
     if (load(register, root) or {}).get("kind") == "block":
         # A settings block has one record and no key; its own reader, below.
         return read_block(session, register, load(register, root), range, timeout)
-    if not sort or not _IDENTIFIER.match(str(sort)):
+    if not sort or not _IDENTIFIER.fullmatch(str(sort)):
         return {"error": "no_sort",
                 "why": ("`sort` names the key the ERP ranges over and there is no default. "
                         "Without it `range` fails, and a call carrying only a filter did not "
@@ -837,6 +847,12 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         notes.append("Records with no %s are left out: an open start would bring every one of them "
                      "(154 of 173 orders on the demo have none). To see those, read without a range "
                      "and where={\"%s\": \"\"}." % (sort, sort))
+    ranged = _NEEDS_RANGE_FOLDED.get(str(register).casefold())   # Books reads "actvc" as ActVc
+    if ranged and (not span or (":" in span and not all(
+            end.strip() for end in span.split(":", 1)))):
+        # An open end ("2000-01-01:", ":2026-11-30") is the whole register again.
+        return {"error": "needs_range", "keys": list(NEEDS_RANGE[ranged]),
+                "why": NEEDS_RANGE_WHY % ranged}
     # An open invoice with no due date is in an open-start answer and counts as overdue; the answer
     # names it apart (Kaupo, 2026-10-04). The due date is fetched so a grouped read can count it.
     undated = (register, sort) in BLANK_DATES_BELONG and span.startswith(":")

@@ -690,8 +690,8 @@ async def _erp(work, finish=lambda result: result, *, preflight=None, hr=(), tur
                 turn.end()
 
     try:
-        return finish(await hosted.SERVER_GATE.run(live.cfg.origin, live.grant_id,
-                                                   in_turn, work, live, preflight))
+        return finish(_employee_note(await hosted.SERVER_GATE.run(
+            live.cfg.origin, live.grant_id, in_turn, work, live, preflight), live))
     except hosted.Busy as exc:
         return finish({"error": "busy", "why": str(exc)})
     except erp_mod.CallerTokenExpired:           # waited past its token: the grant stays
@@ -1480,7 +1480,7 @@ def _execution_check_live(envelope, planned, register, hosted_mode) -> Optional[
                     "not be checked. Nothing was written; plan it again."}
     if envelope.books_user != (live.usercode or live.cfg.user):
         return {"error": "connection_changed", "why": "The Books user changed. Plan it again."}
-    if why := changes.vivc_build_reason(register, live.system_version):
+    if why := changes.vivc_build_reason(register, live.system_version, live):
         return {"error": changes.VivcBuildUnverified.code, "why": why}
     build = planned.payload.get("system_version")
     if not build or build != live.system_version:
@@ -1538,6 +1538,19 @@ def _finished_outcome(planned: approval.DonePlan) -> dict:
 
 
 # -- the tools ------------------------------------------------------------------------------
+
+EMPLOYEE_NOTICE = ("Employee mode: this Books server is one of Excellent's own test servers, so reports "
+                   "and purchase invoices run on any Books build here, including builds not verified "
+                   "for customers. A report that restarts Books is still refused. Report what looks "
+                   "wrong as a Books bug.")
+
+
+def _employee_note(result, live):
+    """Every hosted answer on an employee server says so (docs/2026-12-04-employee-mode-proposal.md)."""
+    if isinstance(result, dict) and erp_mod.employee_mode(live):
+        result["employee_mode"] = EMPLOYEE_NOTICE
+    return result
+
 
 def _finish(result, register=None, doc=None):
     """Every result that carries ERP data: no private key leaves (privacy.mask_private_keys).
@@ -1888,7 +1901,8 @@ async def find_records(register: str, sort: str, range: str = "",
 
     For current balances and overdue amounts, `ARVc` holds open sales invoices and supports
     an indexed range on `DueDate`. This tool also returns grouped totals from matching records.
-    A read stops at 5,000 records: narrow range for big registers.
+    A read stops at 5,000 records: narrow range for big registers; activities (ActVc)
+    need a range with both ends.
 
     Catalogued so far:
 
@@ -2618,7 +2632,8 @@ async def _turn(work):
     if not conn.gdpr:
         return {"error": "consent_required", "why": privacy.consent_required("hosted")}
     try:
-        return await hosted.SERVER_GATE.run(conn.origin, conn.grant_id, work)
+        return _employee_note(await hosted.SERVER_GATE.run(conn.origin, conn.grant_id, work),
+                              conn.session)
     except hosted.Busy as exc:
         return {"error": "busy", "why": str(exc)}
     except erp_mod.CallerTokenExpired:

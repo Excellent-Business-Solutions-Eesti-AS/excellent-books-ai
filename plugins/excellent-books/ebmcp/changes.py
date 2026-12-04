@@ -413,8 +413,10 @@ class VivcBuildUnverified(ChangeError):
 VIVC_VERIFIED_BUILDS = ("8.5.56.1370", "8.5.56.1377")  # 1377: live VIVc gates on pkorea 2026-11-27
 
 
-def vivc_build_reason(register: Optional[str], build: Optional[str]) -> Optional[str]:
-    if (register or "").casefold() == "vivc" and build not in VIVC_VERIFIED_BUILDS:
+def vivc_build_reason(register: Optional[str], build: Optional[str],
+                      session=None) -> Optional[str]:
+    if (register or "").casefold() == "vivc" and build not in VIVC_VERIFIED_BUILDS \
+            and not erp.employee_mode(session):
         # Only the version number of Books' own text (Astra recheck of ddce18b, NEW MUST 2).
         shown = erp.version_text(build)
         shown = shown if shown[:1].isdigit() else "unknown"
@@ -1129,7 +1131,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     # Again on Books' own spelling: the listing may resolve "excautotaskvc" to a name a
     # case-sensitive W1 pattern closes (Task 22 gate round 4, Sol MUST).
     _register(register)
-    if reason := vivc_build_reason(register, getattr(session, "system_version", None)):
+    if reason := vivc_build_reason(register, getattr(session, "system_version", None), session):
         raise VivcBuildUnverified(reason)
     current, current_lines, current_raw = None, {}, ""
     if contact_reg_nr and record_id:
@@ -1246,7 +1248,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
                                     current_lines if record_id else None):
         preview["warnings"] = warnings
     build = getattr(session, "system_version", None)
-    if reason := vivc_build_reason(register, build):
+    if reason := vivc_build_reason(register, build, session):
         raise VivcBuildUnverified(reason)
     if approving:
         preview["warning"] = (payment_warning(register, header)
@@ -1689,7 +1691,7 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
             raise ErpRefused(write_outcome.before_write_why(
                 exc, "Excellent Books could not be reached to check the record before "
                      "writing. Nothing was written. Plan the change again."))
-        if reason := vivc_build_reason(register, getattr(session, "system_version", None)):
+        if reason := vivc_build_reason(register, getattr(session, "system_version", None), session):
             raise VivcBuildUnverified(reason)
         for index, (method, path, form_body) in enumerate(envelope.writes):
             try:
@@ -1712,7 +1714,7 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                                         approved=approved), note=exc.suspension_reason,
                             **write_outcome.connection_loss(exc))
             except erp.VersionChanged:
-                reason = vivc_build_reason(register, getattr(session, "system_version", None))
+                reason = vivc_build_reason(register, getattr(session, "system_version", None), session)
                 return _unverified(register, "", "version_changed", len(lines), reason,
                                    approved=approved)
             except Exception as exc:

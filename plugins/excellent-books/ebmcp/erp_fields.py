@@ -258,7 +258,10 @@ def allowed(session, doc: dict, fetch: bool = True) -> Optional[frozenset]:
     if windows and window in windows:
         return frozenset(windows[window])
     if doc.get("spec_source") == "books-window":
-        if getattr(session, "system_version", None) in checked_on(doc):
+        from .erp import employee_mode
+
+        # Excellent's own test servers run it on any build (docs/2026-12-04-employee-mode-proposal.md).
+        if getattr(session, "system_version", None) in checked_on(doc) or employee_mode(session):
             return frozenset(doc.get("spec") or {})
         return None
     return frozenset() if windows else None

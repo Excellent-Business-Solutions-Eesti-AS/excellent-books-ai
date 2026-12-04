@@ -262,6 +262,31 @@ def log_servers(env) -> frozenset[str]:
     return frozenset(_default_port(host) for host in hosts)
 
 
+def employee_servers(env) -> frozenset[str]:
+    """Excellent's own Books servers whose hosted sessions get employee mode (Kaupo, 2026-12-04,
+    docs/2026-12-04-employee-mode-proposal.md): the lines of EBMCP_EMPLOYEE_SERVERS_FILE, a file
+    Kaupo keeps beside the allowlist on the test door only. Missing, unset or malformed: none."""
+    path = (env.get("EBMCP_EMPLOYEE_SERVERS_FILE") or "").strip()
+    allowlist = (env.get("EBMCP_HOSTED_ALLOWED_HOSTS_FILE") or "").strip()
+    if path and allowlist and _same_file(path, allowlist):
+        return frozenset()     # the customer allowlist is never the employee list
+    return _file_hosts(path)
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
+def is_employee_origin(origin, env) -> bool:
+    """The session's checked https origin is on the employee list, exact host[:port]."""
+    if not isinstance(origin, str) or not origin.startswith("https://"):
+        return False
+    return _default_port(origin[len("https://"):].rstrip("/").lower()) in employee_servers(env)
+
+
 def allowed_hosts(env) -> frozenset[str]:
     """Exact host[:port] entries from EBMCP_HOSTED_ALLOWED_HOSTS plus the lines of
     EBMCP_HOSTED_ALLOWED_HOSTS_FILE (the Excellent cloud Books servers from Cloud Controller,
@@ -1357,6 +1382,9 @@ def check_start(env) -> None:
         if value and not value.lower().startswith("https://"):
             sys.stderr.write(f"ERROR: Hosted mode needs an https {key}.\n")
             raise SystemExit(2)
+    if (env.get("EBMCP_EMPLOYEE_SERVERS_FILE") or "").strip():
+        sys.stderr.write("ebmcp: employee mode on for %d Books server(s) "
+                         "(EBMCP_EMPLOYEE_SERVERS_FILE)\n" % len(employee_servers(env)))
     listed = (env.get("EBMCP_HOSTED_ALLOWED_HOSTS_FILE") or "").strip()
     if listed and not _file_hosts(listed):
         # Not fatal: the variable's servers still work and the next refresh can repair the file.
