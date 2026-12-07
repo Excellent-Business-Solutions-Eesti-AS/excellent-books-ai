@@ -7,6 +7,7 @@ exact Origin. This boundary assumes no hostile process controls the user's brows
 from dataclasses import dataclass, field
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import contextvars
 import json
 import re
 import secrets
@@ -17,13 +18,32 @@ import time
 import unicodedata
 from urllib.parse import parse_qs
 
-from . import config, consent, page_texts, privacy
-from .approval import (HOSTED_NOTES, ITEMS_NOTE, ApprovalError, ConnectionChanged, Declined,
-                       Expired, Finished, InProgress, NotApproved, OwnerUnknown, UnfinishedWriteCheckRequired,
-                       UnfinishedWriteUnavailable)
+from . import config, consent, page_texts, preview_texts, privacy, write_outcome
+from .approval import (ApprovalError, ConnectionChanged, Declined, Expired, Finished, InProgress,
+                       NotApproved, OwnerUnknown, UnfinishedWriteCheckRequired, UnfinishedWriteUnavailable,
+                       plan_register)
 from .config import ConfigError
 from .consent import hr_text
 from .fonts import FONT_CSS
+
+# Words the connector itself writes into a preview (company/person, stocked item, new record) are
+# shown in the person's language only where every name is the connector's own: item, contact and
+# goods-receipt previews, and a record change's top-level details. Inside a Books record a field
+# may be named anything, so its value is never relabelled (Sol re-check of fdf30654, MUST).
+_CONNECTOR_KINDS = ("items", "contacts", "goods_receipt")
+_CONNECTOR_NAMES = contextvars.ContextVar("connector_names", default=False)
+
+
+def _shown(register, field, value, language):
+    return preview_texts.value(register, field, value, language, connector=_CONNECTOR_NAMES.get())
+
+
+def _with_connector_names(own, render, *args, **kwargs):
+    token = _CONNECTOR_NAMES.set(own)
+    try:
+        return render(*args, **kwargs)
+    finally:
+        _CONNECTOR_NAMES.reset(token)
 
 
 BOOTSTRAP_SECONDS = 120
@@ -351,8 +371,9 @@ class PageServer:
         self._pages[page_id] = authority
         return page_id, authority
 
-    def _render(self, plan=None, page_id=None, authority=None, message=None, language=None):
-        language = self._language(language)
+    def _render(self, plan=None, page_id=None, authority=None, message=None, language=None,
+                *, query_language=None):
+        language = self._language(plan_page_language(plan, query_language, language))
         copy = self.texts.TEXTS[language]
         if plan is None:
             return render_message(message, language=language, copy=copy, local=True)
@@ -364,19 +385,19 @@ class PageServer:
             csrf = authority.csrf
             # Only the page plan's own connection's plans, by what each was issued for (Astra
             # recheck of ddce18b, MUST 3), and still that connection's now.
-            queued = [(p.envelope.target, None) for p in self.store.pending()
+            queued = [(plan_target(p, language), None) for p in self.store.pending()
                       if p.plan_id != plan.plan_id and self.store.same_owner(p, plan)
                       and self.store.belongs_now(p)]
         if plan.state in ("approved", "executing") and page_id is not None:
             # A refresh after a local POST must use an explicit GET target.
-            refresh = f"1;url={path}"
+            refresh = f"1;url={path}{language_query(query_language)}"
         marker = self.store.unfinished_marker(plan) if plan.state == "pending" else None
         cfg = config.read_snapshot().cfg
         company = (f'{copy["company"]} {plan.envelope.company}' if cfg is None
                    else plan_company_name(plan.envelope, cfg, copy["company"]))
         return render_plan(plan, path, language=language, copy=copy, message=message,
                            csrf=csrf, queued=queued, refresh=refresh, unfinished=marker,
-                           company=company)
+                           company=company, query_language=query_language)
 
 
 _STYLE = (
@@ -576,7 +597,8 @@ def _page_start(language, title, refresh=None, form_referrer=False, extra_style=
 
 _STATUS_ICON = '<span class="status-icon" aria-hidden="true"></span>'
 _APPROVAL_ALERTS = frozenset({
-    "error", "connection_changed", "connection_changed_result", "settings_unreadable",
+    "error", "other_browser", "approval_unavailable", "connection_changed",
+    "connection_changed_result", "settings_unreadable",
     "consent_needed", "expired", "unfinished_required", "unfinished_unavailable",
 })
 
@@ -633,10 +655,66 @@ def render_list(queued, *, language="en", copy=None, decline_all=None):
     return "".join(parts) + "</body></html>"
 
 
+def plan_page_language(plan, query_language, browser_language):
+    # An explicit page choice takes precedence over the plan's chat choice and the browser.
+    stored = getattr(plan, "preview_language", None) or getattr(plan, "payload", {}).get("preview_language")
+    return query_language or page_texts.language_choice(stored) or browser_language
+
+
+def language_query(language):
+    return f"?lang={language}" if language else ""
+
+
+def plan_target(plan, language):
+    register = plan_register(plan)
+    target, _, number = plan.envelope.target.partition(" ")
+    if not register or target.casefold() != register.casefold():
+        return plan.envelope.target
+    name = preview_texts.record_type(register, {}, language)
+    return f"{name} {number}" if number and number != "(new)" else name
+
+
+def plan_action(plan, language):
+    return preview_texts.value(None, "action", plan.envelope.operation, language, connector=True)
+
+
+def render_outcome(outcome, register, language, copy, *, local=False, message=None, record_id=None):
+    outcome = privacy.mask_private_keys(outcome)[0]
+    register = outcome.get("register") or register
+    if not local:
+        outcome = _public_preview(outcome, register or "")
+    summary = preview_texts.outcome_summary(outcome, register, language, record_id=record_id)
+    parts = _page_start(language, copy["result"], local=local)
+    if message:
+        parts.append(_status(copy[message]))
+    sentences = summary.splitlines()
+    if (outcome.get("status") == write_outcome.REFUSED
+            and outcome.get("proof") == write_outcome.MESSAGE_PROOF):
+        if outcome.get("http_status") in (403, 405):
+            sentences.append(page_texts.ACCESS_REFUSED_ET if language == "et" else write_outcome.ACCESS_REFUSED)
+        elif register == "QTVc":
+            sentences.append(page_texts.QUOTATION_UPDATE_REFUSED_ET if language == "et" else outcome.get("note"))
+    evidence = preview_texts.write_result(outcome, register, language, person=True)
+    if fields := evidence.get("not_saved"):
+        names = [f'{copy["line"]} {row["line"]} {row["field"]}' if "line" in row else row["field"]
+                 for row in fields]
+        sentences.append(", ".join(names))
+    if fields := evidence.get("changed_after_write"):
+        sentences.append(write_outcome.CHANGED_AFTER_WRITE % ", ".join(fields))
+    parts.extend(f"<p>{_text(sentence)}</p>" for sentence in sentences if sentence)
+    if explanations := evidence.get("erp_explanations"):
+        parts.append(_value(explanations))
+    return "".join(parts) + (_LOCAL_END if local else "</body></html>")
+
+
 def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None, queued=(),
                 refresh=None, who=(), blocked=None, decline_all=None, hosted=False, unfinished=None,
-                company=""):
+                company="", query_language=None):
+    language = page_texts.language_or_default(language)
     copy = page_texts.TEXTS[language] if copy is None else copy
+    if plan.state == "done" and plan.outcome is not None:
+        return render_outcome(plan.outcome, plan_register(plan), language, copy, local=not hosted,
+                              message=message, record_id=plan.payload.get("record_id"))
     check_unfinished = unfinished is not None and csrf is not None and blocked is None
     title = f'{copy["title"]} - {company}' if company else copy["title"]
     parts = _page_start(language, title, refresh, form_referrer=hosted and csrf is not None,
@@ -666,28 +744,29 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
         parts.append("</section>")
     envelope = plan.envelope
     parts.append("<dl>")
-    for label in ("server", "company", "books_user", "operation", "target"):
+    for label in ("server", "company", "books_user"):
         parts.append(f'<dt>{_text(copy[label])}</dt><dd>{_text(getattr(envelope, label))}</dd>')
+    for label, value in (("operation", plan_action(plan, language)),
+                         ("target", plan_target(plan, language))):
+        parts.append(f'<dt>{_text(copy[label])}</dt><dd>{_text(value)}</dd>')
     for label, value in who:
         parts.append(f'<dt>{_text(copy[label])}</dt><dd>{_text(value)}</dd>')
     parts.extend(["</dl>", f'<h2>{_text(copy["fields"])}</h2>'])
     # A private key can appear in an ordinary text field, too.
-    parts.extend(_preview(privacy.mask_key_text(envelope.preview)[0], copy,
-                          kind=envelope.kind, hide_secrets=hosted))
+    register = None if envelope.kind == "record_change" else plan_register(plan)
+    parts.extend(_preview(privacy.mask_key_text(envelope.preview)[0], copy, register=register,
+                          language=language,
+                          kind=envelope.kind, hide_secrets=hosted, pending=plan.state == "pending"))
     if _changes_existing_record(envelope):
         parts.append(f'<p class="race">{_text(copy["race_gap"])}</p>')
-    if plan.state == "done" and plan.outcome is not None:
-        outcome = privacy.mask_private_keys(plan.outcome)[0]
-        if hosted:
-            outcome = _public_preview(outcome)
-        parts.append(f'<h2>{_text(copy["result"])}</h2>{_value(outcome)}')
     if csrf is not None and plan.state == "pending":
         path = escape(path)
+        query = escape(language_query(query_language))
         show_ack = envelope.needs_ack and blocked is None
         form_class = ' class="needs-ack"' if show_ack else ""
         form_id = ' id="approval-form"' if check_unfinished else ""
         default_action = "approve" if blocked is None else "decline"
-        parts.append(f'<form{form_class}{form_id} method="post" action="{path}/{default_action}">'
+        parts.append(f'<form{form_class}{form_id} method="post" action="{path}/{default_action}{query}">'
                      f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
                      f'<input type="hidden" name="digest" value="{envelope.digest()}">')
         if check_unfinished:
@@ -713,7 +792,7 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
                              f'{_text(copy[label])}</button>')
                 button_class += " approve-enabled"
             parts.append(f'<button type="submit" class="{button_class}" '
-                         f'formaction="{path}/{action}">{_text(copy[label])}</button>')
+                         f'formaction="{path}/{action}{query}">{_text(copy[label])}</button>')
         parts.append("</div></form>")
     if decline_all is not None:
         parts.append(_decline_all_form(*decline_all, copy))
@@ -767,32 +846,6 @@ def _render_consent(page_id, authority, enabled, message, language, copy, button
 # Preview keys shown in a block of their own; every key not drawn otherwise is in "details".
 _WARNINGS = ("warning", "warnings")
 _NOTES = ("confirm", "note")
-# The person-facing form of a plan note on every approval page (approval.ITEMS_NOTE and its hosted
-# variant speak of where to approve; on the page only the cost-account sentence matters).
-_HOSTED_PAGE_NOTES = dict.fromkeys(
-    (ITEMS_NOTE, HOSTED_NOTES[ITEMS_NOTE]),
-    "Nothing has been written yet. The group decides the cost account.",
-)
-
-
-_FOR_THE_AI = ("apply_approved", "approve_url", "plan_id", "approval page", "approval window")
-
-
-# A warning keeps every sentence but the one telling the AI how to talk to the person (Sol
-# re-check of 96a31ee: changes.APPROVE_WARNING and PAYMENT_END end with it).
-_WARNING_FOR_THE_AI = ("Say this to the person",)
-
-
-def _for_the_person(note, words=_FOR_THE_AI):
-    """A plan note without its sentences for the AI (which tool to call, where the page is)."""
-    if not isinstance(note, str):
-        return note
-    if note in _HOSTED_PAGE_NOTES:
-        return _HOSTED_PAGE_NOTES[note]
-    if not any(word in note for word in words):
-        return note
-    sentences = re.split(r"(?<=[.!?])\s+", note.strip())
-    return " ".join(s for s in sentences if not any(word in s for word in words))
 
 
 def _changes_existing_record(envelope):
@@ -832,15 +885,18 @@ def _value(value, depth=0):
     return _scalar(value)
 
 
-def _field_table(fields, copy):
+def _field_table(fields, copy, register=None, language="en"):
     """Before and after per field, or the value a new record gets."""
     if not isinstance(fields, list) or not all(isinstance(f, dict) and "field" in f for f in fields):
         return _value(fields)
     changed = any("before" in f or "after" in f for f in fields)
     heads = ("field", "before", "after") if changed else ("field", "value")
     rows = []
-    for f in fields:
-        rows.append("<tr>" + "".join(f"<td>{_value(f.get(h, ''))}</td>" for h in heads) + "</tr>")
+    names = preview_texts.labels(register, (f["field"] for f in fields), language)
+    for f, (field, caption) in zip(fields, names):
+        cells = "".join(f"<td>{_value(_shown(register, field, f.get(h, ''), language))}</td>"
+                        for h in heads[1:])
+        rows.append(f"<tr><td>{_value(caption)}</td>{cells}</tr>")
         rest = {k: v for k, v in f.items() if k not in heads}
         if rest:
             rows.append(f'<tr><td colspan="{len(heads)}">{_value(rest)}</td></tr>')
@@ -848,7 +904,26 @@ def _field_table(fields, copy):
     return f'<table class="fields"><tr>{head}</tr>{"".join(rows)}</table>'
 
 
-def _lines(lines, copy):
+def _preview_pairs(data, register, language, *, copy=None, batch=None):
+    rows = []
+    for field, caption in preview_texts.labels(register, data, language):
+        item = data[field]
+        record_list = ((batch is not None and field in (batch, "refused", "already"))
+                       or (register == "PUVc" and field == "already_received"))
+        if record_list and isinstance(item, list) and all(isinstance(record, dict) for record in item):
+            cell = "".join(_preview_pairs(record, register, language, copy=copy)
+                           for record in item)
+        elif copy is not None and batch is None and field == "fields":
+            cell = _field_table(item, copy, register, language)
+        elif field == "also_on" and isinstance(item, list):
+            cell = "<ul>" + "".join(f"<li>{_text(code)}</li>" for code in item) + "</ul>"
+        else:
+            cell = _value(_shown(register, field, item, language))
+        rows.append(f"<tr><th>{_text(caption)}</th><td>{cell}</td></tr>")
+    return f'<table class="pairs">{"".join(rows)}</table>' if rows else ""
+
+
+def _lines(lines, copy, register, language):
     parts = []
     for number, line in enumerate(lines, 1):
         if not isinstance(line, dict):
@@ -859,18 +934,19 @@ def _lines(lines, copy):
             title += f' ({_text(copy["new_line"])})'
         parts.append(f"<h3>{title}</h3>")
         if "fields" in line:
-            parts.append(_field_table(line["fields"], copy))
-        parts.append(_value({k: v for k, v in line.items()
-                             if k not in ("line", "new_line", "fields", "line_now")}))
+            parts.append(_field_table(line["fields"], copy, register, language))
+        flat = {k: v for k, v in line.items() if k not in ("line", "new_line", "fields", "line_now")}
+        parts.append(_preview_pairs(flat, register, language))
         if isinstance(line.get("line_now"), dict) and line["line_now"]:
+            now = _preview_pairs(line["line_now"], register, language)
             parts.append(f'<details class="line-now"><summary>{_text(copy["line_now"])}</summary>'
-                         f'{_value(line["line_now"])}</details>')
+                         f'{now}</details>')
         elif "line_now" in line:
             parts.append(_value({"line_now": line["line_now"]}))
     return parts
 
 
-def _document_now(document, copy):
+def _document_now(document, copy, register, language):
     """The whole record as it is now (the plan's fingerprint covers all of it), folded: the header
     one field per row, the lines ONE table with a column per field (Task 33 run, 2026-11-23:
     tables in tables were unreadable). None when the shape is not the planner's."""
@@ -882,13 +958,16 @@ def _document_now(document, copy):
         return None
     parts = [f'<details class="document-now"><summary>{_text(copy["document_now"])}</summary>']
     if header:
-        parts.append(_value(header))
+        parts.append(_preview_pairs(header, register, language))
     if lines:
         columns = list(dict.fromkeys(key for line in lines.values() for key in line))
-        head = "".join(f"<th>{_text(c)}</th>" for c in [copy["line"], *columns])
+        labels = preview_texts.labels(register, columns, language)
+        head = f'<th>{_text(copy["line"])}</th>' + "".join(
+            f"<th>{_text(caption)}</th>" for _, caption in labels)
         rows = "".join(
             f"<tr><td>{_text(number)}</td>"
-            + "".join(f"<td>{_value(line.get(c, ''))}</td>" for c in columns) + "</tr>"
+            + "".join(f"<td>{_value(_shown(register, c, line.get(c, ''), language))}</td>"
+                      for c in columns) + "</tr>"
             for number, line in lines.items())
         parts.append(f'<div class="scroll"><table class="grid"><tr>{head}</tr>{rows}</table></div>')
     parts.append("</details>")
@@ -906,27 +985,35 @@ def _ack_kind(envelope) -> str:
     return "_payment" if str(register).casefold() in PAYMENT_REGISTERS else ""
 
 
-def _public_preview(value):
+def _public_preview(value, register):
     if isinstance(value, dict):
-        return {key: _public_preview(item) for key, item in value.items()
-                if not privacy.is_secret_field(key)}
+        return {key: _public_preview(item, register) for key, item in value.items()
+                if not privacy.is_secret_field(key, register=register)}
     if isinstance(value, list):
-        return [_public_preview(item) for item in value
-                if not (isinstance(item, dict) and privacy.is_secret_field(item.get("field")))]
+        return [_public_preview(item, register) for item in value if not (
+            isinstance(item, dict) and privacy.is_secret_field(item.get("field"), register=register))]
     return value
 
 
-def _person_warnings(data, kind):
+def _person_warnings(data):
     for key in _WARNINGS:
-        warning = data.get(key)
-        # Receipt warnings are already person-facing and may contain invoice references.
-        if kind != "goods_receipt":
-            warning = _for_the_person(warning, _WARNING_FOR_THE_AI)
-        if warning:
-            yield warning
+        if warning := data.get(key):
+            yield from warning if isinstance(warning, list) else (warning,)
 
 
-def _preview(text, copy, *, kind="", hide_secrets=False):
+def _warning_fields(warning, register, language):
+    fields = {key: value for key, value in warning.items() if key != "why"}
+    if "field" in fields:
+        fields["field"] = preview_texts.label(register, fields["field"], language)
+    return fields
+
+
+def _preview(text, copy, *, register=None, language="en", kind="", hide_secrets=False, pending=True):
+    return _with_connector_names(kind in _CONNECTOR_KINDS, _preview_drawn, text, copy, register=register,
+                                 language=language, kind=kind, hide_secrets=hide_secrets, pending=pending)
+
+
+def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_secrets=False, pending=True):
     """The stored preview as tables and blocks (design 3.4 step 4). Every key is shown, escaped:
     the person approves what they can read."""
     try:
@@ -936,36 +1023,47 @@ def _preview(text, copy, *, kind="", hide_secrets=False):
     if not isinstance(data, dict):
         return [f"<pre>{_text(text)}</pre>"]
     if hide_secrets:
-        data = _public_preview(data)
+        data = _public_preview(data, data.get("register", ""))
+    data = preview_texts.project(data, language)
+    register = register or data.get("register")
     parts, details, document = [], {}, None
+    has_register = isinstance(register, str) and bool(register)
+    if has_register:
+        record_type = preview_texts.record_type(register, data, language)
+        parts.append(f'<table class="pairs"><tr><th>{_text(copy["record_type"])}</th>'
+                     f'<td>{_value(record_type)}</td></tr></table>')
     for key, value in data.items():
-        if key == "status" or key in _WARNINGS or key in _NOTES:
+        if key == "status" or key in _WARNINGS or key in _NOTES or (key == "register" and has_register):
             continue
         if key == "fields":
-            parts.append(_field_table(value, copy))
+            parts.append(_field_table(value, copy, register, language))
         elif key == "lines" and isinstance(value, list) and value:
             parts.append(f'<h2>{_text(copy["lines"])}</h2>')
-            parts.extend(_lines(value, copy))
-        elif key == "document_now" and (drawn := _document_now(value, copy)) is not None:
+            parts.extend(_lines(value, copy, register, language))
+        elif key == "document_now" and (drawn := _document_now(value, copy, register, language)) is not None:
             document = drawn
         else:
             details[key] = value
     if document:
         parts.append(document)
     if details:
-        parts.append(f'<h2>{_text(copy["details"])}</h2>{_value(details)}')
-    warnings = list(_person_warnings(data, kind))
+        parts.append(f'<h2>{_text(copy["details"])}</h2>')
+        if kind in ("items", "contacts"):
+            parts.append(_preview_pairs(details, register, language, copy=copy, batch=kind))
+        else:
+            # A record change's top-level details (action, record_id) are the connector's own.
+            parts.append(_with_connector_names(True, _preview_pairs, details, register, language))
+    warnings = list(_person_warnings(data))
     if warnings:
-        parts.append(f'<section class="warning" role="note"><h2>{_text(copy["warning"])}</h2>'
-                     + "".join(f"<p>{_value(w)}</p>" for w in warnings) + "</section>")
-    notes = [data[k] for k in _NOTES if data.get(k)]
-    # A note telling the AI to call apply_approved or hand over approve_url is not for the person,
-    # who is already on this page: hosted since the Sol re-check of 17277f4, local and plugin mode
-    # since the Task 33 run (2026-11-23). Item notes keep their one sentence for the person.
-    # Sol review of 3b75f1f, MUST 1: only the AI's sentences go; the person's stay ("The receipt
-    # is created already OK'd, so stock moves immediately.").
-    notes = [_for_the_person(n) for n in notes]
-    notes = [n for n in notes if n]
+        parts.append(f'<section class="warning" role="note"><h2>{_text(copy["warning"])}</h2>')
+        for warning in warnings:
+            if isinstance(warning, dict) and "why" in warning:
+                parts.append(f"<p>{_value(warning['why'])}</p>")
+                parts.append(_preview_pairs(_warning_fields(warning, register, language), register, language))
+            else:
+                parts.append(f"<p>{_value(warning)}</p>")
+        parts.append("</section>")
+    notes = [data[k] for k in _NOTES if data.get(k) and (pending or k != "note")]
     if notes:
         parts.append('<section class="confirm">'
                      + "".join(f"<p>{_value(n)}</p>" for n in notes) + "</section>")
@@ -992,15 +1090,29 @@ def _chat_value(value):
     return json.dumps(value, ensure_ascii=False).translate(_CHAT_ESCAPES)
 
 
-def _chat_fields(fields):
-    for field in fields:
-        name = _chat_value(field["field"])
-        if "before" in field or "after" in field:
-            before, after = (_chat_value(field.get(key, "")) for key in ("before", "after"))
+def _chat_preview_value(register, field, value, language):
+    return _chat_value(_shown(register, field, value, language))
+
+
+def _chat_pairs(data, register, language):
+    for field, caption in preview_texts.labels(register, data, language):
+        value = data[field]
+        entries = value if field == "also_on" and isinstance(value, list) else (value,)
+        for entry in entries:
+            yield f"{_chat_value(caption)}: {_chat_preview_value(register, field, entry, language)}"
+
+
+def _chat_fields(fields, register, language):
+    names = preview_texts.labels(register, (f["field"] for f in fields), language)
+    for row, (field, caption) in zip(fields, names):
+        name = _chat_value(caption)
+        if "before" in row or "after" in row:
+            before, after = (_chat_preview_value(register, field, row.get(key, ""), language)
+                             for key in ("before", "after"))
             yield f"{name}: {before} → {after}"
-        elif "value" in field:
-            yield f"{name}: {_chat_value(field['value'])}"
-        for key, value in field.items():
+        elif "value" in row:
+            yield f"{name}: {_chat_preview_value(register, field, row['value'], language)}"
+        for key, value in row.items():
             if key not in ("field", "value", "before", "after", "personal"):
                 yield f"  {name} ({key}): {_chat_value(value)}"
 
@@ -1010,6 +1122,9 @@ _CHAT_DOCUMENT_FIELDS = (
     *_CHAT_PARTY_FIELDS, "Sum4", "PayVal", "CurPayVal", "RecVal", "BaseSum4",
     "CurncyCode", "InvDate", "OrdDate", "ShipDate", "TransDate", "PayDate",
 )
+_CHAT_EXPENSE_PARTY_FIELDS = ("Person", "Name")
+_CHAT_EXPENSE_FIELDS = (*_CHAT_EXPENSE_PARTY_FIELDS, "PayVal", "TransDate", "CurncyCode")
+_CHAT_ACTIVITY_FIELDS = ("CUCode", "CUName", "ActType", "TransDate", "StartTime", "Comment")
 _CHAT_PAYMENT_ROW_FIELDS = (
     *_CHAT_PARTY_FIELDS, "VISerNr", "InvoiceNr", "RecVal", "CurncyCode", "BankVal", "BankCurncy",
 )
@@ -1018,13 +1133,16 @@ _CHAT_PAYMENT_ROW_FIELDS = (
 _CHAT_AMOUNT_FIELDS = ("Sum4", "PayVal", "CurPayVal", "RecVal", "BaseSum4", "BankVal")
 
 
-def _chat_names(values: dict, shown: tuple) -> bool:
+def _chat_text_fields(values: dict, shown: tuple) -> set:
+    return {key for key in shown if isinstance(values.get(key), str) and values[key].strip()}
+
+
+def _chat_names(values: dict, shown: tuple, party_fields=_CHAT_PARTY_FIELDS) -> bool:
     """A party with a non-blank text value AND an amount that reads as a non-zero number, in this
     one dict and among the fields the summary SHOWS for it (Sol review of 14e0151: pooled names,
     "0" and blanks passed; Sol recheck of c2efbaa: a header BankVal or a row PayVal qualified
     without being shown)."""
-    party = any(isinstance(values.get(key), str) and values[key].strip()
-                for key in _CHAT_PARTY_FIELDS if key in shown)
+    party = bool(_chat_text_fields(values, shown).intersection(party_fields))
     for key in _CHAT_AMOUNT_FIELDS:
         if key not in shown or not isinstance(values.get(key), (str, int, float)):
             continue
@@ -1037,11 +1155,12 @@ def _chat_names(values: dict, shown: tuple) -> bool:
     return False
 
 
-def _chat_document_now(document, register, copy):
-    """Who and how much, for a chat yes to an approval on an existing record. None when the
-    header does not name a party and an amount together, nor (payments) does EVERY payment row
-    name its own: then only the browser page, which shows the whole record, may approve it
-    (opus recheck of 0259f3f: a yes to "OKFlag: 0 -> 1" alone; Sol review of 14e0151)."""
+def _chat_document_now(document, register, copy, language):
+    """Identify the existing record being approved using the fields shown in the summary.
+    Activities need a customer or comment, a type, and a date. Other documents need a party
+    and amount in the header or together on every payment row. Otherwise the browser page
+    shows the whole record for approval (opus recheck of 0259f3f: a yes to "OKFlag: 0 -> 1"
+    alone; Sol review of 14e0151)."""
     from .changes import PAYMENT_REGISTERS
 
     if not isinstance(document, dict) or set(document) != {"header", "lines"}:
@@ -1050,18 +1169,31 @@ def _chat_document_now(document, register, copy):
     if not isinstance(header, dict) or not isinstance(lines, dict) or not all(
             isinstance(row, dict) for row in lines.values()):
         return None
-    payment = register.casefold() in PAYMENT_REGISTERS
-    if not (_chat_names(header, _CHAT_DOCUMENT_FIELDS) or (payment and lines and all(
+    register = register.casefold()
+    payment = register in PAYMENT_REGISTERS
+    shown = _CHAT_DOCUMENT_FIELDS
+    if register == "expvc":
+        shown = _CHAT_EXPENSE_FIELDS
+        if not _chat_names(header, shown, _CHAT_EXPENSE_PARTY_FIELDS):
+            return None
+    elif register == "actvc":
+        shown = _CHAT_ACTIVITY_FIELDS
+        text_fields = _chat_text_fields(header, shown)
+        if not (text_fields.intersection(("CUCode", "CUName", "Comment"))
+                and {"ActType", "TransDate"} <= text_fields):
+            return None
+    elif not (_chat_names(header, shown) or (payment and lines and all(
             _chat_names(row, _CHAT_PAYMENT_ROW_FIELDS) for row in lines.values()))):
         return None
-    parts = [f"{key}: {_chat_value(header[key])}" for key in _CHAT_DOCUMENT_FIELDS
-             if str(header.get(key) or "").strip()]
+    evidence = {key: value for key, value in header.items() if key in shown and str(value or "").strip()}
+    parts = list(_chat_pairs(evidence, register, language))
     if payment:
         # OPVc can carry the supplier and bank amount only on the payment row.
         for number, row in lines.items():
             parts.append(f"{copy['line']} {_chat_value(number)}")
-            parts.extend(f"{key}: {_chat_value(row[key])}" for key in _CHAT_PAYMENT_ROW_FIELDS
-                         if str(row.get(key) or "").strip())
+            evidence = {key: value for key, value in row.items()
+                        if key in _CHAT_PAYMENT_ROW_FIELDS and str(value or "").strip()}
+            parts.extend(_chat_pairs(evidence, register, language))
     return parts
 
 
@@ -1082,7 +1214,12 @@ def _pure_approval(envelope, data) -> bool:
                for field in fields)
 
 
-def chat_confirmation(envelope, register, language, *, company=""):
+def chat_confirmation(envelope, register, language, *, company="", for_approval=True):
+    return _with_connector_names(envelope.kind in _CONNECTOR_KINDS, _chat_confirmation_text,
+                                 envelope, register, language, company=company, for_approval=for_approval)
+
+
+def _chat_confirmation_text(envelope, register, language, *, company, for_approval):
     """Summarise the stored preview and identify the existing document being approved."""
     try:
         data = json.loads(envelope.preview)
@@ -1094,42 +1231,43 @@ def chat_confirmation(envelope, register, language, *, company=""):
     if keys:
         return None
 
+    language = page_texts.language_or_default(language)
     copy = page_texts.TEXTS[language]
+    display = preview_texts.project(data, language)
     parts = []
     if company:
         parts.append(f"{copy['company']}: {_chat_value(company)}")
-    parts.append(f"{copy['chat_register']}: {_chat_value(register)}")
+    record_type = preview_texts.record_type(register, data, language)
+    parts.append(f"{copy['record_type']}: {_chat_value(record_type)}")
     if envelope.kind in ("items", "contacts"):
         for record in data[envelope.kind]:
             parts.append(f"{copy['chat_record']}: {_chat_value(record['code'])}")
+            # A role-only change still identifies the existing contact (reviews of contacts and
+            # d341919).
+            details = {key: value for key, value in record.items()
+                       if key not in ("code", "fields") and value != ""}
+            parts.extend(_chat_pairs(details, register, language))
             if "fields" in record:
-                # A role added to an existing contact names it (review S1 of contacts; opus
-                # review of d341919, SHOULD 3).
-                parts.extend(f"{key}: {_chat_value(value)}" for key, value in record.items()
-                             if key not in ("code", "fields") and value != "")
-                parts.extend(_chat_fields(record["fields"]))
-            else:
-                parts.extend(f"{key}: {_chat_value(value)}" for key, value in record.items()
-                             if key != "code" and value != "")
+                parts.extend(_chat_fields(record["fields"], register, language))
     elif envelope.kind == "goods_receipt":
         # The lines give the quantities and any earlier receipts are named in the warning.
-        parts.extend(f"{key}: {_chat_value(value)}" for key, value in data.items()
-                     if key not in (*_WARNINGS, *_NOTES, "status", "lines", "already_received",
-                                    "will_change_stock_by", "correlation", "vendor_matched_on")
-                     and value != "")
+        details = {key: value for key, value in data.items()
+                   if key not in (*_WARNINGS, *_NOTES, "status", "register", "lines", "already_received",
+                                  "will_change_stock_by", "correlation", "vendor_matched_on")
+                   and value != ""}
+        parts.extend(_chat_pairs(details, register, language))
     elif envelope.kind == "record_change":
         record = data.get("record_id") or copy["chat_new_record"]
         parts.append(f"{copy['chat_record']}: {_chat_value(record)}")
-        parts.extend(_chat_fields(data.get("fields", ())))
+        parts.extend(_chat_fields(display.get("fields", ()), register, language))
         if envelope.operation == "approve" or envelope.needs_ack:
-            # Only a plain approval of an existing record that names who and how much is
-            # approved in the chat; the browser page shows the whole record for the rest.
-            if not _pure_approval(envelope, data):
+            # Chat approval requires an existing record identified by the summary and changing
+            # only its approval fields. The browser page shows the whole record for the rest.
+            digest = (_chat_document_now(data.get("document_now"), register, copy, language)
+                      if _pure_approval(envelope, data) else None)
+            if digest is None and for_approval:
                 return None
-            digest = _chat_document_now(data.get("document_now"), register, copy)
-            if digest is None:
-                return None
-            parts.extend(digest)
+            parts.extend(digest or ())
     else:
         return None
 
@@ -1139,22 +1277,30 @@ def chat_confirmation(envelope, register, language, *, company=""):
             if line.get("new_line"):
                 title += f" ({copy['new_line']})"
             parts.append(title)
-            parts.extend(_chat_fields(line.get("fields", ())))
-            parts.extend(f"{key}: {_chat_value(value)}" for key, value in line.items()
-                         if key not in ("line", "new_line", "fields", "line_now")
-                         and (envelope.kind != "goods_receipt"
-                              or (key != "matched_on" and value not in (None, ""))))
+            parts.extend(_chat_fields(line.get("fields", ()), register, language))
+            details = {key: value for key, value in line.items()
+                       if key not in ("line", "new_line", "fields", "line_now")
+                       and (envelope.kind != "goods_receipt"
+                            or (key != "matched_on" and value not in (None, "")))}
+            parts.extend(_chat_pairs(details, register, language))
     if _changes_existing_record(envelope):
         parts.append(copy["race_gap"])
-    # A list (a payment's overpayment notes) is one line per note, never a raw list.
-    parts.extend(f"{copy['warning']}: {_chat_value(item)}"
-                 for warning in _person_warnings(data, envelope.kind)
-                 for item in (warning if isinstance(warning, list) else [warning]))
-    if envelope.kind == "goods_receipt" and (note := _for_the_person(data.get("confirm"))):
-        parts.append(f"{copy['warning']}: {_chat_value(note)}")
+    if note := display.get("note"):
+        parts.append(_chat_value(note))
+    for warning in _person_warnings(display):
+        if isinstance(warning, dict) and "why" in warning:
+            parts.append(f"{copy['warning']}: {_chat_value(warning['why'])}")
+            parts.extend(_chat_pairs(_warning_fields(warning, register, language), register, language))
+        else:
+            parts.append(f"{copy['warning']}: {_chat_value(warning)}")
+    if envelope.kind in ("items", "contacts") and (refused := display.get("refused")):
+        parts.append(f"{preview_texts.label(register, 'refused', language)}:")
+        for entry in refused:
+            parts.extend(_chat_pairs(entry, register, language))
+    if confirm := display.get("confirm"):
+        parts.append(f"{copy['warning']}: {_chat_value(confirm)}")
     if envelope.needs_ack:
-        kind = _ack_kind(envelope)
-        parts.append(f"{copy['ledger' + kind]}: {copy['ack' + kind]}")
+        parts.append(copy["chat_warning" + _ack_kind(envelope)])
     return "\n".join(parts)
 
 
@@ -1201,9 +1347,18 @@ class _Handler(BaseHTTPRequestHandler):
         return page_texts.language_from_header(
             headers.get("Accept-Language", "") if headers is not None else "")
 
-    def _respond(self, status, body=None, *, cookie=None, location=None, csp=None):
+    def _approval_query_language(self):
+        query = self.path.partition("?")[2]
+        return page_texts.language_choice(parse_qs(query, keep_blank_values=True).get("lang", [None])[-1])
+
+    def _render_plan(self, plan, page_id=None, authority=None, message=None):
+        return self.owner._render(plan, page_id, authority, message,
+                                  language=self._language(),
+                                  query_language=self._approval_query_language())
+
+    def _respond(self, status, body=None, *, cookie=None, location=None, csp=None, message="error"):
         body = (body if body is not None else self.owner._render(
-            message="error", language=self._language())).encode("utf-8")
+            message=message, language=self._language())).encode("utf-8")
         self.send_response(status)
         # `csp`: the settings page's own policy (its one inline script, by hash).
         for name, value in {**HEADERS, "Referrer-Policy": _REFERRER_POLICY,
@@ -1276,10 +1431,11 @@ class _Handler(BaseHTTPRequestHandler):
             message, code = plan.state, 200
         if plan.state != "pending":
             authority.csrf = ""
-        language = self.owner._language(self._language())
+        query_language = self._approval_query_language()
+        language = self.owner._language(plan_page_language(plan, query_language, self._language()))
         self._respond(code, render_message(
             message, language=language, copy=self.owner.texts.TEXTS[language], local=True,
-            refresh=f"1;url=/p/{page_id}" if progress else None))
+            refresh=f"1;url=/p/{page_id}{language_query(query_language)}" if progress else None))
 
     def _shown_now(self, page_id, authority, plan, consent_needed=True):
         """Whether `plan`'s preview or outcome may be served now; when not, the answer is sent."""
@@ -1300,7 +1456,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _result(self, page_id, authority, plan, status=None):
         if plan is not None and not self._shown_now(page_id, authority, plan):
             return
-        state = plan.state if plan is not None else "error"
+        state = plan.state if plan is not None else "approval_unavailable"
         if state != "pending":
             # Approval authority ends immediately; only read-only progress access survives.
             authority.csrf = ""
@@ -1309,9 +1465,8 @@ class _Handler(BaseHTTPRequestHandler):
             # Drop the server-side secrets as well as deleting the browser cookie.
             authority.cookie = authority.csrf = ""
         code = status if status is not None else (410 if state == "expired" else 200)
-        self._respond(code, self.owner._render(
-            plan, page_id, authority, message=None if state == "pending" else state,
-            language=self._language()),
+        self._respond(code, self._render_plan(
+            plan, page_id, authority, message=None if state == "pending" else state),
             cookie=self._cookie("p", page_id, "", clear=True) if not authority.active else None)
 
     def _consent_result(self, page_id, authority, action=None, language=None):
@@ -1339,11 +1494,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._respond(403)
             return
         with self.owner._lock:
-            parts = self.path.split("/")
+            path = self.path.partition("?")[0] if self.path.startswith("/p/") else self.path
+            parts = path.split("/")
             if len(parts) == 3 and parts[1] == "a":
                 bootstrap = self.owner._bootstraps.pop(parts[2], None)
                 if bootstrap is None or not self.owner._bootstrap_alive(bootstrap):
-                    self._respond(404)
+                    self._respond(404, message="approval_unavailable")
                     return
                 page_id, authority = self.owner._exchange(bootstrap)
                 route = authority.route
@@ -1363,7 +1519,8 @@ class _Handler(BaseHTTPRequestHandler):
                 route, page_id = parts[1:]
                 authority = self._authority(route, page_id)
                 if authority is None:
-                    self._respond(403)
+                    # Kaupo 2026-12-07 approved this text; the same answer with or without a page.
+                    self._respond(403, message="other_browser" if route == "p" else "error")
                     return
                 if route == "c":
                     self._consent_result(page_id, authority, language=self._language())
@@ -1388,7 +1545,8 @@ class _Handler(BaseHTTPRequestHandler):
         if length > _BODY_LIMIT:
             self._respond(413)
             return
-        parts = self.path.split("/")
+        path = self.path.partition("?")[0] if self.path.startswith("/p/") else self.path
+        parts = path.split("/")
         if len(parts) != 4 or parts[3] not in _POST_ACTIONS.get(parts[1], ()):
             self._respond(404)
             return
@@ -1449,9 +1607,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             acknowledged = form.get("ack") == ["1"]
             if action == "approve" and plan.envelope.needs_ack and not acknowledged:
-                self._respond(400, self.owner._render(plan, page_id, authority,
-                                                      "ack_required" + _ack_kind(plan.envelope),
-                                                      language=self._language()))
+                self._respond(400, self._render_plan(plan, page_id, authority,
+                                                    "ack_required" + _ack_kind(plan.envelope)))
                 return
             try:
                 if action == "approve":
@@ -1487,17 +1644,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._withheld(page_id, authority, plan, "settings_unreadable", 503)
                 return
             except UnfinishedWriteCheckRequired:
-                self._respond(400, self.owner._render(plan, page_id, authority,
-                                                      "unfinished_required",
-                                                      language=self._language()))
+                self._respond(400, self._render_plan(plan, page_id, authority, "unfinished_required"))
                 return
             except UnfinishedWriteUnavailable:
-                self._respond(409, self.owner._render(plan, page_id, authority,
-                                                      "unfinished_unavailable",
-                                                      language=self._language()))
+                self._respond(409, self._render_plan(plan, page_id, authority, "unfinished_unavailable"))
                 return
             except ApprovalError:
-                self._respond(409, self.owner._render(plan, message="error",
-                                                      language=self._language()))
+                self._respond(409, self._render_plan(plan, message="error"))
                 return
             self._result(page_id, authority, self.owner.store.get(plan.plan_id))

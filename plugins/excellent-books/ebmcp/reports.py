@@ -1287,7 +1287,7 @@ def check_join(spec: dict) -> Optional[dict]:
             raise SpecError("the join's %s must be a plain name such as CUVc or CountryCode, "
                             "not %r" % (what, name))
     # After the name check: a malformed field is a bad spec whatever it spells.
-    secret = privacy.secret_fields([field])
+    secret = privacy.secret_fields([field], register=register)
     if secret:
         return {"error": "secret_field", "register": str(register), "fields": secret,
                 "why": privacy.SECRET_FIELD_REFUSAL % ", ".join(secret)}

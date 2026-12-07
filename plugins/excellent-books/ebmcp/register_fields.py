@@ -119,12 +119,24 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
 
         def fields(names, types):
             return [{"name": name, "type": types.get(name, "")} for name in names
-                    if not privacy.is_secret_field(name)]
+                    if not privacy.is_secret_field(name, register=register)]
 
-        return {"register": register, "title": entry.get("title", register),
-                "header": fields(entry.get("header", ()), entry.get("types") or {}),
-                "lines": fields(entry.get("lines", ()), entry.get("line_types") or {}),
-                "source": source, "note": note}
+        header = fields(entry.get("header", ()), entry.get("types") or {})
+        lines = fields(entry.get("lines", ()), entry.get("line_types") or {})
+        result = {"register": register, "title": entry.get("title", register),
+                  "header": header, "lines": lines, "source": source, "note": note}
+        held = remote_catalog.loaded()
+        catalogue = held.registers.get(register, {}) if held else {}
+        item_lines = catalogue.get("item_lines") or {}
+        if item_lines:
+            line_only = {f["name"] for f in lines} - set(entry.get("header") or ()) \
+                - set(catalogue.get("fields") or {})
+            available = {name: desc for name, desc in item_lines.items() if name in line_only}
+            if available:
+                result["item_lines"] = available
+                result["note"] += (" Naming an item_lines field in find_records reads invoice "
+                                   "lines, one row per line.")
+        return result
     words = str(search or "").casefold().split()
     if not words:
         return {"error": "invalid_arguments",
@@ -517,11 +529,11 @@ def names(entry: dict) -> set:
     return set(entry.get("header") or []) | set(entry.get("lines") or [])
 
 
-def closest(asked, entry: dict, limit: int = 10) -> list:
+def closest(asked, entry: dict, limit: int = 10, *, register: str = "") -> list:
     """The declared names nearest to `asked`, at most `limit`, never a secret-named one."""
     import difflib
     from . import privacy
-    pool = sorted(n for n in names(entry) if not privacy.is_secret_field(n))
+    pool = sorted(n for n in names(entry) if not privacy.is_secret_field(n, register=register))
     by_fold: dict = {}
     for name in pool:
         by_fold.setdefault(name.casefold(), []).append(name)

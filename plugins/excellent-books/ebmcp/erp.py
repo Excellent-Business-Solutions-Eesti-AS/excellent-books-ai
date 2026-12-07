@@ -381,6 +381,8 @@ class Response:
     body: bytes
     seconds: float
     content_type: str = ""
+    # The reply to a resend after re-authentication: the first send may have reached Books.
+    resent: bool = False
 
     @property
     def text(self) -> str:
@@ -883,7 +885,7 @@ class Session:
                 try:
                     with _OPENER.open(req, timeout=request_timeout) as r:
                         return Response(r.status, r.read(), time.time() - started,
-                                        r.headers.get("Content-Type", ""))
+                                        r.headers.get("Content-Type", ""), resent=attempt > 1)
                 except urllib.error.HTTPError as exc:
                     error_body = None
                     mystandard_write = protected and isinstance(self, MyStandardSession)
@@ -929,7 +931,8 @@ class Session:
                     if error_body is None:
                         error_body = exc.read()
                     return Response(exc.code, error_body, time.time() - started,
-                                    exc.headers.get("Content-Type", "") if exc.headers else "")
+                                    exc.headers.get("Content-Type", "") if exc.headers else "",
+                                    resent=attempt > 1)
             except (OSError, HTTPException) as exc:
                 if budget and isinstance(getattr(exc, "reason", exc), TimeoutError):
                     if protected:
@@ -1537,7 +1540,7 @@ def list_lines(body, register: str) -> list:
     return [row for lines in iter_record_lines(body, register) for row in lines]
 
 
-def iter_record_lines(body, register: str) -> Iterator[list[dict]]:
+def iter_record_lines(body, register: str, *, header_only=()) -> Iterator[list[dict]]:
     """Yield each record's flattened rows together, in wire order."""
     for fragment in _elements(body, register):
         head, _, rest = fragment.partition("<rows")
@@ -1546,7 +1549,8 @@ def iter_record_lines(body, register: str) -> Iterator[list[dict]]:
         rows = []
         for line in lines:
             row = dict(header)
-            row.update({k: unescape(v.strip()) for k, v in _LEAF.findall(line) if v.strip()})
+            row.update({k: unescape(v.strip()) for k, v in _LEAF.findall(line)
+                        if k not in header_only and v.strip()})
             rows.append(row)
         yield rows or [header]
 

@@ -15,7 +15,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Optional
 
-from . import unfinished_write
+from . import preview_texts, unfinished_write
 
 if TYPE_CHECKING:
     from .consent import ConsentKey
@@ -47,16 +47,11 @@ OPERATIONS = frozenset({"create", "update", "approve", "batch"})
 # A preview's note on how it is approved. Local and plugin: apply_approved opens the window on
 # the person's computer. Hosted (server._plan swaps them by HOSTED_NOTES): the person opens the
 # preview's approve_url and presses Approve there (Task 51 review MUST 1).
-APPLY_NOTE = ("Nothing is written yet. Show this preview to the person and call apply_approved "
-              "with the plan_id to open the approval page.")
-ITEMS_NOTE = ("Nothing has been written. The person approves these item cards in the approval "
-              "window; only then are they created. The group decides the cost account.")
+APPLY_NOTE = preview_texts.message("apply_note")
+ITEMS_NOTE = preview_texts.message("items_note")
 HOSTED_NOTES = {
-    APPLY_NOTE: ("Nothing is written yet. Show this preview to the person and give them its "
-                 "approve_url: they sign in if asked and press Approve on that page. Then call "
-                 "apply_approved with the plan_id."),
-    ITEMS_NOTE: ("Nothing has been written. Give the person approve_url to review and approve "
-                 "these item cards before they are created. The group decides the cost account."),
+    preview_texts.english_message(APPLY_NOTE): preview_texts.message("hosted_apply_note"),
+    preview_texts.english_message(ITEMS_NOTE): preview_texts.message("hosted_items_note"),
 }
 
 
@@ -176,6 +171,7 @@ class DonePlan(ClosedPlan):
     a repeated apply_approved answers it instead of writing again (Kaupo, 2026-12-01)."""
     outcome: dict
     register: Optional[str]
+    preview_language: Optional[str] = None
 
 
 def plan_register(plan: Plan) -> Optional[str]:

@@ -86,6 +86,7 @@ HEADER_LABELS = {
     "InvDate": "Arve kp.", "OrdDate": "Tellimuse kp.", "TransDate": "Kande kp.",
     "RegDate": "Kirjendatud", "PayDate": "Laekumistähtaeg", "DueDate": "Tähtaeg",
     "PayDeal": "Tasumistingimus", "CurncyCode": "Valuuta", "Rate": "Kurss",
+    "CredInv": "Krediteeritav arve",
     "SalesMan": "Müügimees", "OurContact": "Meie esindaja", "CustContact": "Nende esindaja",
     "RefStr": "Viitenumber", "Objects": "Objektid", "ObjStr": "Objektid",
     "Location": "Ladu", "ProjNr": "Projekt", "InvoiceNr": "Tarnija arve nr",
@@ -94,7 +95,7 @@ HEADER_LABELS = {
 }
 HEADER_ORDER = ["IntYc", "InvDate", "OrdDate", "TransDate", "RegDate", "ShipDate", "PayDeal",
                 "PayDate", "DueDate", "CurncyCode", "Rate", "SalesMan", "OurContact",
-                "CustContact", "RefStr", "CustOrdNr", "InvoiceNr", "OfficialSerNr",
+                "CustContact", "RefStr", "CustOrdNr", "InvoiceNr", "CredInv", "OfficialSerNr",
                 "Objects", "ObjStr", "Location", "ProjNr", "OKFlag", "Comment"]
 
 # The grid, in the Books column order: Artikkel | Kogus | Nimetus | Ühikuhind | % | Summa.
@@ -321,6 +322,10 @@ def _party(header: dict) -> tuple:
     return "", "", ""
 
 
+def _is_credit_note(register: str, header: dict) -> bool:
+    return register.casefold() == "ivvc" and header.get("InvType") == "3"
+
+
 def _summary(register: str, key: str, doc: dict) -> dict:
     """What the model reads; the page is for the person."""
     header = doc["header"]
@@ -334,6 +339,8 @@ def _summary(register: str, key: str, doc: dict) -> dict:
                           if k in HEADER_LABELS or k == key
                           or k in dict((f, l) for f, l in TOTALS)},
                "rows": doc["rows"]}
+    if _is_credit_note(register, header):
+        summary["kind"] = "Credit note"
     sub_key = SUB_KEYS.get(register)
     if sub_key:
         summary["sub_system"] = header.get(sub_key)
@@ -441,7 +448,8 @@ def _one(register: str, doc: dict) -> str:
     header, rows = doc["header"], doc["rows"]
     line_count = doc.get("line_count", len(rows))
     key = KEYS.get(register, "SerNr")
-    kind_et, kind_en = KINDS.get(register, (register, register))
+    kind_et, kind_en = (("Kreeditarve", "Credit note") if _is_credit_note(register, header)
+                        else KINDS.get(register, (register, register)))
     code, name, party_label = _party(header)
 
     out = ['<article class="ebdoc">']

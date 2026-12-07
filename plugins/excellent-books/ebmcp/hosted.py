@@ -464,7 +464,8 @@ class ConnectionPlans(approval.PlanStore):
 
     def _done_plan(self, plan, outcome):
         # The preview and the write data go; the outcome stays for a repeated apply_approved.
-        return approval.DonePlan(plan.plan_id, "done", outcome, approval.plan_register(plan))
+        return approval.DonePlan(plan.plan_id, "done", outcome, approval.plan_register(plan),
+                                 plan.payload.get("preview_language"))
 
     def expire_plans(self) -> None:
         with self._changed:

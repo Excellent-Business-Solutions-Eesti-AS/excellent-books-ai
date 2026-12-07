@@ -58,7 +58,10 @@ import urllib.parse
 from decimal import Decimal
 from typing import Optional
 
-from . import approval, audit, config, control, dates, erp, privacy, register_fields, report_html, unfinished_write, write_outcome
+from . import (approval, audit, config, control, dates, erp, preview_texts, privacy, register_fields,
+               report_html, unfinished_write, write_outcome)
+from .money import pad as pad_money, total as money_total
+from .preview_texts import message
 
 MAX_ROWS = 200
 # Header lengths from the register definition, refused at plan time on every path that writes
@@ -124,15 +127,22 @@ PAYMENT_REGISTERS = ("ipvc", "opvc")
 # OrderNr + RecVal, or CustCode + CUPNr + VATCode + RecVal (8c).
 PAYMENT_FIELDS = {
     "ipvc": {"header": ("PayMode", "TransDate", "Comment", "OKFlag"),
-             "lines": ("InvoiceNr", "RecVal", "OrderNr", "CustCode", "CUPNr", "VATCode")},
+             "lines": ("InvoiceNr", "RecVal", "OrderNr", "CustCode", "CUPNr", "VATCode",
+                       "BankFeeVal")},
     "opvc": {"header": ("PayMode", "PayDate"),
              "lines": ("VISerNr", "RecVal", "Comment")},
 }
 # A create Books refuses without these fields, saving nothing (measured on pkorea 1370,
 # docs/2026-11-16-write-recipes.md); checked at plan so the person approves nothing doomed.
+PRICE_NEEDED = (
+    "A price needs ExVatPrice (in the price list's currency, with VAT when the list includes VAT): "
+    "Excellent Books keeps a price record without one, and quotations, orders and invoices for that "
+    "list or customer then get no price for the item. Nothing was planned. Give ExVatPrice%s and "
+    "plan again; a price that should no longer apply is deleted in Excellent Books itself.")
 REQUIRED_ON_CREATE = {"qtvc": ("CustCode",), "ivvc": ("CustCode",), "povc": ("PayDeal",),
                       "vivc": ("PayDeal",), "shvc": ("SerNr",), "opvc": ("PayDate",),
-                      "trvc": ("TransDate",), "actvc": ("ActType",), "plvc": ("PLCode", "ArtCode"),
+                      "trvc": ("TransDate",), "actvc": ("ActType",),
+                      "plvc": ("PLCode", "ArtCode", "ExVatPrice"), "pldefvc": ("Code",),
                       "expvc": ("Person",)}
 # Required although Books saves without it, because it then saves the wrong thing (measured
 # 2026-12-03, write recipes section 13: an expense claim without Person is filed under the
@@ -140,7 +150,11 @@ REQUIRED_ON_CREATE = {"qtvc": ("CustCode",), "ivvc": ("CustCode",), "povc": ("Pa
 REQUIRED_WHY = {("expvc", "person"): (
     "An expense claim needs Person, the code of the employee who paid: without it Excellent "
     "Books files the claim under the connector's own login user. Nothing was planned. Give "
-    "Person%s and plan again.")}
+    "Person%s and plan again."),
+    # Measured 2026-12-04 (write recipes section 18): Books saves a price record without a price,
+    # and a quotation row for that list or customer then has no price at all; a blanked
+    # customer price did not fall back to the list price.
+    ("plvc", "exvatprice"): PRICE_NEEDED}
 REQUIRED_ON_ANY_CREATE_LINE = {"trvc": ("AccNumber",)}
 REQUIRED_ON_LINE = {"vivc": ("AccNumber",)}       # 1010 even when the line names an item
 # Measured Books error codes and messages for missing fields.
@@ -170,35 +184,19 @@ KEY_FIELDS = ("sernr", "code")
 # the field on an existing record is refused.
 TEXT_DATES = {"QTVc": "ValidUntilDate"}
 FALLBACK_ERROR = "1142"
-# What the person reads, one line per field (Kaupo, 2026-11-28: the old set_by + fallback lines
-# named error 1142 and the steps; the steps themselves are unchanged, see fallback_note).
 # Decided 2026-12-03 (Kaupo), after pkorea 1377 and the source: Books' own default and any date
 # sent through the API are stored as ISO text ("2027-01-31", shown so in the window), and Books
 # then refuses every later change of that quotation through the API (1142 on ValidUntilDate).
 # A quotation created with the date blank stays changeable, so a create with no date given sends
 # it blank and says so (write recipes section 14).
-DEFAULT_SHOWN = ("Left blank: set it in Excellent Books (a date set through the connector "
-                 "would block later changes of this quotation)")
-GIVEN_DATE_NOTE = (" Through the connector Books stores this date as 2027-01-31-style text and "
-                   "then takes no further change of this quotation; change it in Excellent Books.")
 BLANK_DEFAULT_RESULT = ("The quotation was saved with a blank valid-until date, as planned. Set "
                         "the valid-until date in Excellent Books itself.")
-BLANK_SHOWN = "Leave blank"              # ... and when the person gave it empty
 BLANK_RESULT = ("The quotation was saved with a blank valid-until date: Excellent Books refused "
                 "the date in every form this connector may send. Set the valid-until date in "
                 "Excellent Books itself.")
 # The blank variant went out but the read-back shows a date (Sol review 2026-11-18, SHOULD).
 BLANK_NOT_STORED = ("The last step sent the valid-until date blank, and Excellent Books stored "
                     "%r there (as read back). Check the valid-until date in Excellent Books.")
-
-
-def fallback_note(date: str, forms: list) -> str:
-    """The one line the person reads for a given date: the date, then what follows a refusal.
-    `forms` are the bound variants' values (the last is always the blank one)."""
-    if len(forms) > 2:
-        return ("%s (if Books refuses this date, it is tried once more in another date form, "
-                "then saved blank)" % date)
-    return "%s (if Books refuses this date, the quotation is saved with this date blank)" % date
 
 
 # Measured on pkorea 2026-12-03 (write recipes section 14): Books keeps a whole-document discount
@@ -212,15 +210,18 @@ APPROVED_ORDER_REFUSED = ("Sales order %s is approved (OK) in Excellent Books, a
                           "change to an approved order through its API (measured 2026-12-03: a "
                           "quantity and the customer's order number were both refused). Change it "
                           "in Excellent Books itself. Nothing was planned.")
+CREDIT_NOTE_ROUTE = ("Plan a credit note here in IVVc with InvType 3, CredInv set to the credited "
+                     "invoice number, and positive quantities and prices. You can also use Create "
+                     "Credit Note in the original invoice's Operations menu in Excellent Books.")
+
 # Measured on pkorea 2026-12-03 (write recipes section 15): Books' API answers 1102 to every change
 # of an OK'd sales invoice, its comment included, although the window lets the comment be changed
 # (Kaupo, 2026-12-03; IVVc 360 InvComment via the API: 1102).
 APPROVED_INVOICE_REFUSED = ("Sales invoice %s is approved (OK) in Excellent Books, and Books' API "
                             "refuses every change to an approved invoice, its comment included "
                             "(measured 2026-12-03). The comment can still be changed in the "
-                            "invoice window in Excellent Books. Any other correction is a credit "
-                            "note, made in Excellent Books from this invoice (Operations menu, "
-                            "Create Credit Note). Nothing was planned.")
+                            "invoice window in Excellent Books. Nothing was planned. "
+                            + CREDIT_NOTE_ROUTE)
 # Measured on pkorea 2026-12-03 (write recipes section 16): a VAT amount on a purchase invoice
 # line, sent with the invoice total, made Books store a header VAT of 2,400,000.16 and its OK post
 # 2,399,976.16 of input VAT (VIVc 173); with mixed lines the total itself came out wrong (VIVc 177).
@@ -238,6 +239,15 @@ APPROVED_PURCHASE_INVOICE_REFUSED = (
     "still be changed in the purchase invoice window in Excellent Books. Any other correction is "
     "made in Excellent Books; a supplier's credit note is entered as a new purchase invoice with "
     "negative amounts. Nothing was planned.")
+# Books answers 1102 for a Comment or line Sum change (write recipes section 21).
+APPROVED_EXPENSE_CLAIM_REFUSED = (
+    "Expense claim %s is approved (OK) in Excellent Books, and Books refuses every change to an "
+    "approved claim, its comment included (measured 2026-12-04). A correction is made in Excellent "
+    "Books, or as a new claim with a negative line. Nothing was planned.")
+DONE_ACTIVITY_REFUSED = (
+    "Activity %s is done (OK) in Excellent Books, and Books refuses every change to a done "
+    "activity and cannot reopen it (measured 2026-12-04). Change it in Excellent Books, or "
+    "plan a new activity. Nothing was planned.")
 UPDATE_REFUSED = ("%s of an existing %s is not changed through this connector: Excellent Books "
                   "refuses that change through its API in every date form (measured 2026-11-18). "
                   "Set it in Excellent Books itself. Nothing was planned.")
@@ -264,11 +274,7 @@ DERIVED = {
                               "UnitComment", "VATCode", "rowGP", "stp")},
     },
 }
-LINE_ONLY_REFUSED = ("stp",)
-# Sol document-plan review MUST 4: say where a credit note is made (Excellent Knowledge: the
-# invoice's Operations menu, "Koosta kreeditarve").
-CREDIT_NOTE_ROUTE = ("A credit note is made in Excellent Books from the original invoice "
-                     "(Operations menu, Create Credit Note); this connector does not credit an invoice.")                   # a line's type: Books sets it
+LINE_ONLY_REFUSED = ("stp",)                # a line's type: Books sets it
 
 _SETTINGS = ("{name} is a settings block. Settings, number series and access rules change how "
              "the whole company's Excellent Books works, so a person changes them in Excellent "
@@ -359,40 +365,35 @@ CLOSED_PATTERNS = (
     (re.compile(r"Log(?!ist)|His\d*Vc$|\wArchive"), _HISTORY),
 )
 # An invoice needs a contact marked for that side; Books refuses it otherwise, after the person
-# has already approved the preview.
-CONTACT_SIDE = {"ivvc": ("custcode", "CUType", "a customer")}
+# has already approved the preview. An activity only needs the supplied contact to exist.
+CONTACT_SIDE = {"ivvc": ("custcode", "CUType", "a customer"),
+                "actvc": ("cucode", None, None)}
 
 # Not every OK is a ledger posting (Sol re-check 2026-11-20, SHOULD 5; write recipes sections 4
 # and 5): an order's OK changes the quantities on order, a delivery's moves stock out.
-APPROVE_WARNING = ("This approves the document (OK). That does what approving it in Excellent "
-                   "Books does: an invoice is posted to the ledger, a delivery moves stock out, "
-                   "and an order changes the quantities on order. It cannot be undone through "
-                   "this connector: only a person in Excellent Books can correct it. Say this to "
-                   "the person in plain words and apply only if they confirm the approval itself.")
+APPROVE_WARNING = message("document_approval")
+ACTIVITY_DONE_WARNING = message("activity_done")
+
+
 # Measured 2026-11-17 (write recipes section 8b): an incoming payment's OK lowers the
 # customer invoice's open amount by the payment amount.
-PAYMENT_STEPS = {
-    ("ipvc", "okflag"): "This confirms an incoming payment: the customer invoice's open amount "
-                        "goes down by the amount paid at once (a prepayment is kept as the "
-                        "customer's credit).",
-}
-PAYMENT_END = ("It cannot be undone through this connector: only a person in Excellent Books can "
-               "correct it. Say this to the person in plain words and apply only if they confirm "
-               "this payment step itself.")
-
-
-def payment_warning(register: str, header: dict) -> str:
+def payment_warning(register: str, header: dict) -> dict:
     """The warning for confirming an incoming payment."""
     setting = {k.casefold() for k, v in header.items() if v == "1"}
-    steps = [PAYMENT_STEPS[(register.casefold(), f)] for f in approval_fields(register)
-             if f in setting and (register.casefold(), f) in PAYMENT_STEPS]
-    return " ".join(steps + [PAYMENT_END])
+    if register.casefold() == "ipvc" and "okflag" in setting:
+        return message("payment_approval")
+    return message("payment_end")
+
 
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 _TRANSACTION_ID = re.compile(r"[0-9]+/[0-9]+")
 # Registers keyed by two fields, addressed as "<first>/<second>" (measured: TRVc 2026-12-02,
-# PLVc 2026-12-03, docs/2026-11-16-write-recipes.md sections 10 and 12).
+# PLVc 2026-12-03, docs/2026-11-16-write-recipes.md sections 10 and 12). A customer's own price
+# adds a third, "<list>/<item>/<customer>"; a price list with dates is "<code>/<start date>"
+# (measured 2026-12-04, section 18). A part holding "/" is not reachable through the REST API
+# at all (an item "ZZP1045/9" answered 404 even on INVc), so each "/" separates parts.
 COMPOSITE_KEYS = {"trvc": ("IntYc", "Number"), "plvc": ("PLCode", "ArtCode")}
+OPTIONAL_KEY_PARTS = {"plvc": "CustCode", "pldefvc": "StartDate"}
 _URL = re.compile(r"""\burl=['"]/api/[^/'"]+/([^/'"]+)/([^'"]+)['"]""")
 
 
@@ -441,8 +442,8 @@ def closed_reason(register) -> Optional[str]:
     reason = CLOSED.get(folded) or next(
         (why for pattern, why in CLOSED_PATTERNS if pattern.search(name)), None)
     # A register name privacy reads as a secret, with or without its "Vc" (round 2).
-    if not reason and (privacy.is_secret_field(name)
-                       or privacy.is_secret_field(re.sub(r"Vc$", "", name))):
+    if not reason and (privacy.is_secret_register_name(name)
+                       or privacy.is_secret_register_name(re.sub(r"Vc$", "", name))):
         reason = _SECRET
     return reason.format(name=name) if reason else None
 
@@ -526,10 +527,19 @@ def _record_id(register: str, record_id) -> str:
             raise ChangeError("Give the transaction ID as '<year code>/<number>', e.g. '60/1'.")
         return rid
     if rid and register.casefold() == "plvc":
-        price_list, slash, item = rid.partition("/")
-        if (not slash or not price_list.strip() or not item.strip() or len(rid) > 60
+        parts = rid.split("/")
+        if (len(parts) not in (2, 3) or not all(p.strip() for p in parts) or len(rid) > 80
                 or any(c in rid for c in "?#\\") or not rid.isprintable() or has_control(rid)):
-            raise ChangeError("Give the price as '<price list code>/<item code>', e.g. 'A1/2007'.")
+            raise ChangeError("Give the price as '<price list code>/<item code>', e.g. 'A1/2007', "
+                              "or '<price list code>/<item code>/<customer code>' for one "
+                              "customer's own price.")
+        return rid
+    if rid and register.casefold() == "pldefvc" and "/" in rid:
+        code, _, start = rid.partition("/")
+        if not code.strip() or not dates.is_iso_day(start) or len(rid) > 60 \
+                or any(c in code for c in "?#\\") or not rid.isprintable() or has_control(rid):
+            raise ChangeError("Give the price list as its code, e.g. 'A1' (or '<code>/<start "
+                              "date>', e.g. 'CAMP/2026-01-01').")
         return rid
     if rid and (len(rid) > 60 or any(c in rid for c in "/?#\\") or not rid.isprintable()
                 or has_control(rid) or set(rid) == {"."}):
@@ -541,8 +551,7 @@ def _record_path(register: str, record_id: str | None = None) -> str:
     if record_id is None:
         return "/" + register
     folded = register.casefold()
-    parts = (record_id.split("/") if folded == "trvc"
-             else record_id.split("/", 1) if folded == "plvc" else [record_id])
+    parts = (record_id.split("/") if folded in ("trvc", "plvc", "pldefvc") else [record_id])
     return "/" + register + "/" + "/".join(urllib.parse.quote(part, safe="") for part in parts)
 
 
@@ -551,8 +560,19 @@ def _transaction_id(header: dict) -> str:
 
 
 def _composite_id(register: str, header: dict) -> str:
-    first, second = COMPOSITE_KEYS[register.casefold()]
-    return "%s/%s" % (header.get(first, ""), header.get(second, ""))
+    return "/".join(_key_parts(register, header))
+
+
+def _key_parts(register: str, header: dict) -> tuple:
+    """The record's key as its parts: (list, item[, customer]) for a price, (code[, start
+    date]) for a price list, (year code, number) for a journal entry."""
+    folded = register.casefold()
+    fields = (COMPOSITE_KEYS.get(folded) or ("Code",)) + (
+        (OPTIONAL_KEY_PARTS[folded],) if folded in OPTIONAL_KEY_PARTS else ())
+    parts = [str(header.get(f) or "") for f in fields]
+    if folded in OPTIONAL_KEY_PARTS and not parts[-1].strip():
+        parts.pop()
+    return tuple(parts)
 
 
 def _lines(rows, update: bool) -> list:
@@ -587,10 +607,10 @@ def _check_names(session, entry, register: str, header: dict, lines: list) -> tu
     for name in names:
         if not _NAME.match(str(name)):
             raise ChangeError("%r is not a field name." % name)
-    secret = privacy.secret_fields(names)
+    secret = privacy.secret_fields(names, register=register)
     if secret:
-        raise ChangeError("%s is a stored secret (a password, token or key) and this connector "
-                          "does not write it. Change it in Excellent Books itself."
+        raise ChangeError("%s is a stored secret (password, token, key or payment card data) and "
+                          "this connector does not write it. Change it in Excellent Books itself."
                           % ", ".join(secret))
     if not entry:
         if isinstance(session, erp.MyStandardSession) and config.mode() == "hosted":
@@ -605,16 +625,25 @@ def _check_names(session, entry, register: str, header: dict, lines: list) -> tu
                           % register)
     heads = {n.casefold(): n for n in entry.get("header") or []}
     rows = {n.casefold(): n for n in entry.get("lines") or []}
-    unknown = [n for n in header if n.casefold() not in heads]
-    unknown += [n for line in lines for n in line if n != "line" and n.casefold() not in rows]
+    invalid_header = [n for n in header if n.casefold() not in heads]
+    invalid_lines = [n for line in lines for n in line if n != "line" and n.casefold() not in rows]
+    refusals = ["%s is a field of the lines, not of the header: give it in rows. Nothing was planned."
+                % rows[n.casefold()] for n in invalid_header if n.casefold() in rows]
+    refusals += ["%s is a field of the %s header, not of its lines: give it with fields, not rows. "
+                 "Nothing was planned." % (heads[n.casefold()], register)
+                 for n in invalid_lines if n.casefold() in heads]
+    unknown = [n for n in invalid_header + invalid_lines
+               if n.casefold() not in heads and n.casefold() not in rows]
     if unknown:
-        near = register_fields.closest(unknown, entry)
-        raise ChangeError("%s has no field %s.%s%s" % (
+        near = register_fields.closest(unknown, entry, register=register)
+        refusals.append("%s has no field %s.%s%s" % (
             register, ", ".join(sorted(set(unknown))),
             " Nearest names: %s." % ", ".join(near) if near else "",
             " This connection checks the standard fields of this Excellent Books version: a field "
             "the company added itself is changed in Excellent Books or in the Books connector on "
             "the person's computer." if register_fields._standard_only(session) else ""))
+    if refusals:
+        raise ChangeError(" ".join(dict.fromkeys(refusals)))
     header = {heads[k.casefold()]: v for k, v in header.items()}
     lines = [{(k if k == "line" else rows[k.casefold()]): v for k, v in line.items()}
              for line in lines]
@@ -652,25 +681,63 @@ _NUMBER_TYPE = re.compile(r"^M4(?:[0-9]*U?Val|Qty|Rate|Int|Long)$")
 _WIRE_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 # A whole number may come as an AI's JSON float (1.0); it goes out as "1" (Sol re-check of 3a54ea28).
 _WHOLE_NUMBER = re.compile(r"([+-]?[0-9]+)(?:\.0*)?")
+# Times Books stored right (write recipes section 22): H:MM, HH:MM, H:MM:SS, HH:MM:SS, HH.MM and
+# HHMM, 24-hour. "2:30 PM" was stored as 02:30. An accepted time goes out as HH:MM:SS, the form
+# Books reads back, so the read-back compares like with like (Claude review of Sol's build).
+_WIRE_TIME = re.compile(r"(?P<h>[01]?[0-9]|2[0-3]):(?P<m>[0-5][0-9])(?::(?P<s>[0-5][0-9]))?"
+                        r"|(?P<hd>[01]?[0-9]|2[0-3])\.(?P<md>[0-5][0-9])"
+                        r"|(?P<hh>[01][0-9]|2[0-3])(?P<mm>[0-5][0-9])")
 
 
-def _check_numbers(entry: dict, header: dict, lines: list) -> None:
-    """A field the customer's listing types as a number takes a plain number (12.50) or empty;
-    a whole-number field a whole number, written without its ".0" in place."""
+# Decimals Books keeps, measured 2026-12-04 (write recipes sections 18, 19 and 21): a price
+# 12.3456 was saved as 12.346, a journal amount 1.005 as 1.01, and a claim's 12.405 as 12.41.
+MAX_DECIMALS = {("plvc", "exvatprice"): (3, "header", "Round it, or use the item's price factor "
+                                                      "in Excellent Books for more."),
+                ("trvc", "debval"): (2, "lines", "Round it to cents."),
+                ("trvc", "credval"): (2, "lines", "Round it to cents."),
+                ("expvc", "sum"): (2, "lines", "Round it to cents.")}
+_DECIMAL_WORDS = {2: "two", 3: "three"}
+
+
+def _check_price_decimals(register: str, header: dict, lines=()) -> None:
+    folded = register.casefold()
+    for (reg, field), (most, side, advice) in MAX_DECIMALS.items():
+        if reg != folded:
+            continue
+        for fields in ([header] if side == "header" else list(lines)):
+            for name, value in fields.items():
+                text = str(value).strip()
+                if name.casefold() == field and "." in text and \
+                        len(text.split(".", 1)[1].rstrip("0")) > most:
+                    raise ChangeError("%s %s: Excellent Books keeps at most %s decimals here. "
+                                      "Nothing was planned. %s"
+                                      % (name, value, _DECIMAL_WORDS[most], advice))
+
+
+def _check_numbers_and_times(entry: dict, header: dict, lines: list) -> None:
+    """Check typed numbers and times. Rewrite whole numbers without their trailing .0."""
     header_types = entry.get("types") or {}
     # An old listing has no line types; a name on both sides keeps only its header type there.
     line_types = (entry.get("line_types") if "line_types" in entry else
                   {n: k for n, k in header_types.items() if n not in set(entry.get("header") or [])})
-    wrong = []
+    wrong, wrong_times = [], []
     for fields, types in [(header, header_types)] + [(line, line_types or {}) for line in lines]:
         for name, value in fields.items():
             kind = str(types.get(name) or "")
-            if name == "line" or not _NUMBER_TYPE.match(kind):
+            if name == "line" or (kind != "M4Time" and not _NUMBER_TYPE.match(kind)):
                 continue
             text = str(value).strip()
             if not text:
                 continue
-            if kind in ("M4Int", "M4Long"):
+            if kind == "M4Time":
+                found = _WIRE_TIME.fullmatch(text)
+                if not found:
+                    wrong_times.append("%s %r" % (name, value))
+                else:
+                    hour = found.group("h") or found.group("hd") or found.group("hh")
+                    minute = found.group("m") or found.group("md") or found.group("mm")
+                    fields[name] = "%02d:%s:%s" % (int(hour), minute, found.group("s") or "00")
+            elif kind in ("M4Int", "M4Long"):
                 found = _WHOLE_NUMBER.fullmatch(text)
                 if found:
                     fields[name] = found.group(1)
@@ -683,6 +750,10 @@ def _check_numbers(entry: dict, header: dict, lines: list) -> None:
                           "decimals, and nothing else (no thousands separator, no currency). "
                           "Excellent Books would read 12,50 as 1250. Nothing was planned."
                           % ", ".join(wrong))
+    if wrong_times:
+        raise ChangeError("%s: give the time as 24-hour HH:MM, for example 14:30. "
+                          "Excellent Books would read 2:30 PM as 02:30. Nothing was planned."
+                          % ", ".join(wrong_times))
 
 
 def _check_lengths(register: str, header: dict) -> None:
@@ -788,6 +859,27 @@ def _amount(value) -> Optional[Decimal]:
     return amount if amount.is_finite() and amount.adjusted() < AMOUNT_DIGITS else None
 
 
+def _merged_lines(lines: list, current_lines: dict | None) -> list:
+    merged = {n: dict(fields) for n, fields in (current_lines or {}).items()}
+    for line in lines:
+        merged.setdefault(line.get("line"), {}).update(_fields_of(line))
+    return list(merged.values())
+
+
+def _expense_warnings(lines: list, current_lines: dict | None) -> list:
+    """Check the resulting lines the plan writes, including their unchanged fields."""
+    warnings = []
+    for line in lines:
+        number = line["line"]
+        row = {k.casefold(): v for k, v in (current_lines or {}).get(number, {}).items()}
+        row.update({k.casefold(): v for k, v in _fields_of(line).items()})
+        if not str(row.get("vatcode") or "").strip():
+            warnings.append(message("expense_vat_missing", line=str(number)))
+        if not str(row.get("accnumber") or "").strip():
+            warnings.append(message("expense_account_missing", line=str(number)))
+    return warnings
+
+
 def payment_warnings(session, register: str, lines: list, current: dict | None = None,
                      current_lines: dict | None = None) -> list:
     """Measured 2026-12-03 (write recipes section 8c): Books accepts an incoming payment above an
@@ -802,13 +894,13 @@ def payment_warnings(session, register: str, lines: list, current: dict | None =
     if current is not None:
         if str(current.get("OKFlag", "")).strip() == "1":
             return []
-        merged = {n: dict(fields) for n, fields in (current_lines or {}).items()}
-        for line in lines:
-            merged.setdefault(line.get("line"), {}).update(_fields_of(line))
-        lines = list(merged.values())
-    paid, unsure = {}, set()
+        lines = _merged_lines(lines, current_lines)
+    paid, unsure, fees = {}, set(), []
     for line in lines:
         named = {str(k).casefold(): v for k, v in _fields_of(line).items()}
+        fee = _bank_fee(named)
+        if fee:
+            fees.append(fee)
         number = str(named.get("invoicenr") or "").strip()
         if not re.fullmatch(r"[0-9]{1,12}", number):     # "²" passes isdigit, not int (Sol)
             continue
@@ -817,7 +909,7 @@ def payment_warnings(session, register: str, lines: list, current: dict | None =
         if value is None:
             unsure.add(number)                            # a total without it would be too low
         else:
-            paid[number] = paid.get(number, Decimal(0)) + value
+            paid[number] = money_total((paid.get(number, Decimal(0)), value))
     warnings = []
     for number, value in paid.items():
         if number in unsure:
@@ -838,27 +930,220 @@ def payment_warnings(session, register: str, lines: list, current: dict | None =
         if any(o is None or b is None or b != o for o, b in amounts):
             continue                                      # another currency or unreadable
         try:
-            warning = _overpaid(number, value, sum((o for o, _ in amounts), Decimal(0)))
-        except ArithmeticError:       # an amount too big to round (Sol review of the change path)
+            warning = _overpaid(number, value, money_total(o for o, _ in amounts))
+        except ArithmeticError:       # An extreme amount cannot be compared reliably.
             continue
         if warning:
             warnings.append(warning)
+    return warnings + fees
+
+
+def _bank_fee(named: dict) -> Optional[dict]:
+    """Measured 2026-12-04 (write recipes section 8c): Books books RecVal against the invoice and
+    the fee apart (bank account credit, bank services debit); RecVal 48.10 + fee 1.50 left 1.50
+    open on a 49.60 invoice. Every fee that is a number other than zero is named; the note
+    says nothing about the bank line, which is in the bank's currency (Sol review and re-check of
+    eea52159)."""
+    raw = str(named.get("bankfeeval") or "").strip()
+    try:
+        amount = Decimal(raw)
+    except (ArithmeticError, ValueError):
+        return None
+    if not amount.is_finite() or amount == 0:
+        return None
+    number = str(named.get("invoicenr") or "").strip()
+    if number:
+        return message("bank_fee_invoice", fee=raw, invoice=number)
+    return message("bank_fee_line", fee=raw)
+
+
+def _overpaid(number: str, value: Decimal, still_open: Decimal) -> Optional[dict]:
+    if value <= still_open:
+        return None
+    more = pad_money(format(money_total((value, still_open.copy_negate())), "f"))
+    if still_open <= 0:
+        return message("payment_already_paid", invoice=number, excess=more)
+    return message("payment_overpaid", invoice=number, open=pad_money(format(still_open, "f")),
+                   payment=pad_money(format(value, "f")), excess=more)
+
+
+CREDIT_HISTORY_LIMIT = 10
+
+
+def _invoice_number(value) -> str:
+    number = str(value or "").strip()
+    return number.lstrip("0") if re.fullmatch(r"[0-9]+", number) else ""
+
+
+def _effective_credit_header(header, current=None):
+    return {k.casefold(): v for fields in (current or {}, header) for k, v in fields.items()}
+
+
+def _credit_read(session, register, path, *, lines=False, missing_ok=False, **params):
+    response = session.rest_get(path, timeout=30, **params)
+    if missing_ok and getattr(response, "status", None) == 404:
+        return [], {}
+    rows = write_outcome.checked_records(response, register, lines=lines)
+    if not write_outcome.has_data_root(response.body):
+        raise write_outcome.ReadFailed("Incomplete Books data")
+    return rows, erp.data_attrs(response.body)
+
+
+def _credit_open_amount(session, number, invoice_currency, credit_currency):
+    span = "%s:%s" % (number, number)
+    rows, echo = _credit_read(session, "ARVc", "/ARVc", sort="InvoiceNr", range=span,
+                              fields="InvoiceNr,RVal,BookRVal,ARCurncyCode")
+    if echo.get("range", "").strip() not in (number, span) or echo.get("sort", "InvoiceNr") != "InvoiceNr":
+        return None
+    if not rows and bool(invoice_currency) != bool(credit_currency):
+        return None
+    currency = invoice_currency or credit_currency
+    amounts = []
+    for row in rows:
+        value, base = _amount(row.get("RVal")), _amount(row.get("BookRVal"))
+        row_currency = row.get("ARCurncyCode", "").casefold()
+        if (_invoice_number(row.get("InvoiceNr")) != number or value is None or value != base
+                or (credit_currency and not invoice_currency and not row_currency)
+                or (currency and row_currency and currency != row_currency)):
+            return None
+        amounts.append(value)
+    return money_total(amounts)
+
+
+def _credit_items(lines):
+    items = {}
+    for line in lines:
+        if item := line.get("ArtCode"):
+            items.setdefault(item.casefold(), []).append(line)
+    return items
+
+
+def _credit_quantity(lines):
+    quantities = [_amount(line.get("Quant")) for line in lines]
+    return (sum(quantities, Decimal(0))
+            if all(value is not None and value >= 0 for value in quantities) else None)
+
+
+def _credit_line_warnings(number, lines, invoice_lines, approved_lines, still_open):
+    warnings = []
+    invoiced = _credit_items(invoice_lines)
+    credited = _credit_items(approved_lines)
+    for item, planned in _credit_items(lines).items():
+        original = invoiced.get(item, [])
+        invoiced_qty = _credit_quantity(original)
+        credited_qty = _credit_quantity(credited.get(item, []))
+        planned_qty = _credit_quantity(planned)
+        if None not in (invoiced_qty, credited_qty, planned_qty):
+            remaining = max(Decimal(0), invoiced_qty - credited_qty)
+            if planned_qty > remaining:
+                warnings.append(message("credit_quantity", item=planned[0]["ArtCode"],
+                                        quantity=str(planned_qty), remaining=str(remaining), invoice=number))
+        prices = [_amount(line.get("Price")) for line in original]
+        if prices and None not in prices:
+            highest = max(prices)
+            for line in planned:
+                price = _amount(line.get("Price"))
+                if price is not None and price > highest:
+                    warnings.append(message("credit_price", item=line["ArtCode"], price=str(price),
+                                            highest=str(highest), invoice=number))
+
+    products = [(_amount(line.get("Quant")), _amount(line.get("Price"))) for line in lines
+                if any(line.get(field) for field in ("ArtCode", "Quant", "Price"))]
+    if products and all(qty is not None and qty >= 0 and price is not None
+                        for qty, price in products):
+        total = money_total(qty * price for qty, price in products)
+        if total > 0 and total > still_open:
+            warnings.append(message("credit_total", total=pad_money(format(total, "f")),
+                                    open=pad_money(format(still_open, "f")), invoice=number))
     return warnings
 
 
-def _overpaid(number: str, value: Decimal, still_open: Decimal) -> Optional[str]:
-    if value <= still_open:
-        return None
-    more = (value - still_open).quantize(Decimal("0.01"))
-    if still_open <= 0:
-        return ("Invoice %s has nothing left to pay in Excellent Books: it is paid already, or "
-                "it is not an approved invoice. A paid invoice still takes this payment, which "
-                "leaves the customer %s in credit: check that it was not entered twice."
-                % (number, more))
-    return ("Invoice %s has %s left to pay; this payment is %s, which is %s more. Books "
-            "accepts it and leaves the customer %s in credit." % (
-                number, still_open.quantize(Decimal("0.01")), value.quantize(Decimal("0.01")),
-                more, more))
+def credit_note_warnings(session, header, lines, current=None, current_lines=None) -> list:
+    """Require a valid invoice for the credit, then compare it and its earlier credits."""
+    effective = _effective_credit_header(header, current)
+    if _amount(effective.get("invtype")) != 3 or (current or {}).get("OKFlag") == "1":
+        return []
+    number = _invoice_number(effective.get("credinv"))
+    if not number:
+        return [message("credit_missing_invoice")]
+    unchecked = f"Could not check invoice {number}. Nothing was planned. Try again."
+    try:
+        originals, echo = _credit_read(
+            session, "IVVc", "/IVVc/" + number, lines=True, missing_ok=True,
+            fields="SerNr,CustCode,OKFlag,CurncyCode,ArtCode,Quant,Price")
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+        raise
+    except Exception:
+        raise ChangeError(unchecked) from None
+
+    span = f"{number}:{number}"
+    if (echo.get("register", "IVVc") != "IVVc"
+            or echo.get("range", "").strip() not in ("", number, span)):
+        raise ChangeError(unchecked)
+    if not originals:
+        raise ChangeError(f"Invoice {number} was not found. Give the right invoice number in CredInv. "
+                          "Nothing was planned.")
+    if len(originals) != 1 or _invoice_number(originals[0][0].get("SerNr")) != number:
+        raise ChangeError(unchecked)
+    invoice, invoice_lines = originals[0]
+    if invoice.get("OKFlag") != "1":
+        raise ChangeError(f"Invoice {number} is not approved. Approve it first in Excellent Books. "
+                          "Nothing was planned.")
+    invoice_customer = invoice.get("CustCode", "").casefold()
+    if not invoice_customer:
+        raise ChangeError(unchecked)
+    if invoice_customer != effective.get("custcode", "").casefold():
+        raise ChangeError(f"Invoice {number} belongs to another customer. Use the invoice's own "
+                          "customer on the credit note. Nothing was planned.")
+
+    unavailable = message("credit_unavailable", invoice=number)
+    currency = invoice.get("CurncyCode", "").casefold()
+    planned_currency = effective.get("curncycode", "").casefold()
+    if currency and planned_currency and currency != planned_currency:
+        return [message("credit_currency_mismatch", invoice=number)]
+    try:
+        still_open = _credit_open_amount(session, number, currency, planned_currency)
+        if still_open is None:
+            return [unavailable]
+        credits, echo = _credit_read(
+            session, "IVVc", "/IVVc", lines=True, sort="CredInv", range=span,
+            limit=CREDIT_HISTORY_LIMIT, fields="SerNr,InvType,CredInv,OKFlag,Invalid,Sum4,ArtCode,Quant")
+        if echo.get("range", "").strip() not in (number, span) or echo.get("sort") != "CredInv":
+            return [unavailable]
+        if any(_invoice_number(note.get("CredInv")) != number or not note.get("SerNr")
+               for note, _ in credits):
+            return [unavailable]
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+        raise
+    except Exception:  # an advisory read can fail without blocking the plan
+        return [unavailable]
+
+    earlier = [(note, rows) for note, rows in credits
+               if note.get("InvType") == "3" and note.get("Invalid") != "1"
+               and note["SerNr"] != (current or {}).get("SerNr")]
+    history = []
+    for note, _ in earlier:
+        entry = {"number": note["SerNr"], "approved": note.get("OKFlag") == "1"}
+        if "Sum4" in note:
+            entry["total"] = note["Sum4"]
+        history.append(entry)
+    summary = {"invoice": number, "open": pad_money(format(still_open, "f"))}
+    if history:
+        summary["history"] = history
+    if len(credits) >= CREDIT_HISTORY_LIMIT:
+        key = "credit_history_limited" if history else "credit_history_limited_empty"
+        return [message(key, limit=CREDIT_HISTORY_LIMIT, **summary)]
+    warnings = [message("credit_history" if history else "credit_history_empty", **summary)]
+    if not invoice_lines or any(not rows for note, rows in earlier if note.get("OKFlag") == "1"):
+        return warnings + [unavailable]
+    approved_lines = [line for note, rows in earlier if note.get("OKFlag") == "1"
+                      for line in rows.values()]
+    try:
+        return warnings + _credit_line_warnings(
+            number, _merged_lines(lines, current_lines), invoice_lines.values(),
+            approved_lines, still_open)
+    except ArithmeticError:
+        return warnings + [unavailable]
 
 
 CONTROL_REFUSAL = ("%s holds a line break, tab, invisible character, special space or other "
@@ -971,12 +1256,17 @@ def _read_whole(session, register: str, record_id: str) -> tuple:
         return None, {}, ""
     for raw, (header, lines) in zip(erp._elements(response.body, register),
                                     erp.records_with_lines(response.body, register)):
+        if register.casefold() in ("plvc", "pldefvc"):
+            # Part by part, never the joined text (Sol review 2026-12-03): "<list>/<item>" is
+            # the price for everyone, never a customer's own price.
+            # Without case, as Books matches codes (measured 2026-12-04: "zzl1045a/<item>"
+            # answered with the ZZL1045A price).
+            if tuple(p.casefold() for p in _key_parts(register, header)) == tuple(
+                    p.casefold() for p in record_id.split("/")):
+                return header, lines, raw
+            continue
         keys = ((_composite_id(register, header),) if register.casefold() in COMPOSITE_KEYS
                 else (header.get("SerNr"), header.get("Code")))
-        if (register.casefold() == "plvc"
-                and header.get("PLCode") != record_id.partition("/")[0]):
-            continue        # Sol review 2026-12-03: the joined text alone is ambiguous
-
         if record_id in keys:
             return header, lines, raw
     problems = erp.reply_problems(response.text)
@@ -1015,28 +1305,36 @@ def _check_manual_transaction(session, record_id: str, header: dict) -> None:
                           "Excellent Books, or plan a new correcting journal entry." % record_id)
 
 
-def _check_contact(session, register: str, header: dict, current=None) -> None:
+def _check_contact(session, register: str, header: dict, current=None, *,
+                   read_currency=False) -> Optional[str]:
     side = CONTACT_SIDE.get(register.casefold())
     if not side:
         return
     field, flag, word = side
     code = next((v for k, v in header.items() if k.casefold() == field), "")
-    if not code and current:
+    if flag and not code and current:
         # An update that does not name the contact still goes to the record's own one.
         code = next((v for k, v in current.items() if k.casefold() == field), "")
     if not code:
         return
     # One key value is a range on the index, never a filter (CLAUDE.md, measured up to 100x).
-    response = _get(session, "/CUVc", fields="Code,%s" % flag, sort="Code",
+    fields = ",".join(part for part in ("Code", flag, "CurncyCode" if read_currency else None)
+                      if part)
+    response = _get(session, "/CUVc", fields=fields, sort="Code",
                     range="%s:%s" % (code, code))
     found = [r for r in erp.list_records(response.body if response else b"", "CUVc")
              if r.get("Code") == code]
     if not found:
+        if not flag:
+            raise ChangeError("Excellent Books has no contact with the code %s. Use the code of an "
+                              "existing customer or supplier (find_records on CUVc). Nothing was "
+                              "planned." % code)
         raise ChangeError("There is no contact with the code %s." % code)
-    if str(found[0].get(flag) or "") != "1":
+    if flag and str(found[0].get(flag) or "") != "1":
         raise ChangeError("The contact %s is not marked as %s, so Excellent Books would refuse "
                           "this invoice. Tick it on the contact card first (or ask to change "
                           "the contact), then plan the invoice again." % (code, word))
+    return found[0].get("CurncyCode") if read_currency else None
 
 
 def _code_key(header: dict) -> Optional[str]:
@@ -1044,14 +1342,71 @@ def _code_key(header: dict) -> Optional[str]:
     return next((k for k in header if k.casefold() in KEY_FIELDS), None)
 
 
+def _resolve_price_list(session, code: str) -> Optional[str]:
+    """The record_id of the price list `code`: "<code>", or "<code>/<start date>" for a list
+    with dates (Books keys it so, and one code holds one period), or None."""
+    if _read(session, "PLDefVc", code)[0] is not None:
+        return code
+    response = _get(session, "/PLDefVc", sort="Code", range=code)
+    found = [h for h in (erp.list_records(response.body, "PLDefVc") if response else [])
+             if str(h.get("Code") or "").casefold() == code.casefold()
+             and str(h.get("StartDate") or "").strip()]
+    return _composite_id("PLDefVc", found[0]) if len(found) == 1 else None
+
+
+def _price_warnings(session, header: dict) -> list:
+    """A customer's own price is used only on that customer's own price list (measured
+    2026-12-04: on another list Books ignored it and the quotation took the base price)."""
+    customer, price_list = (str(header.get(k) or "").strip() for k in ("CustCode", "PLCode"))
+    if not customer:
+        return []
+    try:
+        response = _get(session, "/CUVc/" + urllib.parse.quote(customer, safe=""))
+        found = [h for h in (erp.list_records(response.body, "CUVc") if response else [])
+                 if h.get("Code") == customer]
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+        raise               # the session's own answers (Sol re-check of 35d339a2)
+    except Exception:
+        return []           # a warning that cannot be read never blocks the plan
+    if not found:
+        return []
+    own = str(found[0].get("PLCode") or "").strip()
+    if own == price_list:
+        return []
+    if own:
+        return [message("price_list_mismatch", customer=customer, own_list=own, proposed_list=price_list)]
+    return [message("price_list_missing", customer=customer, proposed_list=price_list)]
+
+
 def _refuse_existing_code(session, register: str, header: dict) -> None:
+    folded = register.casefold()
+    if folded in OPTIONAL_KEY_PARTS:
+        # Sol review of 9e7d245f, MUST 1: a "/" in a part reads as another key, and such a code
+        # is not reachable through the REST API at all (measured 2026-12-04, item ZZP1045/9).
+        slashed = [k for k in header if "/" in str(header[k])
+                   and k in (COMPOSITE_KEYS.get(folded) or ("Code",)) + (OPTIONAL_KEY_PARTS[folded],)]
+        if slashed:
+            raise ChangeError("%s holds \"/\", which the Excellent Books API cannot read back, so "
+                              "this is not written through this connector. Nothing was planned. "
+                              "Enter it in Excellent Books itself." % ", ".join(slashed))
     if register.casefold() == "plvc" and all(str(header.get(k, "")).strip()
                                              for k in COMPOSITE_KEYS["plvc"]):
         price = _composite_id(register, header)
         if _read(session, register, price)[0] is not None:
-            raise ChangeError("Item %s has a price on price list %s already. Nothing was planned: "
+            whose = (" for customer %s" % header["CustCode"]
+                     if str(header.get("CustCode") or "").strip() else "")
+            raise ChangeError("Item %s has a price on price list %s%s already. Nothing was "
+                              "planned: to change it, plan an update with record_id '%s'."
+                              % (header["ArtCode"], header["PLCode"], whose, price))
+        return
+    if register.casefold() == "pldefvc" and str(header.get("Code") or "").strip():
+        # One code holds one period (measured 2026-12-04: a second answered 1545).
+        found = _resolve_price_list(session, str(header["Code"]).strip())
+        if found:
+            raise ChangeError("A price list with the code %s exists already. Nothing was planned: "
                               "to change it, plan an update with record_id '%s'."
-                              % (header["ArtCode"], header["PLCode"], price))
+                              % (header["Code"], found))
+        return
     for key in [k for k in header if k.casefold() in KEY_FIELDS]:
         if _read(session, register, header[key])[0] is not None:
             raise ChangeError("A %s record with the %s %s exists already. Nothing was planned: "
@@ -1075,9 +1430,8 @@ def fingerprint(header: dict, lines: dict, raw: str = "") -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _public_fields(fields: dict) -> dict:
-    hidden = set(privacy.secret_fields(list(fields)))
-    return {k: v for k, v in fields.items() if k not in hidden}
+def _public_fields(fields: dict, register: str) -> dict:
+    return {k: v for k, v in fields.items() if not privacy.is_secret_field(k, register=register)}
 
 
 def _fields_of(line: dict) -> dict:
@@ -1110,13 +1464,15 @@ def _check_contact_fields(header: dict, lines: list) -> Optional[str]:
 
 
 def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
-         record_id=None) -> dict:
+         record_id=None, *, language: str | None = None) -> dict:
     """Checks the change and returns its preview and plan_id. Writes nothing."""
     stopped = control.register_refusal(register, write=True)   # before the listing is read
     if stopped:
         return stopped
     register = _register(register)
     record_id = _record_id(register, record_id)
+    if record_id and register.casefold() == "pldefvc" and "/" not in record_id:
+        record_id = _resolve_price_list(session, record_id) or record_id
     if fields is not None and not isinstance(fields, dict):
         raise ChangeError("fields is a set of field names and values.")
     header = {str(k): _value(v) for k, v in (fields or {}).items()}
@@ -1157,7 +1513,14 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     # ("3.0" -> "3") must reach every copy (Sol re-check of d30cf770, MUST). Ticks first: "true" on
     # an approval field typed M4Int is a tick, not a number.
     _normalise_flags(register, header, lines)
-    _check_numbers(entry, header, lines)
+    is_invoice = register.casefold() == "ivvc"
+    is_activity = register.casefold() == "actvc"
+    if is_invoice and not record_id:
+        named = _effective_credit_header(header)
+        if _amount(named.get("invtype")) == 3 and not _invoice_number(named.get("credinv")):
+            raise ChangeError("Give CredInv as the credited invoice number in digits and plan again.")
+    _check_numbers_and_times(entry, header, lines)
+    _check_price_decimals(register, header, lines)
     if not record_id:
         _check_required(register, header, lines, record_id)
     header, lines, shown, date_format, variants, date_checks = _dates(
@@ -1170,22 +1533,38 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             raise ChangeError("%s is not set through this connector: Excellent Books numbers "
                               "a journal entry itself. Nothing was planned." % ", ".join(own))
     if register.casefold() == "plvc" and record_id:
-        own = [k for k in header if k.casefold() in ("plcode", "artcode")]
+        # CustCode too (measured 2026-12-04): a PATCH of CustCode made the list price one
+        # customer's own, and every other customer on the list lost it.
+        own = [k for k in header if k.casefold() in ("plcode", "artcode", "custcode")]
         if own:
             raise ChangeError("%s names the price itself and is not changed through this "
-                              "connector: plan a new price on that list or for that item. "
-                              "Nothing was planned." % ", ".join(own))
+                              "connector: plan a new price on that list, for that item or for "
+                              "that customer. Nothing was planned." % ", ".join(own))
+        if any(k.casefold() == "exvatprice" and not str(v).strip() for k, v in header.items()):
+            raise ChangeError(PRICE_NEEDED % "")
+    if register.casefold() == "pldefvc" and record_id:
+        own = [k for k in header if k.casefold() == "startdate"]
+        if own:
+            raise ChangeError("StartDate is part of a price list's key in Excellent Books (a list "
+                              "with dates is kept under its code and start date), so it is not "
+                              "changed through this connector. Change it in Excellent Books "
+                              "itself. Nothing was planned.")
     key = [k for k in header if k.casefold() in KEY_FIELDS]
     if record_id and key:
         raise ChangeError("%s is the record's own number or code and is not changed through "
                           "this connector." % ", ".join(key))
+    if record_id and is_activity:
+        # A request to clear OKFlag on a done activity gets the same refusal as any other edit.
+        current, current_lines, current_raw = _read_whole(session, register, record_id)
+        if current and str(current.get("OKFlag", "")).strip() == "1":
+            raise ChangeError(DONE_ACTIVITY_REFUSED % record_id)
     approving = _check_approval(register, header, lines, record_id)
 
     preview = {"status": "planned", "register": register,
                "action": "update" if record_id else "create"}
     before, line_before = {}, {}
     if record_id:
-        if not contact_reg_nr:
+        if not (contact_reg_nr or is_activity):
             current, current_lines, current_raw = _read_whole(session, register, record_id)
         if current is None:
             raise ChangeError("No %s record %s was found." % (register, record_id))
@@ -1204,6 +1583,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             raise ChangeError(APPROVED_INVOICE_REFUSED % record_id)
         if register.casefold() == "vivc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(APPROVED_PURCHASE_INVOICE_REFUSED % record_id)
+        if register.casefold() == "expvc" and str(current.get("OKFlag", "")).strip() == "1":
+            raise ChangeError(APPROVED_EXPENSE_CLAIM_REFUSED % record_id)
         _check_required(register, header, lines, record_id, current_lines)
         if privacy.is_hr(register=register) and len(current_lines) > privacy.PAYROLL_MAX_ROWS:
             raise ChangeError("An HR or payroll preview covers at most %d lines at once. "
@@ -1212,8 +1593,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         before = {k: current.get(k, "") for k in header}
         preview["record_id"] = record_id
         preview["document_now"] = {
-            "header": _public_fields(current),
-            "lines": {n: _public_fields(v) for n, v in current_lines.items()}}
+            "header": _public_fields(current, register),
+            "lines": {n: _public_fields(v, register) for n, v in current_lines.items()}}
         preview["fields"] = [{"field": k, "before": before[k], "after": v}
                              for k, v in header.items()]
         shown = []
@@ -1223,8 +1604,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
                 line_before[line["line"]] = None          # must still be absent at apply
                 shown.append(dict({"line": line["line"], "new_line": True}, **_fields_of(line)))
                 continue
-            secret = set(privacy.secret_fields(list(now)))
-            now = {k: v for k, v in now.items() if k not in secret}
+            now = _public_fields(now, register)
             line_before[line["line"]] = {k: now.get(k, "") for k in _fields_of(line)}
             shown.append({"line": line["line"],
                           "fields": [{"field": k, "before": now.get(k, ""), "after": v}
@@ -1243,9 +1623,27 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             # "lines", not "rows": the payroll limit empties a "rows" list, and a person must
             # see every line they approve.
             preview["lines"] = lines
-    _check_contact(session, register, header, current)
-    if warnings := payment_warnings(session, register, lines, current if record_id else None,
-                                    current_lines if record_id else None):
+    effective = _effective_credit_header(header, current) if is_invoice else {}
+    planned_fields = {k.casefold() for k in header}
+    setting_customer = not record_id or "custcode" in planned_fields
+    use_default_currency = (_amount(effective.get("invtype")) == 3 and setting_customer
+                            and "curncycode" not in planned_fields)
+    default_currency = _check_contact(session, register, header, current,
+                                      read_currency=use_default_currency)
+    warnings = payment_warnings(session, register, lines, current if record_id else None,
+                                current_lines if record_id else None)
+    if is_invoice:
+        credit_header = dict(header, CurncyCode=default_currency) if default_currency else header
+        warnings += credit_note_warnings(session, credit_header, lines, current, current_lines)
+    if register.casefold() == "expvc":
+        warnings += _expense_warnings(lines, current_lines if record_id else None)
+    if register.casefold() == "plvc":
+        warnings = list(warnings or []) + _price_warnings(
+            session, current if record_id else header)
+        if record_id and len(record_id.split("/")) == 2:
+            # Sol check of b9d9b7b3: a customer's own price stays as it is (measured 12-04).
+            warnings.append(message("price_list_edit", list=record_id.split("/")[0], record_id=record_id))
+    if warnings:
         preview["warnings"] = warnings
     build = getattr(session, "system_version", None)
     if reason := vivc_build_reason(register, build, session):
@@ -1253,9 +1651,11 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     if approving:
         preview["warning"] = (payment_warning(register, header)
                               if register.casefold() in PAYMENT_REGISTERS else APPROVE_WARNING)
+        if is_activity and header.get("OKFlag") == "1":
+            preview["warning"] = ACTIVITY_DONE_WARNING
     preview["note"] = approval.APPLY_NOTE
     payload = {
-        "register": register, "record_id": record_id,
+        "register": register, "record_id": record_id, "preview_language": language,
         "header": tuple(header.items()),
         # What each bound write sends in the header, in envelope order (TEXT_DATES fallbacks).
         "variants": tuple(tuple(v.items()) for v in variants),
@@ -1285,7 +1685,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         preview=json.dumps(preview, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
         needs_ack=approving)
     preview["plan_id"] = store.issue(envelope, payload)
-    return preview
+    return preview_texts.tool_preview(preview, language)
 
 
 def _fresh_date_format(session):
@@ -1483,7 +1883,7 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
         if given is None:
             header[text_field] = ""
             variants = [header]
-            shown[text_field] = {"value": DEFAULT_SHOWN}
+            shown[text_field] = {"note": message("quotation_date_omitted")}
         elif str(given).strip():
             company = convert(text_field, given, True)
             header[text_field] = convert(text_field, given, False)     # ISO: what is shown
@@ -1492,12 +1892,12 @@ def _dates(session, entry, register: str, header: dict, lines: list, record_id) 
                 if value not in forms:
                     forms.append(value)
             variants = [dict(header, **{text_field: value}) for value in forms]
-            shown[text_field] = {"value": fallback_note(header[text_field], forms)
-                                 + GIVEN_DATE_NOTE}
+            key = "quotation_date_retry" if len(forms) > 2 else "quotation_date_no_retry"
+            shown[text_field] = {"note": message(key, date=header[text_field])}
         else:
             header[text_field] = ""
             variants = [header]
-            shown[text_field] = {"set_by": BLANK_SHOWN}
+            shown[text_field] = {"note": message("quotation_date_blank")}
     date_checks.update(header=tuple(sorted(date_header)), lines=tuple(sorted(date_lines)))
     return header, lines, shown, (known[0] if known else None), variants, date_checks
 
@@ -1566,14 +1966,19 @@ NOTHING_SAVED_NOTE = ("Excellent Books refused this and nothing was saved: it an
                       "between the moment before the write and the moment after it.")
 
 
+# The smallest read of a register without SerNr (measured 2026-12-04: TRVc sort=SerNr is 422).
+SEQUENCE_KEYS = {"trvc": "TransDate"}
+
+
 def _server_sequence(session, register: str) -> Optional[str]:
     """Books' server-wide write sequence (`<data sequence=...>`), read with the smallest read of
     `register`; None when it cannot be read. Measured on pkorea 1377, 2026-12-03: the same value
     on every register, unchanged by reads (password and MyStandard sign-ins alike, after the
     session's first request), moved by every write anywhere on the server."""
+    key = SEQUENCE_KEYS.get(register.casefold(), "SerNr")
     try:
-        response = session.rest_get("/%s" % register, timeout=30, sort="SerNr", limit=1,
-                                    fields="SerNr")
+        response = session.rest_get("/%s" % register, timeout=30, sort=key, limit=1,
+                                    fields=key)
     except Exception:
         return None
     if getattr(response, "status", None) != 200:
@@ -1581,13 +1986,29 @@ def _server_sequence(session, register: str) -> Optional[str]:
     return write_outcome.server_sequence(response.body)
 
 
+def _unchanged_sequence(session, register: str, before: Optional[str]) -> bool:
+    return before is not None and _server_sequence(session, register) == before
+
+
 def _nothing_saved(session, register: str, status, body, before: Optional[str]) -> bool:
     """True only when Books' answer is a refusal by shape (HTTP 200, no <data> root, at least
     one <error code=...>) AND its server-wide write sequence did not move across the write: then
     no record was saved, by this write or anyone's. Anything else stays unverified."""
-    if status != 200 or before is None or not write_outcome.is_refusal_shape(body):
-        return False
-    return _server_sequence(session, register) == before
+    return (status == 200 and write_outcome.is_refusal_shape(body)
+            and _unchanged_sequence(session, register, before))
+
+
+def _refused_nothing_saved(register: str, reply: str, lines: int, approved) -> dict:
+    """A refusal by shape with Books' write sequence unmoved: nothing was saved."""
+    audit.record("apply_record_change", register=register, outcome="failed",
+                 reason="refused_nothing_saved", lines=lines, **audit.approval_facts(approved))
+    said = erp.reply_problems(reply)
+    return {"status": write_outcome.REFUSED, "proof": write_outcome.WRITE_SEQUENCE_PROOF,
+            "register": register, "erp_said": said,
+            **write_outcome.refusal_explanations(said),
+            "note": NOTHING_SAVED_NOTE + write_outcome.said_note(
+                " Tell the person what Books asked for (erp_explanations, erp_said) "
+                "and plan it again with that.", " Then plan it again.")}
 
 
 def _unverified(register: str, reply: str, why: str, lines: int,
@@ -1631,7 +2052,8 @@ def _before_writing(session, planned: dict, envelope: approval.Envelope,
                           "confirmed. Nothing was written. Plan the change again.")
     # Check the plan's contact first. The full fingerprint then proves the document still
     # names that contact, with no further ERP read between the document check and dispatch.
-    _check_contact(session, register, header, planned["document_header"])
+    if register.casefold() == "ivvc":
+        _check_contact(session, register, header, planned["document_header"])
     if record_id:
         if register.casefold() == "trvc":
             _check_manual_transaction(session, record_id, planned["document_header"])
@@ -1669,9 +2091,9 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
     lines = [(number, dict(fields)) for number, fields in planned["lines"]]
     headers = {"Content-Type": erp.FORM_CONTENT_TYPE}
     # One record, up to three bound variants of its create (TEXT_DATES): the next is sent only
-    # when Books refused the previous one unambiguously on that field and saved nothing
-    # (write_outcome.refused_on); the rest are passed over on the approval's counter, so none
-    # can be sent later, also when the checks before writing refuse (Sol review 2026-11-18).
+    # after the previous reply matches the strict refusal shape (write_outcome.refused_on).
+    # When a baseline is available, the write sequence must still match. The rest are passed
+    # over on the approval's counter, so none can be sent later (Sol review 2026-11-18).
     variants = [dict(v) for v in planned.get("variants") or (planned["header"],)]
     text_field = TEXT_DATES.get(register)
     index = 0
@@ -1679,9 +2101,15 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
     # price): Books' server-wide write sequence is read once, last before the FIRST send, so a
     # refusal can be proven (_nothing_saved) and a save by an earlier variant is never hidden by
     # a later baseline (Sol review of 24071fa6, MUST 1).
-    sequenced = (not record_id and register.casefold() not in COMPOSITE_KEYS
-                 and not _code_key(variants[0]))
+    # A journal entry too (2026-12-04): Books numbers it, and before this every refusal but 1011
+    # (a date outside the fiscal years, an unknown account or object) was unverified.
+    sequenced = (not record_id and not _code_key(variants[0])
+                 and (register.casefold() == "trvc" or register.casefold() not in COMPOSITE_KEYS))
     sequence_before = None
+    reply = ""
+    # A password session resends a write once after a 401/403 and returns only the second
+    # reply: a refusal then says nothing about the first send (Sol re-check of 01c7a6c9, MUST 1).
+    resent = False
     try:
         try:
             _before_writing(session, planned, envelope, register, record_id, header)
@@ -1700,8 +2128,8 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                     raise erp.WritePolicyRefused(write_outcome.NOT_SENT)
                 if sequenced and not index:
                     sequence_before = _server_sequence(session, register)
-                elif sequenced and sequence_before is not None and _server_sequence(
-                        session, register) != sequence_before:
+                elif sequence_before is not None and not _unchanged_sequence(
+                        session, register, sequence_before):
                     # The form before answered 1142, yet the server wrote: it may have been
                     # saved, so no further form goes out (Sol re-check of a68b191d, MUST 1).
                     return _unverified(register, "", "server_wrote_between_forms", len(lines),
@@ -1719,7 +2147,9 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                                    approved=approved)
             except Exception as exc:
                 if write_outcome.send_failure(exc) == write_outcome.NOT_ATTEMPTED:
-                    # Before it, only refused variants were sent: nothing was saved.
+                    if index and not _unchanged_sequence(session, register, sequence_before):
+                        return _unverified(register, reply, "earlier_form_unverified", len(lines),
+                                           approved=approved)
                     audit.record("apply_record_change", register=register, outcome="failed",
                                  reason="not_attempted", lines=len(lines),
                                  **audit.approval_facts(approved))
@@ -1729,13 +2159,24 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                 return _unverified(register, "", "no_reply", len(lines), approved=approved)
             reply = response.text
             status = getattr(response, "status", 200)
+            resent = resent or bool(getattr(response, "resent", False))
             if status >= 400:
                 said = write_outcome.access_refusal(status, response.body)
-                if said is not None:     # the allowlisted access-rights refusal: nothing saved
+                if said is not None:     # the allowlisted access-rights refusal, by message only
+                    # A denial of a retry only covers that form. Earlier forms need the
+                    # sequence comparison above, which can run only with a readable baseline.
+                    # A denial of a resend does not cover the first send.
+                    if resent or (index and sequence_before is None):
+                        # Unverified, but in the denial's filtered words only: the raw reply
+                        # can echo a session (Sol re-check of b4a8d421, MUST).
+                        return dict(_unverified(register, "", "earlier_form_unverified",
+                                                len(lines), approved=approved),
+                                    erp_said=said, http_status=status)
                     audit.record("apply_record_change", register=register, outcome="failed",
                                  reason="access_refused_http_%d" % status, lines=len(lines),
                                  **audit.approval_facts(approved))
-                    return {"status": write_outcome.REFUSED, "register": register,
+                    return {"status": write_outcome.REFUSED, "proof": write_outcome.MESSAGE_PROOF,
+                            "register": register,
                             "erp_said": said, "http_status": status,
                             "note": write_outcome.ACCESS_REFUSED}
                 if write_outcome.access_unclear(status, response.body):
@@ -1752,31 +2193,32 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
         for later in envelope.writes[index:]:
             if approved.peek_next(*later):
                 approved.skip_next(*later)
-    if refused and sequenced and (sequence_before is None or _server_sequence(
-            session, register) != sequence_before):
-        # Every form answered 1142, but the server wrote meanwhile, or that cannot be read
-        # (before or after): one of them may have been saved (Sol re-checks of 4209d5a0,
-        # a68b191d and 86988c84, MUST 1).
-        return _unverified(register, reply, "refused_while_server_wrote", len(lines),
-                           approved=approved)
     if refused:
+        # A 1142 can accompany a save across create variants: a create proves its refusal
+        # only with an unchanged sequence. An update recognizes the reply by message only
+        # (measured 2026-11-18, QTVc 70 and 74). A resend is kept unverified in either case.
+        if resent or (not record_id and not _unchanged_sequence(session, register, sequence_before)):
+            return _unverified(register, reply, "refused_without_sequence_proof", len(lines),
+                               approved=approved)
         audit.record("apply_record_change", register=register, outcome="failed",
                      reason="refused_%s_every_form" % FALLBACK_ERROR, lines=len(lines),
                      **audit.approval_facts(approved))
         if record_id:
-            # An update carries no variants: Books re-reads the date the record already holds
-            # and refuses the whole change (measured 2026-11-18, QTVc 70 and 74).
             note = ("Excellent Books refused this change with its error %s on the %s the %s "
                     "already holds (Books reads that date in a form that changes from day to "
-                    "day), so nothing was saved. Tell the person; the change is made in "
-                    "Excellent Books itself." % (FALLBACK_ERROR, text_field, register))
+                    "day). Books normally saves nothing in this case, but this connector could "
+                    "not confirm it: check in Excellent Books before trying again. Tell the "
+                    "person that the change is made in Excellent Books itself."
+                    % (FALLBACK_ERROR, text_field, register))
+            proof = write_outcome.MESSAGE_PROOF
         else:
             note = ("Excellent Books refused the %s %s in every form this connector may send "
                     "(its error %s), so nothing was saved. Tell the person; the %s is created "
                     "in Excellent Books itself." % (register, text_field, FALLBACK_ERROR,
                                                    register))
+            proof = write_outcome.WRITE_SEQUENCE_PROOF
         said = erp.reply_problems(reply)
-        return {"status": write_outcome.REFUSED, "register": register, "erp_said": said,
+        return {"status": write_outcome.REFUSED, "proof": proof, "register": register, "erp_said": said,
                 **write_outcome.refusal_explanations(said), "note": note}
     header = variants[index] if index < len(variants) else header
     blank = bool(text_field) and len(variants) > 1 and header.get(text_field) == ""
@@ -1786,12 +2228,17 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
 
     code_key = _code_key(header)
     made = None
+    keyed_by_what_was_sent = False
     if not record_id and register.casefold() == "trvc":
         if write_outcome.refused_on(status, response.body, "1011", "DebVal"):
+            if resent or not _unchanged_sequence(session, register, sequence_before):
+                return _unverified(register, reply, "refused_without_sequence_proof", len(lines),
+                                   approved=approved)
             audit.record("apply_record_change", register=register, outcome="failed",
                          reason="refused_1011", lines=len(lines), **audit.approval_facts(approved))
             said = erp.reply_problems(reply)
-            return {"status": write_outcome.REFUSED, "register": register, "erp_said": said,
+            return {"status": write_outcome.REFUSED, "proof": write_outcome.WRITE_SEQUENCE_PROOF,
+                    "register": register, "erp_said": said,
                     **write_outcome.refusal_explanations(said),
                     "note": "Excellent Books refused the unbalanced transaction. Nothing was saved."}
         returned = erp.list_records(response.body, register)
@@ -1800,7 +2247,25 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
             if _TRANSACTION_ID.fullmatch(key):
                 record_id = key
         if not record_id:
+            if sequenced and not resent and _nothing_saved(session, register, status, response.body,
+                                                           sequence_before):
+                return _refused_nothing_saved(register, reply, len(lines), approved)
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
+    elif not record_id and register.casefold() in OPTIONAL_KEY_PARTS:
+        # Sol review of 9e7d245f, MUST 2: the key is what was sent (its parts hold no "/"),
+        # never the reply's URL; "Already registered" means the record is someone else's.
+        # The raw reply, not reply_problems: hosted mode withholds Books' wording, and the
+        # measured price duplicate carries no code; a price list's is 1545 (measured 12-04).
+        # Only Books' own <message>/<error>, never the record's text (Sol re-check of 35d339a2).
+        if (re.search(r"""<error\b[^>]*\bcode=['"](1547|1545)['"]""", reply)
+                or re.search(r"""<message\b[^>]*already registered""", reply, re.I)):
+            return _unverified(register, reply, "identity_not_confirmed", len(lines),
+                               "Excellent Books answered that this %s is already registered: the "
+                               "one there may be someone else's. Check it in Excellent Books."
+                               % ("price" if register.casefold() == "plvc" else "price list"),
+                               approved=approved)
+        record_id = _composite_id(register, header)
+        keyed_by_what_was_sent = True
     elif not record_id:
         made = _URL.search(reply)
         if made and made.group(1).casefold() == register.casefold():
@@ -1809,17 +2274,9 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
         elif code_key:
             record_id = header[code_key]          # a code-keyed register: look for that code
         else:
-            if sequenced and _nothing_saved(session, register, status, response.body,
-                                            sequence_before):
-                audit.record("apply_record_change", register=register, outcome="failed",
-                             reason="refused_nothing_saved", lines=len(lines),
-                             **audit.approval_facts(approved))
-                said = erp.reply_problems(reply)
-                return {"status": write_outcome.REFUSED, "register": register, "erp_said": said,
-                        **write_outcome.refusal_explanations(said),
-                        "note": NOTHING_SAVED_NOTE + write_outcome.said_note(
-                            " Tell the person what Books asked for (erp_explanations, erp_said) "
-                            "and plan it again with that.", " Then plan it again.")}
+            if sequenced and not resent and _nothing_saved(session, register, status, response.body,
+                                                           sequence_before):
+                return _refused_nothing_saved(register, reply, len(lines), approved)
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
 
     try:
@@ -1828,7 +2285,8 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
         # Not knowing is not "not there": a failed read never says nothing was made.
         return _unverified(register, reply, "read_back_failed", len(lines), approved=approved)
     created = not planned["record_id"]
-    if stored is None and created and code_key and record_id == header[code_key] and not made:
+    if stored is None and created and not made and (
+            keyed_by_what_was_sent or (code_key and record_id == header[code_key])):
         # The code was absent just before the write and is absent after it: not made.
         audit.record("apply_record_change", register=register, outcome="failed",
                      reason="not_created", lines=len(lines),
@@ -1950,8 +2408,7 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                            "refused or recalculated them. Tell the person; do not apply again.")
     if changed_after:
         result["changed_after_write"] = changed_after
-        result["note"] += (" Books or another user changed these fields after the write: %s; "
-                           "check them in Books." % ", ".join(changed_after))
+        result["note"] += " " + write_outcome.CHANGED_AFTER_WRITE % ", ".join(changed_after)
     return result
 
 
@@ -1989,7 +2446,7 @@ def _changed_after_write(register: str, before: dict, before_lines: dict, after:
         for k in sorted(set(old) | set(new)):
             if k.casefold() in skipped or old.get(k) == new.get(k):
                 continue
-            if privacy.secret_fields([k]):
+            if privacy.is_secret_field(k, register=register):
                 hidden = True
             else:
                 names.append(label + k)

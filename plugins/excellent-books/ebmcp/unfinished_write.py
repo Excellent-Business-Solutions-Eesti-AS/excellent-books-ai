@@ -189,12 +189,16 @@ def begin(plan, cfg):
 
 
 def verified(plan, outcome: dict) -> bool:
+    from . import write_outcome
+
     if (outcome.get("write_suspension_reason") or outcome.get("unverified")
             or outcome.get("not_found_after_create") or outcome.get("posted") == "unverified"):
         return False
     status = outcome.get("status")
     if status is not None:
-        # A record-change refusal returned after take_next is not a pre-dispatch refusal.
+        if status == write_outcome.REFUSED:
+            return (plan.envelope.kind == "record_change"
+                    and outcome.get("proof") == write_outcome.WRITE_SEQUENCE_PROOF)
         return status in ("created", "updated", "not_saved", "not_attempted")
     if plan.envelope.kind == "goods_receipt":
         return bool(outcome.get("document")) and isinstance(outcome.get("posted"), bool)

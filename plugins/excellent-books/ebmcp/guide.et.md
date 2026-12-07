@@ -22,7 +22,7 @@ Enne sisselogimist:
 
 ### Sisselogimine
 
-1. Avage lehel [claude.ai](https://claude.ai) **Settings → Connectors** ja lisage ühendus `https://booksmcp.excellent.ee/mcp`. Seda tuleb teha üks kord. Seejärel on ühendus Teie telefoni Claude'i rakenduses olemas, kui kasutate sama kontot. Kui kasutate Claude'i Team- või Enterprise-paketti, lisab ühenduse organisatsiooni omanik menüüs **Organization settings → Connectors**. Seejärel saavad liikmed ühenduse luua.
+1. Avage lehel [claude.ai](https://claude.ai) **Settings → Customize → Connectors** ja lisage ühendus `https://booksmcp.excellent.ee/mcp`. Seda tuleb teha üks kord. Seejärel on ühendus Teie telefoni Claude'i rakenduses olemas, kui kasutate sama kontot. Kui kasutate Claude'i Team- või Enterprise-paketti, lisab ühenduse organisatsiooni omanik menüüs **Organization settings → Connectors**. Seejärel saavad liikmed ühenduse luua.
 2. Sisestage lehel **Logige Excellent Booksi sisse** Booksi serveri aadress ja nende ettevõtete numbrid, mida soovite kasutada. Logige sisse MyStandardiga. Teie Booksi kasutaja sisselogimise e-posti aadress peab olema sama mis MyStandardis. Saate kasutada selle serveri ettevõtteid, millele Teie Booksi kasutajal on ligipääs. Ühendus töötab ainult nende Excellent Booksi serveritega, mille Excellent on selle jaoks lubanud; kui Teie aadress lükatakse tagasi, küsige oma Excellenti konsultandilt. Kui Teie Booksi server lubab REST API päringuid ainult kindlatelt IP-aadressidelt (seadistus „Ligipääs funktsioonidele veebist“, lahter „Lubatud IP-d“), lisage sinna booksmcp.excellent.ee aadress 80.79.116.217.
 3. Märkige isikuandmete ruut (kohustuslik). Personali- ja palgaandmete ruut on samal lehel eraldi valik. Salvestamise ruut on näha ainult seal, kus Excellent on majutatud salvestamise sisse lülitanud: Teie märge otsustab, kas Teie ühendus võib salvestada. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ panna ega seda panka saata.
 4. Isikuandmete teksti uuesti lugemiseks või personali- ja palgaandmete, salvestamise või vestluses kinnitamise valiku muutmiseks kirjutage kõigepealt oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Seejärel eemaldage ühendus oma tehisintellekti rakendusest ja looge see uuesti: sisselogimise leht küsib uuesti. Uus sisselogimine teeb uue ühenduse ning vana hoiab oma valikuid, kuni see välja logitakse. Kui olete ühenduse juba eemaldanud, tühistage juurdepääs MyStandardis.
@@ -172,12 +172,20 @@ Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK)
 
 - Dokumendi kinnitamine (OK), laekumise kinnitamine ja laosissetulek salvestatakse alles siis, kui olete andnud teada, et saate eelvaates näidatud hoiatusest aru: kinnitusaknas linnukesega või, kui vestluses kinnitamine on sisse lülitatud, vestluses jaatavalt vastates. Ühendus ei võta dokumendilt kinnitust ära ega märgi dokumenti kehtetuks.
 - See ei kustuta midagi. Kustutage Excellent Booksis.
-- See ei muuda seadeplokke, ligipääsuõigusi, sisselogimisi, litsentse, ajastatud töid, järjekordi, serveriregistreid, ajalugusid ega registreid, mida Books ise peab (tehingud, avatud arved, ettemaksed, laoseis).
+- See ei muuda seadeplokke, ligipääsuõigusi, sisselogimisi, litsentse, ajastatud töid, järjekordi, serveriregistreid, ajalugusid ega registreid, mida Books ise peab (avatud arved, ettemaksed, laoseis).
+- Kannetest loob ühendus käsitsi kandeid ja muudab ainult neid, mis on endiselt käsitsi tehtud; dokumendist tekkinud kannet see ei muuda.
 - See ei sea ega eemalda postitamise ja oleku märkeid peale kinnituse, näiteks laoliikumise saadetud märget või tootmise valmis märget. Määrake need Excellent Booksis.
 - Teine kasutaja võib dokumenti muuta lõppkontrolli ja kinnituse salvestamise vahel. Pärast salvestamist kontrollib ühendus dokumendi uuesti üle. Kui ühendus annab muudatusest teada, avage dokument Excellent Booksis ja parandage see seal.
 - Tarnijale tehtava tasumise mustandile saab ühendus kirjutada makseviisi, kuupäeva, kommentaari, arve ja summa. Märked „Tellitud“ ja „Kinnita“ panete Excellent Booksis ise.
 - Müügiarve läheb ainult kontaktile, mis on märgitud kliendiks.
 - Ostuarvete kirjutamine nõuab kontrollitud Booksi versiooni. Kui ühendus ei saa versiooni kontrollida, sisestage arve Excellent Booksis.
+
+## Igapäevased muudatused
+
+- **Kreeditarve**: paluge kreeditarvet mõnele arvele. Tehisintellekt koostab selle arve numbriga ning positiivsete koguste ja hindadega. Ühendus kontrollib, et arve on kinnitatud ja kuulub samale kliendile, ning hoiatab, kui krediteeritakse rohkem, kui arvel oli või on veel tasumata. Kinnitatud kreeditarvet parandatakse Excellent Booksis.
+- **Laekumine pangatasuga**: andke summa, mille klient tegelikult maksis, ja pangatasu, mitte kontole jõudnud netosumma. Books kirjendab tasu pangakuludesse.
+- **Kulutus**: iga tšekk eraldi real koos konto, käibemaksuga summa, käibemaksukoodi, kuupäeva, tarnija ja dokumendi numbriga. Kui real pole käibemaksukoodi, valib Books koodi ise; eelvaade ütleb seda. Kinnitatud kulutust ühenduse kaudu ei muudeta.
+- **Tegevus (kõne, kohtumine, ülesanne)**: andke tegevuse tüüp, klient ja kellaaeg 24-tunnisena, näiteks 14:30. Tegevuse tehtuks märkimine on lõplik: Books ei luba tehtud tegevust muuta ega uuesti avada.
 
 ## Mida see ei tee, kes iganes palub
 

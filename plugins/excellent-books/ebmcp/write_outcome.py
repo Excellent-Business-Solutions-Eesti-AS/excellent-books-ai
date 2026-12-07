@@ -27,8 +27,10 @@ NOT_ATTEMPTED = "not_attempted"
 UNVERIFIED = "unverified"
 CREATED = "created"
 ABSENT = "absent"
-# Books refused the write and saved nothing, as established by its HTTP and reply shape.
+# Books returned a recognized refusal. Only sequence proof confirms that nothing was saved.
 REFUSED = "refused"
+WRITE_SEQUENCE_PROOF = "write_sequence"
+MESSAGE_PROOF = "message"
 
 NOT_SENT = "The approval did not cover this write, so nothing was sent. Plan it again."
 NOT_LOGGED_IN = ("Excellent Books could not be logged in to before this write, so nothing was "
@@ -55,6 +57,8 @@ FIELD_SOURCES = {"custcode": 'a contact code from find_records(register="CUVc", 
                  "vecode": 'a supplier code from find_records(register="CUVc", sort="Code")',
                  "acttype": 'an activity type code from find_records(register="ActTypeVc", sort="Code")',
                  "itemgroup": 'an item group from find_records(register="ITVc", sort="Code")',
+                 "plcode": 'a price list code from find_records(register="PLDefVc", sort="Code")',
+                 "object": 'an object code from find_records(register="ObjVc", sort="Code")',
                  # Persons (UserVc) are never read here (privacy.is_blocked): earlier claims name them.
                  "person": ('the person code as in Books, e.g. from earlier expense claims: '
                             'find_records(register="ExpVc", sort="Person", group_by="Person")')}
@@ -82,6 +86,18 @@ BOOKS_REFUSALS = {
              "(OrderNr), or a prepayment number (CUPNr) with its VAT code (VATCode)."),
     "1252": "Books did not find the order this refers to. Check the order number.",
 }
+# Measured on the OrdRow reference row (write recipes section 20). The planner checks
+# these conditions itself for the header-only CredInv route.
+CREDIT_REFERENCE_REFUSALS = {
+    "2072": "The invoice in CredInv must be approved in Excellent Books before it can be credited.",
+    "1119": "Books did not find the invoice to credit. Give its invoice number in CredInv.",
+    "1218": "The invoice in CredInv belongs to another customer. Use the same CustCode as the invoice.",
+}
+
+FISCAL_YEAR_REFUSAL = ("Books puts no entry outside its fiscal years: the date is in no fiscal "
+                       "year this company has (Nominal Ledger, Fiscal Years). Use a date inside "
+                       "one, or add the year in Excellent Books first.")
+
 # With the field Books names: the measured meaning on its own field, else the general one.
 FIELD_REFUSALS = {
     ("1010", "AccNumber"): ("A line is missing an account. Enter the account on that line, %s."
@@ -110,15 +126,18 @@ FIELD_REFUSALS = {
                         "(for an expense claim, the claim account). Set it on the person's card "
                         "in Excellent Books, then confirm again."),
     ("1028", "Person"): "Books does not know this person code. Give %s." % FIELD_SOURCES["person"],
+    ("1075", "SerNr"): FISCAL_YEAR_REFUSAL,  # approving a claim, write recipes section 21
     ("1058", "VATCode"): ("Books needs a VAT code (VATCode) on this line. On a prepayment it is "
                           "the VAT code of the sale the prepayment is for."),
     # A quotation line with an item code Books does not have (pkorea 2026-12-03).
     ("1120", "ArtCode"): ("Books does not know the item code on this line. Use %s."
                           % FIELD_SOURCES["artcode"]),
     # Sales invoice lines, measured on pkorea 2026-12-03 (write recipes section 15).
-    ("1574", "Quant"): ("Books takes no negative quantity on this line. On an invoice, goods or "
-                        "money taken back is a credit note, made in Excellent Books from the "
-                        "original invoice (Operations menu, Create Credit Note)."),
+    ("1574", "Quant"): ("Books takes no negative quantity on this line. A credit note takes "
+                        "positive quantities. Plan it in IVVc with InvType 3 and the invoice "
+                        "number in CredInv, or use Create Credit Note from the original invoice."),
+    **{(code, field): why for code, why in CREDIT_REFERENCE_REFUSALS.items()
+       for field in ("OrdRow", "CredInv")},
     ("2210", "ArtCode"): ("This company needs an item code on every line with a quantity or a "
                           "price. Use %s. A line with only a text (Spec) needs no item."
                           % FIELD_SOURCES["artcode"]),
@@ -146,17 +165,48 @@ FIELD_REFUSALS = {
         FIELD_SOURCES["itemgroup"]),
     ("1951", "VATCode"): ("Books says the VAT code is missing or one it does not know. Use a VAT "
                           "code this company has, as on its earlier documents or items."),
+    # Prices and price lists, measured on pkorea 2026-12-04 (write recipes section 18).
+    ("1120", "PLCode"): ("Books does not know this price list code. Use %s, or plan the new "
+                         "price list first." % FIELD_SOURCES["plcode"]),
+    ("25601", "CustCode"): ("Books does not know this customer code. Choose the customer, %s."
+                            % FIELD_SOURCES["custcode"]),
+    ("1931", "SalesAcc"): ("Books does not know this sales account. Use %s."
+                           % FIELD_SOURCES["accnumber"]),
+    ("1290", "PLReplCode"): ("Books does not know the price list named in PLReplCode. Use %s."
+                             % FIELD_SOURCES["plcode"]),
+    ("1058", "PLReplCode"): ("A price list with dates replaces another price list during those "
+                             "dates: give that list's code as PLReplCode, %s."
+                             % FIELD_SOURCES["plcode"]),
+    ("43020", "StartDate"): "The start date is after the end date. Give the dates in order.",
+    # Journal entries, measured on pkorea 2026-12-04 (write recipes section 19).
+    ("1075", "Number"): FISCAL_YEAR_REFUSAL,
+    ("1043", "Objects"): ("Books does not know this object on the line. Use %s."
+                          % FIELD_SOURCES["object"]),
+    ("1545", "Code"): ("Books says this code is already in use (a price list code holds one "
+                       "list, whatever its dates). Use another code, or change the existing one."),
+    # Activities, measured on pkorea 2026-12-04.
+    ("2242", "EndTime"): ("The end time is before the start time. Give an end time after StartTime, "
+                         "or leave it out."),
+    ("1058", "EndDate"): ("Books needs an end date (EndDate) on or after the start date (TransDate); "
+                         "it answers this when the end date is before the start."),
+    ("1028", "MainPersons"): ("Books does not know this person code. Give the person's code as "
+                             "Excellent Books has it (for example from earlier activities: "
+                             "find_records on ActVc grouped by MainPersons)."),
+    ("1969", "ActType"): ("Books does not know this activity type. Use a code from ActTypeVc "
+                         "(find_records on ActTypeVc)."),
 }
 # A line's meaning only when Books names the row (Sol re-check, SF3 PARTLY; measured:
 # `<error code='1010' row='0' field='AccNumber'/>`); without one the field is named instead.
 LINE_REFUSALS = {("1010", "AccNumber"), ("1120", "CustCode"), ("1120", "ArtCode"),
                  ("1574", "Quant"), ("2210", "ArtCode"), ("1120", "VATCode"),
-                 ("1007", "AccNumber")}
+                 ("1007", "AccNumber")} | {(code, "OrdRow") for code in CREDIT_REFERENCE_REFUSALS}
 # The same code on the header, where Books names no row (measured on pkorea 2026-12-03: an order
 # or a quotation for a customer code Books does not have).
 HEADER_REFUSALS = {
     ("1120", "CustCode"): ("Books does not know this customer code. Choose the customer, %s."
                            % FIELD_SOURCES["custcode"]),
+    # A price names its item on the header (pkorea 2026-12-04).
+    ("1120", "ArtCode"): "Books does not know this item code. Use %s." % FIELD_SOURCES["artcode"],
 }
 NAMED_FIELD = {"1010": ("Books needs an account in %%s. Enter that account, %s."
                         % FIELD_SOURCES["accnumber"]),
@@ -176,7 +226,10 @@ _FIELD_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 # allowed" (any case, at most ACCESS_TEXT_MAX characters) is `refused`, and only that description
 # is passed on: no other error text is copied into the result.
 ACCESS_REFUSED = ("Excellent Books refused this: your user's access rights do not allow it. "
-                  "Nothing was saved.")
+                  "Books normally saves nothing in this case, but this connector could not confirm "
+                  "it: check in Excellent Books before trying again.")
+CHANGED_AFTER_WRITE = ("Books or another user changed these fields after the write: %s; "
+                       "check them in Books.")
 ACCESS_UNCLEAR = ("Excellent Books answered with an access error (HTTP 401, no text), so usually "
                   "your user's rights do not allow this. Whether anything was saved is not "
                   "known: check in Excellent Books before trying again.")
@@ -386,13 +439,14 @@ REFUSAL_TEXTS = {"Erroneous date", "Vale kuupäev"}
 
 
 def refused_on(status, reply, code: str, field: str, update: bool = False) -> bool:
-    """True only for the measured refusal of `field` with error `code`, nothing saved: HTTP status
+    """Match the measured reply shape for a refusal of `field` with error `code`: HTTP status
     exactly 200, a strict UTF-8 reply that is one of the measured XML declarations (or none), then
     at most one <message> whose only attribute is `description` with a known refusal text, then
     one or more <error> elements whose attributes are only `code` = code, `field` = field and an
     empty `description`, and nothing else: no record, no url, no entity, no namespace, no text.
     A QTVc PATCH can wrap the refusal in a bare <data> (QTVc 83, 2026-11-18).
-    Used for QTVc date fallbacks and the measured TRVc create refusal on DebVal."""
+    Used for QTVc date fallbacks and the TRVc create refusal on DebVal. The caller checks the
+    write sequence to establish that nothing was saved."""
     if status != 200:
         return False
     if isinstance(reply, (bytes, bytearray)):

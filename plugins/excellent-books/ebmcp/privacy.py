@@ -734,37 +734,57 @@ def limit_payroll(result, register=None, doc=None):
 # `^pin(code|nr)?$|^code2fa$`: app PINs and two-factor codes (release review 10-05, I4), whole
 # names only, from the demo's own listing of 13,793 field names: settings like UserPinField,
 # Use2FA or Period2FA stay readable.
-_SECRET_NAME = re.compile(r"passw|passphrase|pass$|pwd|token|secret|priv(ate)?_?key|api_?key|"
-                          r"(?<=[a-z])key$|auth_?code|session_?id|credential|"
-                          r"^pin(code|nr)?$|^code2fa$", re.I)
+_CREDENTIAL_PATTERN = (r"passw|passphrase|pass$|pwd|token|secret|priv(ate)?_?key|api_?key|"
+                       r"auth_?code|session_?id|credential|^pin(code|nr)?$|^code2fa$")
+_SECRET_REGISTER_NAME = re.compile(_CREDENTIAL_PATTERN + r"|(?<=[a-z])key$", re.I)
+_CARD_FIELD_PATTERN = r"\A(?:CreditCard(?:2|Nr|Number|CVV)?|NewCreditCardNr|BkCardNo|CardNo|CardCVC|CVC|CVV)\Z"
+_SECRET_NAME = re.compile(_SECRET_REGISTER_NAME.pattern + "|" + _CARD_FIELD_PATTERN, re.I)
 # The same without the "...Key" ending, for a SORT key: HansaWorld names its indexes that way
 # (CDKey, MainKey; 45 registers have no other, exchange rates among them), and refusing them left
 # the register unreadable (re-review of 54a8586, N1). An index is an order, not a value.
-_SECRET_SORT = re.compile(r"passw|passphrase|pass$|pwd|token|secret|priv(ate)?_?key|api_?key|"
-                          r"auth_?code|session_?id|credential|^pin(code|nr)?$|^code2fa$", re.I)
+_SECRET_SORT = re.compile(_CREDENTIAL_PATTERN + "|" + _CARD_FIELD_PATTERN, re.I)
+# Books 8.5.56.1377: registers declaring both a card number and a z-spelled authorisation code,
+# checking header and line fields together. EVATDeclBlock uses AuthorisationCode for e-VAT.
+_CARD_AUTH_REGISTERS = frozenset({
+    "covc", "couponvc", "ediivvc", "ediorvc", "failordvc", "htsivcashvc", "htsrestaccvc",
+    "ivcashvc", "ivvc", "jobvc", "orvc", "restaccvc", "tobeivvc",
+})
+_CARD_AUTH_FIELDS = frozenset({"authorizationcode", "authorizationcode2"})
 # Business fields in the core ERP datadefs that end in "Key" (re-review N1).
 NOT_SECRET = frozenset(n.casefold() for n in ("SearchKey", "CusDecKey", "VYKey", "CheckDosageKey",
                                               "IdKey", "startKey", "xKey", "RecordKey"))
 SECRET_FIELD_REFUSAL = (
-    "%s is a stored secret (a password, token or key) and this connector does not read, filter "
-    "or sort by it. It is not report material: look in Excellent Books itself if it must be seen.")
+    "%s is a stored secret (password, token, key or payment card data) and this connector does "
+    "not read, filter or sort by it. It is not report material: look in Excellent Books itself "
+    "if it must be seen.")
 
 
-def is_secret_field(name, as_sort: bool = False) -> bool:
-    if not name or str(name).casefold() in NOT_SECRET:
+def is_secret_register_name(name: str) -> bool:
+    """The credential-name fallback for writes to an entire register."""
+    return name.casefold() not in NOT_SECRET and bool(_SECRET_REGISTER_NAME.search(name))
+
+
+def is_secret_field(name, as_sort: bool = False, *, register: str = "") -> bool:
+    if not name:
         return False
-    return bool((_SECRET_SORT if as_sort else _SECRET_NAME).search(str(name)))
+    text = str(name)
+    folded = text.casefold()
+    if folded in NOT_SECRET:
+        return False
+    if folded in _CARD_AUTH_FIELDS:
+        return _normalise(register) in _CARD_AUTH_REGISTERS
+    return bool((_SECRET_SORT if as_sort else _SECRET_NAME).search(text))
 
 
-def secret_fields(names, as_sort: bool = False) -> list:
-    return sorted({str(n) for n in names if is_secret_field(n, as_sort)})
+def secret_fields(names, as_sort: bool = False, *, register: str = "") -> list:
+    return sorted({str(n) for n in names if is_secret_field(n, as_sort, register=register)})
 
 
-def strip_secret_fields(rows: list) -> tuple:
+def strip_secret_fields(rows: list, *, register: str = "") -> tuple:
     """(rows without any secret-named field, how many fields were dropped)."""
     dropped, out = 0, []
     for row in rows:
-        secret = [k for k in row if is_secret_field(k)]
+        secret = [k for k in row if is_secret_field(k, register=register)]
         dropped += len(secret)
         out.append({k: v for k, v in row.items() if k not in secret} if secret else row)
     return out, dropped

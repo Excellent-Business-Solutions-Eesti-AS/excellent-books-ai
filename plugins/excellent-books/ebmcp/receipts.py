@@ -49,9 +49,10 @@ import weakref
 from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 
-from . import (approval, audit, changes, contacts, control, dates, erp, privacy, unfinished_write,
+from . import (approval, audit, changes, contacts, control, dates, erp, preview_texts, privacy, unfinished_write,
                write_outcome)
 from .erp import FORM_CONTENT_TYPE, reply_problems
+from .money import total as money_total
 
 # A spreadsheet longer than this is a bulk import, not a conversation. Refused, never truncated:
 # a silently shortened goods receipt is a stock discrepancy nobody goes looking for.
@@ -488,7 +489,8 @@ def _books_user(session) -> str:
 NOT_SKIPPED = "The approval could not pass over a refused item, so nothing after it was sent."
 
 
-def plan_items(session, store: approval.PlanStore, items: list, *, max_writes: int = MAX_BATCH) -> dict:
+def plan_items(session, store: approval.PlanStore, items: list, *, max_writes: int = MAX_BATCH,
+               language: str | None = None) -> dict:
     """Preview a bounded batch of stocked item cards without writing anything."""
     check_register("INVc")
     stopped = control.register_refusal("INVc", write=True)   # the signed control file's stop
@@ -521,32 +523,28 @@ def plan_items(session, store: approval.PlanStore, items: list, *, max_writes: i
         code, name = values["code"], values["name"]
         controlled = [key for key, value in values.items() if changes.has_control(value)]
         if controlled:
-            refused.append({"code": code, "why": changes.CONTROL_REFUSAL % ", ".join(controlled)})
+            refused.append({"code": code, "why": preview_texts.message("item_control", fields=controlled)})
             continue
-        too_long = ["%s (%s) is %d characters; an item's %s in Excellent Books holds %d"
-                    % (key, field, len(values[key]), field, limit)
+        too_long = [{"key": key, "field": field, "length": len(values[key]), "limit": limit}
                     for key, field, limit in ITEM_FIELD_LIMITS if len(values[key]) > limit]
         if not code or not name:
-            refused.append({"code": code, "why": "an item needs both a code and a name"})
+            refused.append({"code": code, "why": preview_texts.message("item_missing")})
             continue
         if too_long:
-            refused.append({"code": code, "why": "; ".join(too_long) + ". Shorten it and plan again."})
+            refused.append({"code": code, "why": preview_texts.message("item_too_long", fields=too_long)})
             continue
         if code in planned:
-            refused.append({"code": code, "why": "this code is listed twice in this batch; "
-                                                 "only the first is planned"})
+            refused.append({"code": code, "why": preview_texts.message("item_repeated")})
             continue
         if code in existing:
-            refused.append({"code": code, "why": "an item with this code already exists"})
+            refused.append({"code": code, "why": preview_texts.message("item_exists")})
             continue
         for key, field in (("barcode", "BarCode"), ("alternative_code", "AlternativeCode")):
             owners = carried[field].setdefault(values[key], []) if values[key] else None
             if owners:
                 warnings.append({"code": code, "field": key, "value": values[key],
                                  "also_on": list(owners),
-                                 "why": "another item already carries this %s, so a receipt "
-                                        "line giving it will match both and be refused as "
-                                        "ambiguous" % key.replace("_", " ")})
+                                 "why": preview_texts.message("item_duplicate_code", field=key)})
             if owners is not None:
                 owners.append(code)
         preview = dict(values, item_type="stocked")
@@ -575,9 +573,10 @@ def plan_items(session, store: approval.PlanStore, items: list, *, max_writes: i
             preview=json.dumps(out, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
             needs_ack=False)  # Creating item cards neither posts to the ledger nor moves stock.
         out["plan_id"] = store.issue(envelope, {"items": previews, "refused": refused,
+            "preview_language": language,
             "system_version": getattr(session, "system_version", None),
             **unfinished_write.plan_identity(session)})
-    return out
+    return preview_texts.tool_preview(out, language)
 
 
 def execute_items(session, approved: approval.Approved, plan: approval.Plan,
@@ -602,7 +601,8 @@ def execute_items(session, approved: approval.Approved, plan: approval.Plan,
     # Every planned write ends in exactly one bucket, keyed by its place in the envelope; the
     # plan-time refusals come first in `refused` (write_outcome.Outcomes).
     out = write_outcome.Outcomes(ITEM_BUCKETS)
-    for n, entry in enumerate(json.loads(envelope.preview)["refused"]):
+    preview = preview_texts.english(json.loads(envelope.preview))
+    for n, entry in enumerate(preview["refused"]):
         out.put(("plan", n), "refused", entry)
     sent, said = [], {}       # sent: indexes whose request went out (reply or not)
     unclear = set()           # indexes answered by an empty 401 (round 4)
@@ -851,7 +851,8 @@ def correlation(plan_id: str) -> str:
 
 
 def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: list,
-         trans_date: str = "", comment: str = "", supplier_invoice_nr: str = "") -> dict:
+         trans_date: str = "", comment: str = "", supplier_invoice_nr: str = "", *,
+         language: str | None = None) -> dict:
     """Resolve and validate everything, write nothing, and hand back something to confirm.
 
     Every line must resolve to exactly one item or the WHOLE plan is refused. A spreadsheet
@@ -976,11 +977,9 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
         expected[line["code"]] = expected.get(line["code"], 0.0) + _number(line["quantity"])
 
     warnings = []
-    if any(l.get("closed") for l in resolved):
-        warnings.append(
-            "Closed in Books: %s. These items are marked Closed on their item card and this "
-            "receipt would still take stock in against them. Check that is intended before "
-            "confirming." % ", ".join(l["code"] for l in resolved if l.get("closed")))
+    closed_codes = [line["code"] for line in resolved if line.get("closed")]
+    if closed_codes:
+        warnings.append(preview_texts.message("receipt_closed", codes=closed_codes))
     already = None
     if supplier_invoice_nr:
         # Review 2026-11-17 M1: the same supplier invoice received before is a double receipt,
@@ -992,16 +991,10 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
         except erp.CompanyAccessError:
             raise
         except Exception:
-            warnings.append(
-                "This connector could not check Excellent Books for an earlier goods receipt "
-                "with supplier invoice number %s from this vendor. Check in Books that this "
-                "delivery has not been received already." % supplier_invoice_nr)
+            warnings.append(preview_texts.message("receipt_lookup_failed", invoice=supplier_invoice_nr))
         if already:
-            warnings.append(
-                "Excellent Books already has a goods receipt from this vendor with supplier "
-                "invoice number %s: %s. Check this is not the same delivery before approving; "
-                "approving takes the goods in again." % (supplier_invoice_nr, ", ".join(
-                    "%s (%s)" % (a["document"], a["date"]) for a in already)))
+            warnings.append(preview_texts.message("receipt_seen", invoice=supplier_invoice_nr,
+                                                 receipts=already))
 
     preview = {
         "status": "ready_to_post",
@@ -1024,19 +1017,19 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
                   for line in resolved],
         "will_change_stock_by": {code: quantity for code, quantity in sorted(expected.items())},
         **({"already_received": already} if already else {}),
-        **({"warning": " ".join(warnings)} if warnings else {}),
-        "confirm": ("Nothing has been written. The person must approve these exact lines "
-                    "before apply_approved can execute this plan. "
-                    "The receipt is created already OK'd, so stock moves immediately."),
+        **({"warning": warnings} if warnings else {}),
+        "confirm": preview_texts.message("receipt_confirm"),
     }
     if all(line["unit_price"] is not None for line in resolved):
-        preview["total"] = sum(_number(line["quantity"]) * _number(line["unit_price"])
-                               for line in resolved)
+        total = money_total(_decimal(line["quantity"]) * _decimal(line["unit_price"])
+                            for line in resolved)
+        preview["total"] = format(total, "f")
     else:
         preview["total_set_by"] = "Excellent Books"
     payload = {"vendor": vendor_match["code"], "location": _clean(location),
                "trans_date": trans_date, "comment": comment,
                "supplier_invoice_nr": supplier_invoice_nr, "correlation": mark,
+               "preview_language": language,
                # What the preview warned about (Task 22 gate, opus A SHOULD-2).
                "already_received": tuple(a["document"] for a in already or ()),
                "expected": tuple(sorted(expected.items())), "lines": resolved,
@@ -1053,7 +1046,7 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
     preview["plan_id"] = store.issue(envelope, payload)
     with _receipt_stores_lock:
         _receipt_stores.add(store)
-    return preview
+    return preview_texts.tool_preview(preview, language)
 
 
 def highest_sernr(session, register: str = "PUVc", timeout: float = TIMEOUT) -> int:

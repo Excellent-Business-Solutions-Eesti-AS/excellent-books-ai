@@ -19,7 +19,7 @@ import re
 import urllib.parse
 from typing import Optional
 
-from . import approval, audit, changes, control, erp, privacy, unfinished_write, write_outcome
+from . import approval, audit, changes, control, erp, preview_texts, privacy, unfinished_write, write_outcome
 
 # What a caller may set, and the ERP field each one reaches.
 ALLOWED = {
@@ -216,8 +216,7 @@ def _preview_fields(pairs):
 # Books saves a second contact with a VAT or registration number another contact has, with only a
 # message ("VAT Reg. Number already exists: <code>", pkorea 1377, 2026-12-03), and hosted mode
 # withholds Books' wording: the preview names the other contact by code (never by name).
-_NUMBER_FIELDS = (("vat_number", "VATNr", "VAT number"),
-                  ("registration_number", "RegNr1", "registration number"))
+_NUMBER_FIELDS = (("vat_number", "VATNr"), ("registration_number", "RegNr1"))
 
 
 def _number_key(value) -> str:
@@ -232,7 +231,7 @@ def _numbers_in_use(records) -> dict:
     for record in records:
         if _clean(record.get("CustType")) not in ("", "0"):
             continue
-        for _, field, _ in _NUMBER_FIELDS:
+        for _, field in _NUMBER_FIELDS:
             key = _number_key(record.get(field))
             if key:
                 used.setdefault((field, key), _clean(record.get("Code")))
@@ -245,20 +244,20 @@ def _same_numbers(used: dict, code: str, contact: dict) -> list:
     found = []
     if KINDS.get(_clean(contact.get("type")).casefold(), "0") != "0":
         return found     # a new private person is neither matched nor remembered
-    for key, field, words in _NUMBER_FIELDS:
+    for key, field in _NUMBER_FIELDS:
         number = _number_key(contact.get(key))
         if not number:
             continue
         other = used.setdefault((field, number), code)
         if other != code:
-            found.append("Contact %s has the same %s as %s. They may be the same company: check "
-                         "before approving, Excellent Books saves it anyway." % (
-                             other, words, code))
+            found.append(preview_texts.message(
+                "contact_duplicate_number", number_kind=field, other=other, code=code))
     return found
 
 
 def plan(session, store: approval.PlanStore, new_contacts: list,
-         timeout: float = TIMEOUT, *, max_writes: int = MAX_CONTACTS) -> dict:
+         timeout: float = TIMEOUT, *, max_writes: int = MAX_CONTACTS,
+         language: str | None = None) -> dict:
     """Read and validate a bounded batch. Issue exact bytes for approval; never write."""
     check_register("CUVc")
     stopped = control.register_refusal("CUVc", write=True)   # the signed control file's stop
@@ -307,7 +306,7 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
         else:
             pairs = build_fields(contact)
             if code in reserved:
-                refused.append({"code": code, "why": "a contact with this code already exists"})
+                refused.append({"code": code, "why": preview_texts.message("contact_exists")})
                 continue
             reserved.add(code)
             warnings.extend(_same_numbers(numbers, code, contact))
@@ -329,10 +328,9 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
     if warnings and writes:
         preview["warnings"] = warnings
     if not writes:
-        preview["note"] = ("Nothing to plan or write. All requested roles are already ticked."
-                           if already and not refused else
-                           "Nothing to plan or write; see refused and already.")
-        return preview
+        preview["note"] = preview_texts.message(
+            "contacts_all_roles_present" if already and not refused else "contacts_nothing_to_plan")
+        return preview_texts.tool_preview(preview, language)
     envelope = approval.Envelope(
         kind="contacts", server=session.cfg.origin, company=session.cfg.company,
         books_user=session.usercode or session.cfg.user, operation="batch", target="CUVc x%d" % len(writes),
@@ -341,10 +339,10 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
         needs_ack=False)
     preview["plan_id"] = store.issue(envelope, {
         "entries": entries, "before": before, "refused": refused, "already": already,
-        "count": len(new_contacts), "timeout": timeout,
+        "count": len(new_contacts), "timeout": timeout, "preview_language": language,
         "system_version": getattr(session, "system_version", None),
         **unfinished_write.plan_identity(session)})
-    return preview
+    return preview_texts.tool_preview(preview, language)
 
 
 def _skip(approved, w) -> bool:
@@ -372,7 +370,7 @@ def execute(session, approved: approval.Approved, plan: approval.Plan, still_all
     out = write_outcome.Outcomes(CONTACT_BUCKETS)
     unclear = set()                     # indexes answered by an empty 401 (round 4)
     for n, entry in enumerate(planned["refused"]):
-        out.put(("plan", n), "refused", entry)
+        out.put(("plan", n), "refused", dict(entry, why=preview_texts.english_message(entry["why"])))
     sent, lost, said = [], set(), {}     # write indexes: sent (reply or not), reply lost
     connection_lost = False
 

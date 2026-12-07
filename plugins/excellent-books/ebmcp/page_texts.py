@@ -11,6 +11,32 @@ from . import privacy as _privacy
 
 DEFAULT_LANGUAGE = "en"
 
+_REFUSAL_CHECK_ET = ("Tavaliselt ei salvesta Excellent Books sel juhul midagi, kuid ühendus ei "
+                     "saanud seda kinnitada. Enne uuesti proovimist kontrollige Excellent Booksis, "
+                     "kas muudatus salvestati.")
+ACCESS_REFUSED_ET = ("Excellent Books lükkas muudatuse tagasi. Teie kasutajal pole selleks õigust. "
+                     + _REFUSAL_CHECK_ET)
+QUOTATION_UPDATE_REFUSED_ET = (
+    "Excellent Books lükkas muudatuse tagasi (viga 1142), sest pakkumise senist kehtivuskuupäeva "
+    "loetakse vormingus, mis muutub päevast päeva. " + _REFUSAL_CHECK_ET
+    + " Muudatus tuleb teha Excellent Booksis."
+)
+
+WRITE_SUMMARY = {
+    "saved": ("Saved.", "Salvestatud."),
+    "unsaved": ("Not saved.", "Salvestamata."),
+    "partial": ("Some changes were not saved.", "Osa muudatusi jäi salvestamata."),
+    "uncertain": ("The save could not be confirmed. Check in Excellent Books before trying again.",
+                  "Salvestamist ei õnnestunud kinnitada. Enne uuesti proovimist kontrollige Excellent Booksis."),
+    "check": ("Check in Excellent Books.", "Kontrollige Excellent Booksis."),
+    "receipt_unapproved": ("Saved. Approve the receipt in Excellent Books.",
+                           "Salvestatud. Kinnitage laosissetulek Excellent Booksis."),
+    "awaiting_approval": ("Waiting for approval.", "Ootab kinnitamist."),
+    "approved": ("Approved. Waiting to save.", "Kinnitatud. Ootab salvestamist."),
+    "executing": ("Saving the change.", "Muudatust salvestatakse."),
+    "already": ("Already up to date.", "Juba ajakohane."),
+}
+
 # Hosted-only copy, per language in HOSTED_TEXTS below. What the AI reads (a tool's "why") stays
 # English (hosted_text(key) with no language); the pages follow Accept-Language (hosted_copy).
 _HOSTED_EN = {
@@ -45,7 +71,6 @@ _HOSTED_EN = {
     "hosted_preview_until": "Preview valid until",
     "hosted_approval_until": "Approval valid until",
     "hosted_approved": "Approved. Go back to the chat to continue.",
-    "hosted_done": "Done. The result is in the chat.",
     "hosted_approval_expired": "The approval expired. Nothing was written. Make a new preview.",
     # Opus review of 45f, N6: a restart loses every plan, so it says to prepare it again.
     "hosted_draining": "The service is restarting. If you already approved this change, check "
@@ -95,7 +120,6 @@ _HOSTED_ET = {
     "hosted_preview_until": "Eelvaade kehtib kuni",
     "hosted_approval_until": "Kinnitus kehtib kuni",
     "hosted_approved": "Kinnitatud. Jätkamiseks minge tagasi vestlusse.",
-    "hosted_done": "Valmis. Tulemust näete vestluses.",
     "hosted_approval_expired": "Kinnitus aegus. Midagi ei salvestatud. Koostage uus eelvaade.",
     "hosted_draining": "Teenus taaskäivitub. Kui olete selle muudatuse juba kinnitanud, "
                        "kontrollige kõigepealt Excellent Booksi. Kui teenus töötab jälle, logige "
@@ -125,7 +149,7 @@ TEXTS = {
         "lines": "Lines",
         "line": "Line",
         "new_line": "new line",
-        "chat_register": "Register",
+        "record_type": "Record type",
         "chat_record": "Record",
         "chat_new_record": "new record",
         "chat_code": "Approval code",
@@ -140,6 +164,8 @@ TEXTS = {
         "ledger_payment": "Payment acknowledgement",
         "ack_payment": "I understand this changes a payment and cannot be undone here",
         "ack_required_payment": "Please acknowledge the payment warning before approving.",
+        "chat_warning": "Approving this change cannot be undone here.",
+        "chat_warning_payment": "Approving changes the payment and cannot be undone here.",
         "unfinished_write": (
             "The earlier write of {description} to {register} at {time} may not have finished. "
             "Check it in Excellent Books before you approve."
@@ -169,6 +195,12 @@ TEXTS = {
         "done": "Done. The result is shown below.",
         "executing": "This preview is being applied. Check the result in the chat.",
         "error": "The request could not be accepted.",
+        "other_browser": ("This page opens only in the browser where it was first opened. "
+                          "Use that browser, or ask the AI in the chat to prepare the change again."),
+        "approval_unavailable": ("This approval link has already been used or has expired. "
+                                 "Return to the chat. If you already clicked Approve, check "
+                                 "Excellent Books before asking for a new preview."),
+        "already_used": "This preview was already approved. Check its progress in the chat.",
         "connection_changed": ("This preview belongs to another Books connection than the one "
                                "saved now. Nothing was saved. Ask the AI to prepare it again."),
         "connection_changed_result": ("This change belongs to another Books connection than the "
@@ -258,7 +290,7 @@ TEXTS = {
         "lines": "Read",
         "line": "Rida",
         "new_line": "uus rida",
-        "chat_register": "Register",
+        "record_type": "Kirje liik",
         "chat_record": "Kirje",
         "chat_new_record": "uus kirje",
         "chat_code": "Kinnituskood",
@@ -273,6 +305,8 @@ TEXTS = {
         "ledger_payment": "Makse kinnitus",
         "ack_payment": "Mõistan, et see muudab makset ja seda ei saa siin tagasi võtta",
         "ack_required_payment": "Enne kinnitamist märkige, et mõistate makset puudutavat hoiatust.",
+        "chat_warning": "Kinnitamist ei saa siin tagasi võtta.",
+        "chat_warning_payment": "Kinnitamine muudab makset ja seda ei saa siin tagasi võtta.",
         "unfinished_write": (
             "Varasem salvestamine võis jääda pooleli ({description}, register {register}, "
             "aeg {time}). Kontrollige seda enne kinnitamist Excellent Booksis."
@@ -302,6 +336,12 @@ TEXTS = {
         "done": "Valmis. Tulemus on allpool.",
         "executing": "Seda eelvaadet rakendatakse. Tulemust näete vestluses.",
         "error": "Päringut ei saanud vastu võtta.",
+        "other_browser": ("See leht avaneb ainult brauseris, kus see esimest korda avati. "
+                          "Kasutage seda brauserit või paluge tehisintellektil muudatus vestluses uuesti koostada."),
+        "approval_unavailable": ("Seda kinnituslinki on juba kasutatud või see on aegunud. "
+                                 "Pöörduge tagasi vestlusse. Kui vajutasite juba Kinnita, kontrollige "
+                                 "enne uue eelvaate küsimist Excellent Booksis."),
+        "already_used": "See eelvaade on juba kinnitatud. Selle edenemist näete vestluses.",
         "connection_changed": ("See eelvaade kuulub teisele Booksi ühendusele kui praegu "
                                "salvestatud ühendus. Midagi ei salvestatud. Paluge "
                                "tehisintellektil see uuesti koostada."),
@@ -686,6 +726,10 @@ def settings_texts(language: str, *, app: str | None = None) -> dict[str, str]:
 
 # The default copy also supplies the app-neutral language and label lookups.
 SETTINGS_TEXTS = {language: settings_texts(language, app="codex") for language in _SETTINGS_TEMPLATES}
+
+
+def language_choice(value) -> str | None:
+    return value if value in ("en", "et") else None
 
 
 def language_or_default(language) -> str:

@@ -96,7 +96,8 @@ When writing is on:
 - If you are not sure a change was saved, check in Excellent Books before you ask again. If the connection dropped during the write, check the result first. Then restart your AI app.
 - If your AI app asks you to confirm a tool call before it runs, keep that confirmation on for the connector's write tool. It is a second check, not the one the connector relies on.
 - It does not delete anything. Delete in Excellent Books.
-- It does not change settings blocks, access rights, logins, licences, timed jobs, queues, server registers, histories, or the registers Books keeps itself (transactions, open invoices, prepayments, stock status).
+- It does not change settings blocks, access rights, logins, licences, timed jobs, queues, server registers, histories, or the registers Books keeps itself (open invoices, prepayments, stock status).
+- Of the transactions, it creates manual journal entries and changes only those still made by hand; a transaction Books made from a document is never changed.
 - It does not set or clear posting and status ticks other than the approval, such as a stock movement's sent tick or a production's finished tick. Set those in Excellent Books.
 - Another user can change a document between the final check and saving its approval. The connector checks it again after saving; if it reports a change, open the document in Excellent Books and correct it there.
 - On a supplier payment draft, it can write the payment mode, date, comment, invoice and amount. Order it and mark it done in Excellent Books.

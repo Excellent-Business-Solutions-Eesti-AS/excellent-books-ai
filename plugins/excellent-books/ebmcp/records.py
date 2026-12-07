@@ -34,12 +34,13 @@ from __future__ import annotations
 import datetime
 import re
 from collections import Counter, defaultdict
+from decimal import Decimal
 from pathlib import Path
 from typing import Optional
 
 import yaml
 
-from . import config, control, privacy, register_fields, remote_catalog, reports
+from . import config, control, money, privacy, register_fields, remote_catalog, reports
 from .erp import CompanyAccessError, data_attrs, iter_record_lines, list_lines, list_records
 
 READ_CAP = 5000
@@ -227,9 +228,9 @@ def _missing_why(register: str, entry: dict, missing: list, allowed: set) -> str
             "on it could match nothing. %s" % (register, ", ".join(missing), " ".join(hints))).strip()
 
 
-def _clear(names) -> list:
+def _clear(names, register: str) -> list:
     """Names that may be shown in an error or a note: never a secret-named one."""
-    return [n for n in names if not privacy.is_secret_field(n)]
+    return [n for n in names if not privacy.is_secret_field(n, register=register)]
 
 
 def _not_declared(register: str, declared: dict, asked: list,
@@ -243,7 +244,7 @@ def _not_declared(register: str, declared: dict, asked: list,
         return None
     answer = {"error": "unknown_field", "register": register, "unknown": missing}
     if entry is None:
-        close = register_fields.closest(missing, declared)
+        close = register_fields.closest(missing, declared, register=register)
         answer.update(did_you_mean=close, declared_fields=len(have), why=(
             "%s has no field %s on this ERP: its own Export/Import Format listing declares %d "
             "fields for %s, none by that name. The ERP drops an unknown name from `fields` without "
@@ -252,8 +253,9 @@ def _not_declared(register: str, declared: dict, asked: list,
                          " did_you_mean lists the nearest names it does declare." if close else "")))
         return answer
     usable = sorted(set(known or ()) & have)
-    answer.update(fields=_clear(usable),
-                  did_you_mean=register_fields.closest(missing, {"header": usable}), why=(
+    answer.update(fields=_clear(usable, register),
+                  did_you_mean=register_fields.closest(missing, {"header": usable},
+                                                       register=register), why=(
                       "%s is in this connector's catalogue of %s, but this ERP's own Export/Import "
                       "Format listing does not declare it (another Books version): the ERP would "
                       "drop it from `fields` without a word and ignore a filter on it, so the "
@@ -272,7 +274,7 @@ def _left_out(rows: list, what: str, serial: str = "SerNr") -> str:
     return "%d %s" % (len(numbers), what)
 
 
-def apply_count_rule(rows: list, rule: dict, callers: set) -> tuple:
+def apply_count_rule(rows: list, rule: dict, callers: set, *, line_sums=()) -> tuple:
     """Rows as the ERP counts them, plus a note saying what that took.
 
     `rule` comes from the register's YAML (`count_rule`). A field the caller filters on
@@ -300,6 +302,10 @@ def apply_count_rule(rows: list, rule: dict, callers: set) -> tuple:
                 number = reports._as_number(row.get(field))
                 if number:
                     row[field] = "%.2f" % -number
+            for field in line_sums:
+                number = reports._as_number(row.get(field))
+                if number:
+                    row[field] = format(Decimal(str(-number)), "f")
         kept.append(row)
     said = [str(rule.get("says") or "").strip()]
     gone = ", ".join(_left_out(gone_rows, what, rule.get("serial") or "SerNr")
@@ -379,7 +385,7 @@ def read_block(session, register: str, entry: dict, span: str = "",
                 "why": "the ERP answered %s for the %s setting." % (response.status, register)}
     modes = [{f: row[f] for f in wanted if row.get(f)}
              for row in list_lines(response.body, register) if row.get("Code")]
-    modes, _hidden = privacy.strip_secret_fields(modes)
+    modes, _hidden = privacy.strip_secret_fields(modes, register=register)
     answer = {"register": register, "date": date, "modes": modes, "notes": []}
     balances = entry.get("balances") or {}
     if not balances.get("report"):
@@ -497,7 +503,8 @@ def _per_currency(matched: list, field: str, sums: Optional[list], group_by: Opt
 
 
 def apply_currency_rule(rows: list, rule: dict, where: Optional[dict], sums: Optional[list],
-                        group_by: Optional[str], max_rows: int) -> Optional[dict]:
+                        group_by: Optional[str], max_rows: int, *,
+                        whole_record_split: bool = False) -> Optional[dict]:
     """Totals and groups in ONE currency when some records are in another; None when none are.
 
     `rule` comes from the register's YAML (`currency_rule`). A sum over invoices in EUR, GBP
@@ -508,6 +515,9 @@ def apply_currency_rule(rows: list, rule: dict, where: Optional[dict], sums: Opt
     matched = reports.postprocess(rows, None, where, None, None, len(rows) or 1)["rows"]
     if rule.get("field"):
         return _per_currency(matched, rule["field"], sums, group_by, max_rows, rule.get("say"))
+    serial = rule.get("serial")
+    if whole_record_split and (not serial or any(not r.get(serial) for r in matched)):
+        return None  # The repeated header amounts cannot be identified safely.
     other = [r for r in matched if _other_currency(r, rule)]
     if not other:
         return None
@@ -515,8 +525,13 @@ def apply_currency_rule(rows: list, rule: dict, where: Optional[dict], sums: Opt
     converted = [_in_base_currency(r, rule) for r in other]
     whole = reports.postprocess(home + converted, None, None, sums, group_by, max_rows)
     present = [f for f in rule.get("converts") or [] if any(f in r for r in matched)]
-    serial = rule.get("serial")
     noun = rule.get("noun") or "invoices"
+    if whole_record_split:
+        # Keep line totals and groups above. The split's amounts belong to whole records.
+        converted_by_serial = {r[serial]: amount for r, amount in zip(other, converted)}
+        home = list({r[serial]: r for r in home if r[serial] not in converted_by_serial}.values())
+        other = list({r[serial]: r for r in other}.values())
+        converted = list(converted_by_serial.values())
     # Records, not lines: a by-line read carries each record once per line (review S7).
     count = (lambda rs: len({r.get(serial) for r in rs})) if serial and all(
         r.get(serial) for r in matched) else len
@@ -535,6 +550,10 @@ def apply_currency_rule(rows: list, rule: dict, where: Optional[dict], sums: Opt
             % (count(other), count(matched), noun, rule["base"], rule["amount"], noun,
                rule["amount"],
                rule["base"], (" " + " ".join(str(rule["say"]).split())) if rule.get("say") else ""))
+    if whole_record_split:
+        note = ("Of the %d %s with matching lines, %d are in another currency. "
+                "The currency_split totals cover the whole %s, once each, in the base currency."
+                % (count(matched), noun, count(other), noun))
     return {"totals": whole["totals"], "groups": whole["groups"], "currency_split": split,
             "note": note}
 
@@ -674,8 +693,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # A secret-named field is neither read nor used to narrow: a `where` or a `sort` on it would
     # recover it by bisection (Kaupo, 2026-10-04: secrets are not report material).
     secret = privacy.secret_fields(list(fields or []) + list(where or {}) + list(match or {}) +
-                                   list(sums or []) + [group_by]) + \
-        privacy.secret_fields([sort], as_sort=True)
+                                   list(sums or []) + [group_by], register=register) + \
+        privacy.secret_fields([sort], as_sort=True, register=register)
     if secret:
         return {"error": "secret_field", "register": str(register or ""), "fields": secret,
                 "why": privacy.SECRET_FIELD_REFUSAL % ", ".join(secret)}
@@ -698,16 +717,34 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     entry = load(register, root)
     notes = []
     name_field = ((entry or {}).get("group_names") or {}).get(group_by)
-    # A register file may declare `line_fields`: then a read that names one is read one row per
-    # line (Payments, Q3). Both lists are the allowlist of names a caller may use.
-    line_fields = dict((entry or {}).get("line_fields") or {})
-    known = set((entry or {}).get("fields") or {}) | set(line_fields)
+    # Legacy line_fields can opt in through defaults. Only the caller can opt in to item_lines.
+    line_fields = set((entry or {}).get("line_fields") or {})
+    header_fields = set((entry or {}).get("fields") or {})
+    item_lines = set((entry or {}).get("item_lines") or {}) - header_fields
+    known = header_fields | line_fields | item_lines
     # The fields this customer's OWN ERP declares for the register (register_fields.py, Kaupo
     # 2026-10-05), or None: cannot tell, and then everything below is as it was before it. A
     # register the listing lacks is None too: absence proves nothing, and nothing is refused for it.
     declared = register_fields.declared_for_read(session, register)
+    # `readable` = `known` plus what this Books declares. The catalogue's list says what each
+    # column MEANS; this Books' own listing (or, on a MyStandard session, the signed standard
+    # one) says what EXISTS, so a header field either has may be READ: named in fields, where
+    # and match (Kaupo's test door 2026-12-04: CUVc PLCode was refused while describe_register
+    # listed it and plan_record_change accepted it). Totals and groups stay on the catalogue's
+    # list: its sign, currency and name rules are what make them right (Sol check of fb753fd2:
+    # IVVc Sum2 has no credit-note sign rule, ClientContact names a person). A packed matrix is
+    # never added (no server filter on one, release review 10-05, M9).
+    readable = set(known)
+    if entry is not None:
+        listing = declared
+        if listing is None and register_fields._standard_only(session):
+            listing = register_fields.declared(session, register)
+        types = (listing or {}).get("types") or {}
+        readable |= {f for f in (listing or {}).get("header") or []
+                     if register_fields.PACKED not in str(types.get(f) or "")}
     explicit = list(fields or []) + list(where or {}) + list(sums or []) + \
         ([group_by] if group_by else []) + list(match or {})
+    by_item_line = bool(item_lines.intersection([*explicit, sort]))
     if entry is None and declared is not None:
         notes.append("%s is not in the register catalogue: its field names were checked against "
                      "this ERP's own Export/Import Format listing, but the key and the meaning of "
@@ -739,7 +776,12 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                             "Use `where` instead: it filters here, after the rows arrive."
                             % register)}
     if match and entry is not None:
-        unknown = [f for f in match if f not in entry["fields"]]
+        on_items = [f for f in match if f in item_lines]
+        if on_items:
+            return {"error": "cannot_filter", "register": register, "fields": on_items,
+                    "why": ("Use `where` to filter item lines. The ERP's server-side filters "
+                            "are checked for header fields.")}
+        unknown = [f for f in match if f not in readable]
         # A server-side filter on a LINE field was never measured: refused, not guessed at.
         unknown += [f for f in match if f in line_fields and f not in unknown]
         if unknown:
@@ -755,7 +797,10 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         allowed = known | (_rule_fields(entry["count_rule"]) if entry.get("count_rule") else set()) \
             | (_currency_fields(entry["currency_rule"]) if entry.get("currency_rule") else set())
         asked = list(where or {}) + list(sums or []) + ([group_by] if group_by else [])
-        missing = [f for f in dict.fromkeys(asked) if f not in allowed]
+        # A where filters rows here, so any readable name; a total or a group: the catalogue's.
+        totals = set(sums or []) | ({group_by} if group_by else set())
+        missing = [f for f in dict.fromkeys(asked)
+                   if f not in allowed and (f in totals or f not in readable)]
         if missing:
             return {"error": "unknown_field", "fields": sorted(entry["fields"]),
                     "why": _missing_why(register, entry, missing, allowed)}
@@ -769,22 +814,26 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # total of 0 instead of an error (opus review). The full read's columns refuse the name.
     grouped = list(dict.fromkeys([group_by] + list(sums or []) + list(where or {}))) \
         if group_by else []
-    if fields is None and grouped and entry is not None and set(grouped) <= known:
+    if fields is None and grouped and entry is not None and set(grouped) <= readable:
         fields = grouped
     elif fields is None and entry:
-        fields = list(entry.get("default_fields") or [])
+        fields = [f for f in entry.get("default_fields") or [] if f not in item_lines]
         # What the caller filters or totals on is fetched too. Without it a `where` on a
         # catalogued field outside the defaults was refused as an unknown column, a lost turn.
         fields += [f for f in list(where or {}) + list(sums or [])
-                   if f in known and f not in fields]
+                   if f in readable and f not in fields]
     elif fields and entry:
         # Named fields too: a where, sum or group on a field left out of them is fetched with
         # them, not refused as an unknown column after the read (7 stored benchmark runs).
         fields = list(fields) + [f for f in dict.fromkeys(list(where or {}) + list(sums or []) +
                                                           [group_by])
-                                 if f and f in known and f not in fields]
+                                 if f and f in readable and f not in fields]
+    if sort in item_lines:
+        if sort not in (fields or []):
+            fields = [*(fields or []), sort]
+        explicit.append(sort)
     if fields and entry:
-        unknown = [f for f in fields if f not in known]
+        unknown = [f for f in fields if f not in readable]
         if unknown:
             return {"error": "unknown_field", "fields": sorted(entry["fields"]),
                     "why": ("%s has no field %s. The ERP drops an unknown name from `fields` "
@@ -805,7 +854,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             # The group name is a convenience nobody asked for: left out quietly (review M4).
             gone = [f for f in gone if f != name_field]
         if gone:
-            shown = _clear(gone)
+            shown = _clear(gone, register)
             notes.append("Left out of the default fields: %s. This ERP's own Export/Import Format "
                          "listing does not declare %s (another Books version), so the ERP would "
                          "have returned %s empty." % (", ".join(shown) or "%d field(s)" % len(gone),
@@ -861,17 +910,23 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     crule = (entry or {}).get("currency_rule")
     if crule and register in CURRENCY_NOUNS and not crule.get("noun"):
         crule = dict(crule, noun=CURRENCY_NOUNS[register])
-    by_line = bool(line_fields) and (not fields or bool(set(fields) & set(line_fields)))
+    by_line = by_item_line or (bool(line_fields) and (not fields or not line_fields.isdisjoint(fields)))
     # A header amount repeats on every line: summed over a by-line read it counts each record once
     # per line (one order of 100.00 with two lines summed to 200.00; order-register review M3).
-    header_sums = [f for f in (sums or []) if by_line and f not in line_fields]
+    line_sums = line_fields | item_lines
+    item_sums = [f for f in dict.fromkeys(sums or []) if f in item_lines]
+    item_money = [f for f in item_sums if f.casefold() in money.FIELD_KEYS]
+    item_currency = (crule or {}).get("field")
+    if item_currency is None and "CurncyCode" in header_fields:
+        item_currency = "CurncyCode"
+    header_sums = [f for f in (sums or []) if by_line and f not in line_sums]
     if header_sums:
         return {"error": "header_sum_on_lines",
                 "why": ("%s is each %s record's own total, repeated on every line of it, so summed "
                         "over lines it would count a record once per line. Sum it without line "
                         "fields (one row per record), or sum a line field (%s)."
                         % (", ".join(header_sums), register,
-                           ", ".join(sorted(line_fields)) or "none"))}
+                           ", ".join(_clear(sorted(line_sums), register)) or "none"))}
     serial = (rule_of(entry) or {}).get("serial") or "SerNr"
     exact = _exact_value(span)
     if crule and crule.get("field") and not by_line:
@@ -900,6 +955,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         sent = list(fields) + sorted(count_fields - set(fields))
         # And the currency check's own (header-only) fields, whatever was asked.
         sent += sorted(currency_fields - set(sent))
+        if item_money and item_currency and item_currency not in sent:
+            sent.append(item_currency)
         # The key itself on an exact-value read (to check the rows) or an undated count, and the
         # serial on a grouped by-line read (to count records, not lines).
         sent += [f for f in ([sort] if exact or undated else []) +
@@ -945,7 +1002,11 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                         "read as the whole register and is not." % echo["range"])}
 
     if by_line:
-        record_lines = list(iter_record_lines(response.body, register))
+        # A line can have its own value under a header field's name. In an item-line read,
+        # the invoice currency and count rules still belong to the header.
+        header_only = (header_fields | count_fields | currency_fields | {serial, item_currency}
+                       if by_item_line else ())
+        record_lines = list(iter_record_lines(response.body, register, header_only=header_only))
         over_cap = len(record_lines) > cap
     else:
         rows = list_records(response.body, register)
@@ -992,10 +1053,10 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             notes.append(f"{lead}, so this listing is not complete. {narrow}")
     if by_line:
         rows = [row for lines in record_lines for row in lines]
-    rows, hidden = privacy.strip_secret_fields(rows)
+    rows, hidden = privacy.strip_secret_fields(rows, register=register)
     if hidden:
-        notes.append("%d stored secret%s (password, token or key fields) left out: they are not "
-                     "report material." % (hidden, "s" if hidden != 1 else ""))
+        notes.append("%d stored secret%s (password, token, key or payment card data) left out: "
+                     "they are not report material." % (hidden, "s" if hidden != 1 else ""))
     # A private key is withheld from ALL the rows read, before anything narrows them, as reports
     # do (reports.run): a key stored one line per row loses its BEGIN and END rows to a filter or
     # a page, and server._finish could no longer tell a body line from data (Astra 2026-11-28, B4).
@@ -1027,7 +1088,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if entry and rows:
         asked = list(dict.fromkeys(list(sums or []) + list(where or {}) +
                                    ([group_by] if group_by else [])))
-        absent = [f for f in asked if f in known and not any(f in r for r in rows)]
+        absent = [f for f in asked if f in readable and not any(f in r for r in rows)]
         if absent:
             for r in rows:
                 for f in absent:
@@ -1036,14 +1097,16 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                          % ", ".join(absent))
     if rule:
         # A span on a rule field (sort=DoneFlag&range=0:0) is the caller's own choice too.
+        signed_sums = [f for f in item_sums if f.casefold() == "quant" or f in item_money]
         rows, said = apply_count_rule(rows, rule, set(where or {}) | set(match or {}) |
-                                      ({sort} if span else set()))
+                                      ({sort} if span else set()), line_sums=signed_sums)
         notes.append(said)
     # `where` is applied here, to the values the ERP holds.
     read_any = bool(rows)
     if where and rows:
         try:            # sums and group_by checked over the rows READ, not the matched ones (MF1)
-            rows = reports.postprocess(rows, None, where, sums, group_by or None, len(rows))["rows"]
+            rows = reports.postprocess(rows, None, where, None if item_money else sums,
+                                       group_by or None, len(rows))["rows"]
         except reports.SpecError as bad:
             return {"error": "unknown_column", "why": str(bad)}
         # The parser keeps only filled values: a field every matched row leaves blank (nothing of
@@ -1070,17 +1133,32 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         max_rows = MAX_ROWS if (where or sums or group_by or match) else PAGE_ROWS
     currency = None
     try:
-        shaped = reports.postprocess(rows, None, None, sums, group_by or None, max_rows) \
+        if item_money and rows:
+            codes = {r.get(item_currency) or "" for r in rows}
+            unnamed_foreign = (crule and not crule.get("field") and any(
+                not r.get(item_currency) and _other_currency(r, crule) for r in rows))
+            if len(codes) > 1 or unnamed_foreign:
+                if item_currency and group_by == item_currency and not unnamed_foreign:
+                    currency = _per_currency(rows, item_currency, sums, group_by, max_rows)
+                else:
+                    return {"error": "mixed_currency_line_sum",
+                            "why": ("Line amounts (%s) use each record's own currency. To sum them, "
+                                    "group by currency or filter to one currency%s."
+                                    % (", ".join(item_money),
+                                       f" with {item_currency}" if item_currency else ""))}
+        shaped = reports.postprocess(rows, None, None, None if currency else sums,
+                                     group_by or None, max_rows) \
             if read_any else {"rows": [], "row_count_total": 0, "truncated": False, "totals": {},
                           "groups": []}
-        if crule and rows and not over_cap:  # even an ungrouped listing can have split totals
-            currency = apply_currency_rule(rows, crule, None, sums, group_by or None, max_rows)
+        if not currency and crule and rows and not over_cap:  # listings can have split totals too
+            currency = apply_currency_rule(rows, crule, None, sums, group_by or None, max_rows,
+                                           whole_record_split=by_item_line)
     except reports.SpecError as bad:
         return {"error": "unknown_column", "why": str(bad)}
     if currency:
         shaped["totals"], shaped["groups"] = currency["totals"], currency["groups"]
         notes.append(currency["note"])
-    elif crule and rows and sums and not over_cap and not crule.get("field"):
+    elif crule and rows and sums and not over_cap and not by_item_line and not crule.get("field"):
         notes.append(_one_currency_note(rows, crule))
     if currency and "totals_by_currency" in currency:
         shaped["totals_by_currency"] = currency["totals_by_currency"]
@@ -1126,7 +1204,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         groups = sorted(shaped["groups"], key=lambda g: (-(g["sums"].get(first) or 0.0)
                                                           if first else -g["count"], str(g["key"])))
         if name_field:
-            currency_field = crule["field"] if currency and "totals_by_currency" in currency else None
+            currency_field = ((crule or {}).get("field") or item_currency
+                              if currency and "totals_by_currency" in currency else None)
             _name_groups(groups, rows, group_by, name_field, currency_field)
         if by_line:
             # A group's count is lines; `records` is how many distinct records they belong to.

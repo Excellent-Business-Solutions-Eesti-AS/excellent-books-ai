@@ -22,7 +22,7 @@ Before you sign in:
 
 ### Signing in
 
-1. At [claude.ai](https://claude.ai), open **Settings → Connectors** and add `https://booksmcp.excellent.ee/mcp` once. The connector then appears in the Claude app on your phone when you use the same account. On a Claude Team or Enterprise plan, the organization owner adds the connector once under **Organization settings → Connectors**; members then connect.
+1. At [claude.ai](https://claude.ai), open **Settings → Customize → Connectors** and add `https://booksmcp.excellent.ee/mcp` once. The connector then appears in the Claude app on your phone when you use the same account. On a Claude Team or Enterprise plan, the organization owner adds the connector once under **Organization settings → Connectors**; members then connect.
 2. On the **Excellent Books sign-in** page, enter your Books server address and the numbers of the companies you want to use. Sign in with MyStandard. Your Books user's login e-mail address must match the one in MyStandard. You can connect to the companies on that server that your Books user can access. The connector connects only to Excellent Books servers that Excellent has enabled for it; if your address is refused, ask your Excellent consultant. If your Books server accepts REST API calls only from listed IP addresses (setting “Access to Functions from Web”), add booksmcp.excellent.ee's address 80.79.116.217 to that list.
 3. Tick the personal data box (required). The HR and payroll tick is a separate choice on the same page. The writing tick appears only where Excellent has switched hosted writing on: your tick decides whether your connection can write. One switch covers every kind of write. A supplier payment is saved only as a draft: the AI cannot order it or send it to the bank.
 4. To read the personal data text again, or to change the HR, writing or chat approval choice, first tell your AI: “Sign me out of Excellent Books.” Then disconnect the connector in your AI client and connect it again: the sign-in page asks again. A new sign-in makes a new connection, and the old one keeps its choices until it is signed out. If you already removed the connector, withdraw the access in MyStandard.
@@ -172,12 +172,20 @@ Approving can do more than save a record. Approving (OK) a document does what ap
 
 - A document approval, an incoming payment confirmation or a goods receipt does not go through until you confirm that you understand: by the tick in the approval window or, with chat approval on, by your yes to the preview that shows the warning. The connector does not take the approval off a document or mark one invalid.
 - It does not delete anything. Delete in Excellent Books.
-- It does not change settings blocks, access rights, logins, licences, timed jobs, queues, server registers, histories, or the registers Books keeps itself (transactions, open invoices, prepayments, stock status).
+- It does not change settings blocks, access rights, logins, licences, timed jobs, queues, server registers, histories, or the registers Books keeps itself (open invoices, prepayments, stock status).
+- Of the transactions, it creates manual journal entries and changes only those still made by hand; a transaction Books made from a document is never changed.
 - It does not set or clear posting and status ticks other than the approval, such as a stock movement's sent tick or a production's finished tick. Set those in Excellent Books.
 - Another user can change a document between the final check and saving its approval. The connector checks it again after saving; if it reports a change, open the document in Excellent Books and correct it there.
 - On a supplier payment draft, it can write the payment mode, date, comment, invoice and amount. Order it and mark it done in Excellent Books.
 - A sales invoice goes only to a contact marked as a customer.
 - Purchase invoice writes require a verified Books build. If the connector cannot verify the build, enter the invoice in Excellent Books.
+
+## Everyday changes
+
+- **Credit note**: ask for a credit note for an invoice. The AI plans it with the invoice number and positive quantities and prices. The connector checks that the invoice is approved and belongs to the same customer, and warns when the credit is more than was invoiced or is still open. An approved credit note is corrected in Excellent Books.
+- **Payment with a bank fee**: give the full amount the customer paid and the fee the bank kept, not the net amount that reached the account. Books books the fee to bank costs.
+- **Expense claim**: one line per receipt with its account, amount including VAT, VAT code, date, supplier and receipt number. A line without a VAT code gets a code Books picks itself; the preview says so. An approved claim is not changed through the connector.
+- **Activity (call, meeting, to-do)**: give the activity type, the customer and times in 24-hour form, such as 14:30. Marking an activity done is final: Books does not let a done activity be changed or reopened.
 
 ## What it does not do, whoever asks
 

@@ -501,7 +501,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
     def pending(connections):
         return [(conn, plan) for conn in connections for plan in conn.plans.pending()]
 
-    def queued(connections, copy, current=None):
+    def queued(connections, copy, language, current=None):
         # Two plans with one target must not be two identical links (opus review of 45c, S2):
         # each entry names the operation and until when its preview is valid, and, when this
         # browser can approve for several connections or companies, whose user and company it is.
@@ -512,7 +512,8 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
                 continue
             key, until = _deadline(plan)
             # the plan id's tail separates two plans issued in the same second (Sol re-check)
-            label = (f"{plan.envelope.target} ({plan.envelope.operation}, "
+            label = (f"{approval_page.plan_target(plan, language)} "
+                     f"({approval_page.plan_action(plan, language)}, "
                      f"{copy[key].lower()} {until}, #{plan.plan_id[-6:]})")
             if several or len(conn.session.cfg.companies) > 1:
                 label = (f"{copy['books_user']} {conn.user}, {copy['company'].lower()} "
@@ -523,10 +524,16 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
     def decline_all_form(cookies):
         return decline_all_url, approvers.csrf(cookies, _DECLINE_ALL, "")
 
-    def show_plan(cookies, conn, plan, language, copy, *, message=None, blocked=None, status=200):
+    def show_plan(cookies, conn, plan, language, query_language, *, message=None, stopped=None,
+                  status=200):
+        language = approval_page.plan_page_language(plan, query_language, language)
+        copy = page_texts.hosted_copy(language)
         if isinstance(plan, approval.DonePlan):
             failed = (plan.outcome or {}).get("error") == "audit_unavailable"
-            message = "hosted_audit_unavailable" if failed else "hosted_done"
+            return HTMLResponse(approval_page.render_outcome(
+                plan.outcome, plan.register, language, copy,
+                message="hosted_audit_unavailable" if failed else None,
+            ), status_code=status, headers=_HEADERS)
         elif isinstance(plan, approval.ClosedPlan):
             message = "hosted_approval_expired" if plan.status == "approval_expired" else plan.state
         if isinstance(plan, approval.ClosedPlan):
@@ -547,19 +554,21 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
         return HTMLResponse(approval_page.render_plan(
             plan, url(plan.plan_id, env), language=language, copy=copy, message=message,
             csrf=approvers.csrf(cookies, plan.plan_id, plan.envelope.digest()) if waiting else None,
-            who=who, queued=queued(approvers.connections(cookies), copy, plan.plan_id),
+            who=who, queued=queued(approvers.connections(cookies), copy, language, plan.plan_id),
             refresh=str(REFRESH_SECONDS) if plan.state in ("approved", "executing") else None,
-            blocked=blocked, decline_all=decline_all_form(cookies) if waiting else None,
-            hosted=True,
+            blocked=_blocked(stopped, copy), decline_all=decline_all_form(cookies) if waiting else None,
+            hosted=True, query_language=query_language,
         ), status_code=status, headers=_HEADERS)
 
     async def handle(request: Request) -> Response:
         headers = request.headers
-        language = hosted_signin._language(request)
+        query_language = page_texts.language_choice(request.query_params.get("lang"))
+        language = query_language or hosted_signin._language(request)
         copy = page_texts.hosted_copy(language)
 
-        def message(key, status, *, extra_headers=None):
-            return HTMLResponse(approval_page.render_message(key, language=language, copy=copy),
+        def message(key, status, *, extra_headers=None, plan=None):
+            rendered = approval_page.plan_page_language(plan, query_language, language)
+            return HTMLResponse(approval_page.render_message(key, language=rendered),
                                 status_code=status, headers={**_HEADERS, **(extra_headers or {})})
 
         def reconnect():
@@ -597,9 +606,10 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
                 approvers.strike(cookies)
             return message(key, status)
 
-        def answered(status, key="error"):
+        def answered(status, *, used_plan=None):
             # A state outcome (a double click, a click after a decline): no strike (45c review N1).
-            return message(key, status)
+            return message("already_used" if used_plan is not None else "error", status,
+                           plan=used_plan)
 
         if allowed == "GET":
             if cookies is None:
@@ -608,7 +618,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
                 connections = approvers.connections(cookies)
                 if not connections:
                     return reconnect()
-                waiting = queued(connections, copy)
+                waiting = queued(connections, copy, language)
                 return HTMLResponse(approval_page.render_list(
                     waiting, language=language, copy=copy,
                     decline_all=decline_all_form(cookies) if waiting else None,
@@ -618,7 +628,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
                 return reconnect()
             conn, plan, _ = found
             if isinstance(plan, approval.ClosedPlan):
-                return show_plan(cookies, conn, plan, language, copy)
+                return show_plan(cookies, conn, plan, language, query_language)
             # 45c review N6; in a worker thread: the control lock may wait on a file lock, and an
             # approved page asks again on every refresh (Sol re-check of 1c932f4)
             stopped = (await run_in_threadpool(_write_refusal, conn, plan)
@@ -627,10 +637,9 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             if latest is None:
                 return reconnect()
             if isinstance(latest, approval.ClosedPlan):
-                return show_plan(cookies, conn, latest, language, copy)
+                return show_plan(cookies, conn, latest, language, query_language)
             plan = latest
-            page = show_plan(cookies, conn, plan, language, copy,
-                             blocked=_blocked(stopped, copy))
+            page = show_plan(cookies, conn, plan, language, query_language, stopped=stopped)
             # WHEN it was first drawn: the call's click phase starts there, not when its poller
             # next looks (Sol re-check of 186d2fc, finding 3). A refresh keeps the first time.
             # Stamped once the page exists, never before the policy check (Sol re-check of
@@ -674,18 +683,18 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             # The old form proves its own digest via CSRF; the plan no longer has one.
             if not approvers.csrf_ok(cookies, plan_id, form.get("digest", ""), token):
                 return refused(403)
-            return show_plan(cookies, conn, plan, language, copy, status=409)
+            return show_plan(cookies, conn, plan, language, query_language, status=409)
         digest = plan.envelope.digest()
         if not approvers.csrf_ok(cookies, plan_id, digest, token):
             return refused(403)
         if not hmac.compare_digest(digest.encode(), form.get("digest", "").encode()):
             return refused(400)
         if plan.state != "pending":
-            return answered(409)
+            return answered(409, used_plan=plan if action == "approve" else None)
 
         acknowledged = form.get("ack") == "1"
         if action == "approve" and plan.envelope.needs_ack and not acknowledged:
-            return show_plan(cookies, conn, plan, language, copy, status=400,
+            return show_plan(cookies, conn, plan, language, query_language, status=400,
                              message="ack_required" + approval_page._ack_kind(plan.envelope))
 
         stopped = None
@@ -723,11 +732,12 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
         if latest is None:
             return refused(404, "gone")
         if isinstance(latest, approval.ClosedPlan) or stopped is not None:
-            return show_plan(cookies, conn, latest, language, copy, status=409,
-                             blocked=_blocked(stopped, copy))
+            return show_plan(cookies, conn, latest, language, query_language, status=409,
+                             stopped=stopped)
         if latest.state != "pending":
-            return answered(409)
-        return RedirectResponse(url(plan_id, env), status_code=303, headers=_HEADERS)
+            return answered(409, used_plan=latest if action == "approve" else None)
+        location = url(plan_id, env) + approval_page.language_query(query_language)
+        return RedirectResponse(location, status_code=303, headers=_HEADERS)
 
     endpoint = _ApprovalEndpoint(handle)
     # The exact attach endpoint takes precedence over this route.
