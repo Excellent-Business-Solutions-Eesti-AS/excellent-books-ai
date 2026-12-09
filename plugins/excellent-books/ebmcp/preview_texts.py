@@ -698,6 +698,11 @@ _TOOL_TEMPLATES = {
     "expense_vat_missing": "Line {line} has no VATCode: Excellent Books then picks a VAT code "
                            "itself, which may not be the receipt's rate. "
                            "Give VATCode from the receipt.",
+    # Kaupo 2026-12-08: the AI asks, never picks (1.0.40 blind test: its own 5980 got Books 1084 after the yes).
+    "expense_account_missing": "Line {line} has no expense account (AccNumber). Ask the person which "
+                               "expense account to use, wait for their answer and plan again with it; never "
+                               "choose one yourself. Excellent Books may refuse an account that is not allowed "
+                               "here.",
     "price_list_edit": _LIST_PRICE_EDIT + "; one customer's own price is a "
                        "separate record, changed with record_id '{record_id}/<customer>'.",
 }

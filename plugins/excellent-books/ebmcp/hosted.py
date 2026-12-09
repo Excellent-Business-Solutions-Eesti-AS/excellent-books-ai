@@ -265,7 +265,8 @@ def log_servers(env) -> frozenset[str]:
 def employee_servers(env) -> frozenset[str]:
     """Excellent's own Books servers whose hosted sessions get employee mode (Kaupo, 2026-12-04,
     docs/2026-12-04-employee-mode-proposal.md): the lines of EBMCP_EMPLOYEE_SERVERS_FILE, a file
-    Kaupo keeps beside the allowlist on the test door only. Missing, unset or malformed: none."""
+    Kaupo keeps beside the allowlist (live reads a copy without the directory reviewers' server,
+    2026-12-08). Missing, unset or malformed: none."""
     path = (env.get("EBMCP_EMPLOYEE_SERVERS_FILE") or "").strip()
     allowlist = (env.get("EBMCP_HOSTED_ALLOWED_HOSTS_FILE") or "").strip()
     if path and allowlist and _same_file(path, allowlist):
