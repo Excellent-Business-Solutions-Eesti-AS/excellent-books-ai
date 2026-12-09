@@ -41,7 +41,8 @@ from typing import Optional
 import yaml
 
 from . import config, control, money, privacy, register_fields, remote_catalog, reports
-from .erp import CompanyAccessError, data_attrs, iter_record_lines, list_lines, list_records
+from .erp import (CompanyAccessError, _elements, data_attrs, iter_record_lines, list_lines,
+                  list_records, records_with_lines)
 
 READ_CAP = 5000
 # Registers that grow without end are read only with a range on one of their keys (Kaupo,
@@ -767,6 +768,39 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         notes.append("%s is not in the register catalogue, so the key, the field names and the "
                      "meaning of each column were taken on trust rather than checked." % register)
 
+    # A LINE field this Books declares on an uncatalogued register (an activity's Text, 1.0.45)
+    # is read one row per line when the caller names it in `fields` or `where`; read header-only
+    # it came back as no value at all. Listed and filtered here only: a total or a group over
+    # lines would count each record once per line (Kaupo, 2026-12-09: the read door only).
+    declared_lines, declared_header = set(), set()
+    lines_listing = None
+    if entry is None:
+        lines_listing = declared
+        if lines_listing is None and register_fields._standard_only(session):
+            lines_listing = register_fields.declared(session, register)   # which are lines: any build
+        if lines_listing:
+            declared_header = set(lines_listing.get("header") or [])
+            types = dict(lines_listing.get("types") or {}, **(lines_listing.get("line_types") or {}))
+            declared_lines = {f for f in lines_listing.get("lines") or []
+                              if f not in declared_header
+                              and register_fields.PACKED not in str(types.get(f) or "")}
+    by_declared_line = bool(declared_lines.intersection(list(fields or []) + list(where or {})))
+    on_lines = [f for f in dict.fromkeys(list(sums or []) + [group_by]) if f in declared_lines]
+    if on_lines or (by_declared_line and (sums or group_by)):
+        named = sorted(on_lines or declared_lines.intersection(list(fields or []) +
+                                                               list(where or {})))
+        return {"error": "line_fields_listed_only", "register": register, "fields": named,
+                "why": ("%s %s a line field of %s: it is listed one row per line and filtered with "
+                        "`where`, never totalled or grouped, because a record with several lines "
+                        "would count once per line. Read the lines without sum and group_by, or "
+                        "total and group without the line field."
+                        % (", ".join(named), "is" if len(named) == 1 else "are", register))}
+    if entry is None and fields:
+        # A `where` names what it filters: fetched with the named fields (a line field among
+        # them is then seen on the lines, below, even with no listing).
+        fields = list(fields) + [f for f in (where or {}) if f not in fields
+                                 and _IDENTIFIER.fullmatch(str(f))]   # a name, never "A,B"
+
     if match:
         if entry is None and declared is None:
             return {"error": "cannot_filter",
@@ -910,7 +944,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     crule = (entry or {}).get("currency_rule")
     if crule and register in CURRENCY_NOUNS and not crule.get("noun"):
         crule = dict(crule, noun=CURRENCY_NOUNS[register])
-    by_line = by_item_line or (bool(line_fields) and (not fields or not line_fields.isdisjoint(fields)))
+    by_line = by_item_line or by_declared_line or (bool(line_fields) and (not fields or not line_fields.isdisjoint(fields)))
     # A header amount repeats on every line: summed over a by-line read it counts each record once
     # per line (one order of 100.00 with two lines summed to 200.00; order-register review M3).
     line_sums = line_fields | item_lines
@@ -961,7 +995,9 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         # serial on a grouped by-line read (to count records, not lines).
         sent += [f for f in ([sort] if exact or undated else []) +
                  ([serial] if by_line and group_by else [])
-                 if f and f not in sent and f in known]
+                 if f and f not in sent and (f in known or (
+                     (f in declared_header or entry is None)
+                     and not privacy.is_secret_field(f, register=register)))]
         params["fields"] = ",".join(sent)
     for field, value in (match or {}).items():
         params["filter.%s" % field] = value
@@ -1001,11 +1037,33 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                 "why": ("no span was sent and the ERP narrowed to %r on its own. The count would "
                         "read as the whole register and is not." % echo["range"])}
 
+    if entry is None and lines_listing is None and not by_line and (fields or where):
+        # No listing to say which fields are lines (1.0.46): the answer's own shape does. A named
+        # field no record carries in its header but some line does is read by line, from this
+        # same answer.
+        named = list(fields or []) + list(where or {})
+        shapes = records_with_lines(response.body, register)
+        # Every header ELEMENT, a blank one too: a blank header field is still the header's.
+        seen_head = {name for fragment in _elements(response.body, register)
+                     for name in re.findall(r"<([A-Za-z0-9_]+)\b", fragment.split("<rows", 1)[0])}
+        seen_line = {k for _head, lines in shapes for line in lines.values() for k in line}
+        found = [f for f in dict.fromkeys(named) if f in seen_line and f not in seen_head]
+        if found:
+            if sums or group_by:
+                return {"error": "line_fields_listed_only", "register": register,
+                        "fields": sorted(found),
+                        "why": ("%s %s a line field of %s: it is listed one row per line and "
+                                "filtered with `where`, never totalled or grouped. Read the lines "
+                                "without sum and group_by, or total and group without it."
+                                % (", ".join(sorted(found)),
+                                   "is" if len(found) == 1 else "are", register))}
+            declared_lines, declared_header = set(found), seen_head
+            by_declared_line = by_line = True
     if by_line:
         # A line can have its own value under a header field's name. In an item-line read,
         # the invoice currency and count rules still belong to the header.
         header_only = (header_fields | count_fields | currency_fields | {serial, item_currency}
-                       if by_item_line else ())
+                       if by_item_line else declared_header if by_declared_line else ())
         record_lines = list(iter_record_lines(response.body, register, header_only=header_only))
         over_cap = len(record_lines) > cap
     else:
@@ -1095,6 +1153,14 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                     r.setdefault(f, "")
             notes.append("No record here carries %s: it counts as blank, and sums to 0."
                          % ", ".join(absent))
+    if by_declared_line and rows:
+        # A line field no line carries is blank on all of them: a span with no text answers
+        # empty rather than "no such column". A cell missing beside filled ones stays missing
+        # (a missing cell never matches, tests/test_reports.py).
+        absent = [f for f in where or {} if f in declared_lines and not any(f in r for r in rows)]
+        for r in rows:
+            for f in absent:
+                r.setdefault(f, "")
     if rule:
         # A span on a rule field (sort=DoneFlag&range=0:0) is the caller's own choice too.
         signed_sums = [f for f in item_sums if f.casefold() == "quant" or f in item_money]

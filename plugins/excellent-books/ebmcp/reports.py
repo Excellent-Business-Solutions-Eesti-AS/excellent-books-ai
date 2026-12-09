@@ -748,7 +748,8 @@ def _matches(cell, condition) -> bool:
         return cell is None or not str(cell).strip()
 
     if text.lower().startswith(_CONTAINS):
-        return text[len(_CONTAINS):].strip().lower() in str(cell).lower()
+        # A missing cell is blank, never the word "None" (Sol review 2026-12-09).
+        return text[len(_CONTAINS):].strip().lower() in ("" if cell is None else str(cell)).lower()
 
     for operator_text in _COMPARISONS:
         if text.startswith(operator_text):

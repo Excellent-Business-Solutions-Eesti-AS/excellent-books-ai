@@ -54,6 +54,7 @@ KINDS = {
     "TRVc": ("Kanne", "Transaction"),
     "IPVc": ("Laekumine", "Receipt"),
     "PPVc": ("Väljamakse", "Personnel payment"),   # Expenses module: advances and expense refunds
+    "ActVc": ("Tegevus", "Activity"),
 }
 
 # SerNr unless the register says otherwise.
@@ -93,6 +94,8 @@ HEADER_LABELS = {
     "OfficialSerNr": "Amet. ser.nr.", "CustOrdNr": "Kliendi tell. nr.",
     "Comment": "Kommentaar", "OKFlag": "Kinnitatud", "ShipDate": "Lähetuse kp.",
 }
+# Where a register's own window words a field otherwise (an activity starts, it is not posted).
+REGISTER_LABELS = {("ActVc", "TransDate"): "Alguskp."}
 HEADER_ORDER = ["IntYc", "InvDate", "OrdDate", "TransDate", "RegDate", "ShipDate", "PayDeal",
                 "PayDate", "DueDate", "CurncyCode", "Rate", "SalesMan", "OurContact",
                 "CustContact", "RefStr", "CustOrdNr", "InvoiceNr", "CredInv", "OfficialSerNr",
@@ -105,6 +108,8 @@ ROW_COLUMNS = [
     ("AccNumber", "Konto", "code"), ("Comment", "Selgitus", "text"),
     ("Objects", "Objekt", "text"), ("VATCode", "KM", "text"), ("Sum", "Summa", "money"),
     ("DebVal", "Deebet", "money"), ("CredVal", "Kreedit", "money"),
+    # An activity's (ActVc) text is on its lines (1.0.45, from a user's report 2026-12-08).
+    ("TextCode", "Tekstikood", "code"), ("Text", "Tekst", "text"),
 ]
 
 # Totals along the bottom, in the order Books prints them.
@@ -469,8 +474,8 @@ def _one(register: str, doc: dict) -> str:
         elif field == "IntYc":
             register_of = _register_of(value)
             value = "%s (%s)" % (value, register_of) if register_of else value
-        fields.append("<div><dt>%s</dt><dd>%s</dd></div>"
-                      % (_escape(HEADER_LABELS[field]), _escape(value)))
+        label = REGISTER_LABELS.get((register, field), HEADER_LABELS[field])
+        fields.append("<div><dt>%s</dt><dd>%s</dd></div>" % (_escape(label), _escape(value)))
     if fields:
         out.append('<dl class="ebdoc-fields">%s</dl>' % "".join(fields))
 

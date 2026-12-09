@@ -128,6 +128,12 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
         held = remote_catalog.loaded()
         catalogue = held.registers.get(register, {}) if held else {}
         item_lines = catalogue.get("item_lines") or {}
+        types = dict(entry.get("types") or {}, **(entry.get("line_types") or {}))
+        readable_lines = [f for f in lines if f["name"] not in set(entry.get("header") or ())
+                          and PACKED not in str(types.get(f["name"]) or "")]
+        if readable_lines and not catalogue:
+            result["note"] += (" Naming a line field in find_records `fields` or `where` reads "
+                               "one row per line.")
         if item_lines:
             line_only = {f["name"] for f in lines} - set(entry.get("header") or ()) \
                 - set(catalogue.get("fields") or {})
