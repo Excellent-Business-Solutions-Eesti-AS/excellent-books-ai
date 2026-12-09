@@ -90,6 +90,18 @@ TOKEN_REFUSAL = (
     "permissions error, so retrying will not help. Manage tokens in Excellent Books itself."
 )
 
+# Server and integration secrets with names the patterns miss (1.0.47, 2026-12-09: a sweep of
+# every line-field name of the Books 1377 listing after 1.0.45 began reading named line fields).
+# ASPControllersBlock: the cloud controllers' addresses, ports and Key; NexmoCredBlock: the SMS
+# service's Key; HAppSettingsVc: apps' Key/Value settings, where an app keeps its own API token.
+SERVER_SECRET_REGISTERS = frozenset({"ASPControllersBlock", "NexmoCredBlock", "HAppSettingsVc"})
+
+SERVER_SECRET_REFUSAL = (
+    "This MCP does not read this register. It holds server or integration settings with keys "
+    "and secrets, and a connector an AI client drives is not a place for them. This is a scope "
+    "decision, not a permissions error, so retrying will not help. Look at it in Excellent "
+    "Books itself.")
+
 # Shared with the write gate. The API pattern is case-sensitive so APInstallVc stays open.
 SECRET_REGISTER_PATTERNS = (
     re.compile(r"token|passw|pwd|cert|key|oauth|secret|credential|2fa", re.I),
@@ -99,7 +111,8 @@ SECRET_REGISTER_PATTERNS = (
 _CREDENTIAL_BLOCKED = {name.casefold() for name in USER_REGISTERS}
 _SECRET_BLOCKS = {name.casefold() for name in CREDENTIAL_BLOCKS}
 _TOKEN_BLOCKED = {name.casefold() for name in TOKEN_REGISTERS}
-_BLOCKED = _CREDENTIAL_BLOCKED | _SECRET_BLOCKS | _TOKEN_BLOCKED
+_SERVER_BLOCKED = {name.casefold() for name in SERVER_SECRET_REGISTERS}
+_BLOCKED = _CREDENTIAL_BLOCKED | _SECRET_BLOCKS | _TOKEN_BLOCKED | _SERVER_BLOCKED
 
 
 def is_explicitly_blocked(register) -> bool:
@@ -118,7 +131,8 @@ def refusal(register) -> dict:
     register's own reason: a refusal that gives the wrong one sends somebody to the wrong fix."""
     name = _normalise(register)
     why = (CREDENTIAL_REFUSAL if name in _CREDENTIAL_BLOCKED
-           else BLOCK_REFUSAL if name in _SECRET_BLOCKS else TOKEN_REFUSAL)
+           else BLOCK_REFUSAL if name in _SECRET_BLOCKS
+           else SERVER_SECRET_REFUSAL if name in _SERVER_BLOCKED else TOKEN_REFUSAL)
     return {"error": "register_not_available",
             "register": str(register or ""),
             "why": why}
@@ -738,7 +752,12 @@ _CREDENTIAL_PATTERN = (r"passw|passphrase|pass$|pwd|token|secret|priv(ate)?_?key
                        r"auth_?code|session_?id|credential|^pin(code|nr)?$|^code2fa$")
 _SECRET_REGISTER_NAME = re.compile(_CREDENTIAL_PATTERN + r"|(?<=[a-z])key$", re.I)
 _CARD_FIELD_PATTERN = r"\A(?:CreditCard(?:2|Nr|Number|CVV)?|NewCreditCardNr|BkCardNo|CardNo|CardCVC|CVC|CVV)\Z"
-_SECRET_NAME = re.compile(_SECRET_REGISTER_NAME.pattern + "|" + _CARD_FIELD_PATTERN, re.I)
+# `KeyAuth` (1.0.47): an ACME challenge's key authorisation. A bare `Key` stays a business field
+# (tests/test_secrets.py, opus review 10-04): the registers where it IS a secret are refused whole
+# (SERVER_SECRET_REGISTERS). Whole name only; never a sort key (as below).
+_BARE_KEY_PATTERN = r"\AKeyAuth\Z"
+_SECRET_NAME = re.compile(_SECRET_REGISTER_NAME.pattern + "|" + _CARD_FIELD_PATTERN + "|" +
+                          _BARE_KEY_PATTERN, re.I)
 # The same without the "...Key" ending, for a SORT key: HansaWorld names its indexes that way
 # (CDKey, MainKey; 45 registers have no other, exchange rates among them), and refusing them left
 # the register unreadable (re-review of 54a8586, N1). An index is an order, not a value.
