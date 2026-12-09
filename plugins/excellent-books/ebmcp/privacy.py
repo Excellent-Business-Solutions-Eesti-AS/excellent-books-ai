@@ -94,10 +94,13 @@ TOKEN_REFUSAL = (
 # every line-field name of the Books 1377 listing after 1.0.45 began reading named line fields).
 # ASPControllersBlock: the cloud controllers' addresses, ports and Key; NexmoCredBlock: the SMS
 # service's Key; HAppSettingsVc: apps' Key/Value settings, where an app keeps its own API token.
-SERVER_SECRET_REGISTERS = frozenset({"ASPControllersBlock", "NexmoCredBlock", "HAppSettingsVc"})
+# 1.0.48 (Kaupo, 2026-12-09): FunctionUsageVc, CUServiceVc and CUServiceEnabVc carry a `Key` beside
+# `App` (licence and service enabling); none of them is in the Books 1377 menus (all commented out).
+SERVER_SECRET_REGISTERS = frozenset({"ASPControllersBlock", "NexmoCredBlock", "HAppSettingsVc",
+                                     "FunctionUsageVc", "CUServiceVc", "CUServiceEnabVc"})
 
 SERVER_SECRET_REFUSAL = (
-    "This MCP does not read this register. It holds server or integration settings with keys "
+    "This MCP does not read this register. It holds server, licence or integration settings with keys "
     "and secrets, and a connector an AI client drives is not a place for them. This is a scope "
     "decision, not a permissions error, so retrying will not help. Look at it in Excellent "
     "Books itself.")
