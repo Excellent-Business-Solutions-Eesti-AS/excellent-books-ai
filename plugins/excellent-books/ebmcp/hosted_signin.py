@@ -180,7 +180,7 @@ class _Form:
 
 def _render(path: str, headers: dict[str, str], language: str, form: _Form | None = None,
             message: str = "", status: int = 200, retry: int = 0, writing: bool = False,
-            failed_company: int | None = None) -> HTMLResponse:
+            failed_company: str | None = None) -> HTMLResponse:
     copy = page_texts.hosted_copy(language)
     intro = ""
     if form is not None:
@@ -387,14 +387,14 @@ def authorization_handler(provider, env):
 
 
 def _company_in_address(raw: str) -> str:
-    """The company number a pasted Books address ends with ("/api/4"), or ""."""
+    """The company code at the end of a pasted Books address, or an empty string."""
     try:
         # Read as config.clean_server_url reads it: trimmed, trailing slashes ignored (Sol review).
-        found = re.search(r"/api/([0-9]+)/*$", urlsplit(str(raw).strip()).path, re.IGNORECASE)
+        path = urlsplit(raw.strip()).path.rstrip("/")
+        found = config._API_COMPANY_PATH.search(path)
+        return config._decode_company_code(found[1]) if found else ""
     except ValueError:
         return ""
-    digits = found.group(1).lstrip("0") if found else ""
-    return digits if 0 < len(digits) <= 9 else ""     # company 0 or an absurd number: none
 
 
 def _untouched(rows) -> bool:
@@ -537,8 +537,8 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
             # Only the checked origin goes on: the pasted text may carry a private path (B3).
             named = _company_in_address(form.server)
             form = replace(form, server=origin)
-            if named not in ("", "0", "1") and _untouched(form.rows):
-                # The address was copied with its company ("/api/4") and the form still shows the
+            if named and named != "1" and _untouched(form.rows):
+                # The address was copied with its company ("/api/MED") and the form still shows the
                 # default 1: show the address's company and let the person sign in with it (B1).
                 return page(language, replace(form, rows=((named, ""),)),
                             "signin_company_from_address", 400)
@@ -576,7 +576,7 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
         companies = tuple(config.Company(*row) for row in parked["companies"])
         name = await run_in_threadpool(provider.books_client_name, state)
         form = _Form(state, forms.csrf(f"{state}.{browser}"), parked["server"],
-                     tuple((str(company.number), company.name) for company in companies),
+                     tuple((company.number, company.name) for company in companies),
                      parked["gdpr"], parked["hr"], writes=parked["writes"],
                      approve_in_chat=parked.get("approve_in_chat", False), client_name=name)
 

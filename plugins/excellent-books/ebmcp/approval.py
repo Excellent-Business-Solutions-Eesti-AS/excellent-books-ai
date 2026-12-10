@@ -15,7 +15,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Optional
 
-from . import preview_texts, unfinished_write
+from . import config, preview_texts, unfinished_write
 
 if TYPE_CHECKING:
     from .consent import ConsentKey
@@ -59,7 +59,7 @@ HOSTED_NOTES = {
 class Envelope:
     kind: str
     server: str
-    company: int
+    company: str
     books_user: str
     operation: str
     target: str
@@ -69,6 +69,7 @@ class Envelope:
     needs_ack: bool
 
     def __post_init__(self):
+        object.__setattr__(self, "company", config._company_code(self.company))
         if not self.writes:
             raise ValueError("An approval envelope must contain at least one write.")
         if len(self.writes) > MAX_WRITES:
@@ -204,7 +205,7 @@ class Approved:
     def live(self) -> bool:
         return self._store._live(self)
 
-    def matches(self, origin: str, company: int, books_user: str) -> bool:
+    def matches(self, origin: str, company: str, books_user: str) -> bool:
         # The store's own envelope too: this instance's can be changed with object.__setattr__
         # (Task 11 review NIT), the store's cannot.
         identity = (origin, company, books_user)

@@ -513,7 +513,7 @@ _execution_plan = ContextVar("execution_plan", default=None)
 # The caller and its ERP worker share this per-call list across asyncio.to_thread.
 _usage_sessions: ContextVar[list[erp_mod.Session] | None] = ContextVar("usage_sessions", default=None)
 _session = None
-_company_sessions: dict[int, erp_mod.Session] = {}
+_company_sessions: dict[str, erp_mod.Session] = {}
 # Local sessions keep the write stop through re-login and settings changes for that company.
 _local_write_suspensions: dict[str, threading.Event] = {}
 # Both warm threads or concurrent calls can ask for the same company (review 10-05, M4).
@@ -869,11 +869,11 @@ PLUGIN_UNREACHABLE = (
     "server.")
 PLUGIN_COMPANY_HELP = (
     f'Ask the person to check "Companies in Books" on {_PLUGIN_SETTINGS}. '
-    "Enter each positive company number once, optionally followed by its name.")
-# A 404 at sign-in is most often the company number, but a wrong server path or proxy route
+    "Enter each company code once, optionally followed by its name.")
+# A 404 at sign-in is most often the company code, but a wrong server path or proxy route
 # answers the same (Astra review of slice 2, NIT).
 PLUGIN_NOT_FOUND = (
-    "Excellent Books answered \"not found\" at sign-in: the person checks the company number "
+    "Excellent Books answered \"not found\" at sign-in: the person checks the company code "
     '(in "Companies in Books", which their Books administrator or consultant can give them) and '
     f"the server address on {_PLUGIN_SETTINGS}.")
 PLUGIN_SERVER_ERROR = (
@@ -1003,7 +1003,7 @@ class CompanyNeeded(RuntimeError):
 
     def __init__(self, choices):
         self.choices = choices
-        super().__init__("Choose one of the listed Books companies by number or an unambiguous name.")
+        super().__init__("Choose one of the listed Books companies by code or an unambiguous name.")
 
 
 class CompanyUnknown(RuntimeError):
@@ -1021,12 +1021,14 @@ def resolve_company(cfg, value: str | int | None) -> config_mod.Company:
         if len(choices) == 1:
             return choices[0]
         raise CompanyNeeded(choices)
-    number = entered.lstrip("0") if entered.isascii() and entered.isdecimal() else None
-    # Integer selectors (including saved plan numbers) are always numbers. Keep the existing
-    # numeric-string behavior on single-company installs.
-    match_name = not isinstance(value, int) and (number is None or len(choices) > 1)
-    name = entered.casefold() if match_name else None
-    matches = [c for c in choices if str(c.number) == number or c.name.casefold() == name]
+    for choice in choices:
+        if choice.number == entered:
+            return choice
+    # Older clients may send an integer selector; it can only designate a code.
+    if not isinstance(value, str):
+        raise CompanyUnknown(choices)
+    name = entered.casefold()
+    matches = [choice for choice in choices if choice.name.casefold() == name]
     if len(matches) > 1:
         raise CompanyNeeded(choices)
     if not matches:
@@ -1710,7 +1712,7 @@ async def find_report(question: str, keywords: str = "", module: str = "", limit
         keywords: English search terms for a non-English question, up to 300 characters.
         module: optional Books module code, such as NL.
         limit: maximum number of matches, from 1 to 20.
-        company: the configured Books company number or name (required when several are configured).
+        company: the configured Books company code or name (required when several are configured).
     """
     if credentials.contains_config([question, keywords, module, company]):
         return _config_refusal("find_report")
@@ -1830,7 +1832,7 @@ async def run_report(id: str, spec: dict, select: Optional[list] = None,
             sales report, so Latvian customers are
             {"column": "Customer", "register": "CUVc", "field": "CountryCode", "value": "LV"}.
             The register field must match exactly — the ERP supports no ranges or wildcards here.
-        company: the configured Books company number or name (required when several are configured)
+        company: the configured Books company code or name (required when several are configured)
     """
     if credentials.contains_config([id, spec, select, where, sum, group_by, join, company]):
         return _config_refusal("run_report")
@@ -1976,7 +1978,7 @@ async def find_records(register: str, sort: str, range: str = "",
         group_by: a field to group on, e.g. "CustCode" — one call answers "by customer".
             Groups come back largest first by the first `sum` field, each with its count and
             sums; the rows are left out. Never loop over customers with one call each.
-        company: the configured Books company number or name (required when several are configured)
+        company: the configured Books company code or name (required when several are configured)
     """
     if credentials.contains_config([register, sort, range, fields, match, where, sum, group_by,
                                     company]):
@@ -2022,7 +2024,7 @@ async def show_documents(register: str, numbers: list,
         date: the document's own date, ISO. Only TRVc needs it, and there it is worth finding:
             a transaction looked up by date costs 0.25 s against 30 s by sub-system, and one
             date finds every sub-system carrying that number at once.
-        company: the configured Books company number or name (required when several are configured)
+        company: the configured Books company code or name (required when several are configured)
     """
     if credentials.contains_config([register, numbers, date, company]):
         return _config_refusal("show_documents")
@@ -2056,7 +2058,7 @@ async def describe_register(register: str = "", search: str = "",
         search: words from a register's code or title, e.g. "arve" or "Arved": returns up to 25
             matching registers. Titles are in the Books user's language: search in that
             language, or take the code from find_records' register list (CUVc = contacts).
-        company: the configured Books company number or name (required when several are configured)
+        company: the configured Books company code or name (required when several are configured)
     """
     if credentials.contains_config([register, search, company]):
         return _config_refusal("describe_register")
@@ -2337,7 +2339,7 @@ async def plan_goods_receipt(vendor: str, location: str, lines: list,
         comment: free text stored on the document, e.g. the delivery note number
         supplier_invoice_nr: the vendor's invoice number, stored on the document so the
             receipt can be matched to the invoice later
-        company: the configured Books company number or name (required when several are configured)
+        company: the configured Books company code or name (required when several are configured)
     """
     refused = await asyncio.to_thread(_writes_off)
     if refused:
@@ -2376,7 +2378,7 @@ async def plan_items(items: list, company: str | int | None = None,
             changed it; a code already in use is refused rather than overwritten. A value
             longer than Excellent Books holds (code 20, name 100, unit 10, group 5, barcode 20,
             alternative code 40 characters) is refused by name, never cut.
-        company: the configured Books company number or name (required when several are configured)
+        company: the configured Books company code or name (required when several are configured)
     """
     refused = await asyncio.to_thread(_writes_off)
     if refused:
@@ -2426,7 +2428,7 @@ async def plan_contacts(new_contacts: list, company: str | int | None = None,
             send only its code and the role, {"code": "10003", "role": "supplier"}: that one
             checkbox is ticked and nothing else on the contact changes (`roles_added`). A role
             is never removed.
-        company: the configured Books company number or name (required when several are configured)
+        company: the configured Books company code or name (required when several are configured)
     """
     refused = await asyncio.to_thread(_writes_off)
     if refused:
@@ -2512,7 +2514,7 @@ async def plan_record_change(register: str, fields: dict = None, rows: list = No
         line its number as "line": N, from 1. The preview shows that line as it is now.
         record_id: empty to create a record. To change one, give its number or code, or
             "<year code>/<number>" for TRVc, "<price list>/<item>[/<customer>]" for PLVc.
-        company: the configured Books company number or name (required when several are configured)
+        company: the configured Books company code or name (required when several are configured)
     """
     refused = await asyncio.to_thread(_writes_off)
     if refused:

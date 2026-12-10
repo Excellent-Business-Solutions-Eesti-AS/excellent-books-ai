@@ -28,7 +28,7 @@ from io import BytesIO
 from threading import Event
 from typing import Callable, Iterator, Optional
 
-from .config import Config
+from .config import Config, ConfigError, _API_COMPANY_PATH, _company_code, _decode_company_code
 from . import approval
 
 
@@ -46,9 +46,9 @@ class CompanyAccessError(ErpError):
 
     _message = "Excellent Books denied access to company {company}."
 
-    def __init__(self, company: int):
-        self.company: int = company
-        super().__init__(self._message.format(company=company))
+    def __init__(self, company: str | int):
+        self.company = _company_code(company)
+        super().__init__(self._message.format(company=self.company))
 
 
 class SignInAgain(ErpError):
@@ -241,7 +241,7 @@ def _read_action(action: str, params: dict) -> bool:
     return action in READ_ACTIONS
 
 
-def _web_gate(url: str, method: str, server_root: str, company=None) -> tuple:
+def _web_gate(url: str, method: str, server_root: str, company: str | None = None) -> tuple:
     """(web, read): whether `url` is a WebExcellentAPI call, and whether it is one allowlisted
     read. Parameter names case-folded: whether HAL reads `Action` as `action` is not measured,
     so `Action=x&action=report` counts as two actions and is refused. Shared by a first request
@@ -263,7 +263,7 @@ def _web_gate(url: str, method: str, server_root: str, company=None) -> tuple:
              if key.casefold() == "compno"]
     read = (web and parts.path == web_path and method in ("GET", "POST")
             and len(actions) == 1 and _read_action(actions[0], params)
-            and company is not None and compnos == [str(company)] and named == ["compno"])
+            and company is not None and compnos == [company] and named == ["compno"])
     return web, read
 
 
@@ -280,6 +280,10 @@ def _same_origin(a: str, b: str) -> bool:
         return parsed.scheme, parsed.hostname, port
 
     return origin(a) == origin(b)
+
+
+def _rest_company_path(path: str, root_path: str) -> re.Match | None:
+    return re.match(re.escape(root_path) + r"/(?i:api)/([^/]+)(?:/(.*))?\Z", path, re.ASCII)
 
 
 class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
@@ -310,10 +314,15 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
                                   "read this connector makes")
         # Nor to another company's REST path: a cookie answers for whichever company the URL
         # names (P6), so a redirect must not choose one (Sol review of 59de990, SHOULD).
-        rest = re.match(re.escape(urllib.parse.urlsplit(root).path) + r"/api/([0-9]+)(?:/|$)",
-                        urllib.parse.urlsplit(newurl).path)
-        if rest and int(rest[1]) != getattr(req, _COMPANY, None):
-            raise RedirectRefused("redirect refused to another company")
+        rest = _rest_company_path(urllib.parse.urlsplit(newurl).path,
+                                  urllib.parse.urlsplit(root).path)
+        if rest:
+            try:
+                target_company = _decode_company_code(rest[1])
+            except ConfigError:
+                raise RedirectRefused("redirect refused to an invalid company code") from None
+            if target_company != getattr(req, _COMPANY, None):
+                raise RedirectRefused("redirect refused to another company")
         guard = getattr(req, _GUARD, None)
         if guard is not None:
             guard("GET", newurl)        # the signed control file's stops hold for the next hop
@@ -340,11 +349,19 @@ _UNSENT_WRITE = "_ebmcp_unsent_write"
 def rest_register(url: str, api_base: str) -> Optional[str]:
     """The register a REST URL (or path) names: the first segment after the configured base's
     own path, so a base like /proxy/api/archive/api/1 is not misread. None for any other path."""
-    base = urllib.parse.urlsplit(api_base).path.rstrip("/") + "/"
-    path = urllib.parse.urlsplit(url).path
-    if not path.startswith(base):
+    base = urllib.parse.urlsplit(api_base).path.rstrip("/")
+    company = _API_COMPANY_PATH.search(base)
+    if not company:
         return None
-    first = path[len(base):].split("/", 1)[0]
+    rest = _rest_company_path(urllib.parse.urlsplit(url).path, base[:company.start()])
+    if not rest or not rest[2]:
+        return None
+    try:
+        if _decode_company_code(rest[1]) != _decode_company_code(company[1]):
+            return None
+    except ConfigError:
+        return None
+    first = rest[2].split("/", 1)[0]
     return urllib.parse.unquote(first) or None
 class _SendCheck(urllib.request.BaseHandler):
     """Runs right before EVERY send: the first request and each redirect hop, after urllib has
@@ -506,6 +523,10 @@ class Session:
         # MUST 2). The server sets it; a session made elsewhere has none.
         self.write_check: Optional[Callable[[str, str], None]] = None
         self._writes_suspended = Event()
+
+    @property
+    def company(self) -> str:
+        return self.cfg.company
 
     def suspend_writes(self) -> None:
         self._writes_suspended.set()
@@ -1347,15 +1368,16 @@ class MyStandardSession(HostedSession):
         headers = {"Content-Type": "application/json"} if data is not None else None
         return self.request(url, data, headers, timeout)
 
-    def for_company(self, number: int) -> MyStandardSession:
-        if number not in self._company_sessions:
-            session = self.restored(self.cfg.for_company(number), self.tokens)
+    def for_company(self, code: str | int) -> MyStandardSession:
+        code = _company_code(code)
+        if code not in self._company_sessions:
+            session = self.restored(self.cfg.for_company(code), self.tokens)
             # BooksConnection can attach the grant after the company sessions have logged in.
             session._root = self._root
             session._company_sessions = self._company_sessions
             session._writes_suspended = self._writes_suspended
-            self._company_sessions[number] = session
-        return self._company_sessions[number]
+            self._company_sessions[code] = session
+        return self._company_sessions[code]
 
 
 # -- reading REST list responses --------------------------------------------------------------

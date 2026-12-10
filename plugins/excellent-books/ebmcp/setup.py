@@ -412,7 +412,7 @@ def main(argv=None) -> int:
     print("The password is used only to sign in to your Excellent Books server. Type it"
           " here, never into a chat; it is not shown as you type it.\n")
 
-    api_base = _ask("Your Excellent Books server, with its port and company number:",
+    api_base = _ask("Your Excellent Books server, with its port and company code:",
                     "https://your-server.excellent.ee:4455/api/1")
     user = _ask("Your own Excellent Books user code:", "YOURCODE")
     password = getpass.getpass("That user's password (not shown as you type)\n> ")
@@ -440,7 +440,7 @@ def main(argv=None) -> int:
     print("data text is accepted, it signs in to Excellent Books right away to read which")
     print("report fields your Books has; a sign-in problem shows at your first question.")
     print("If Excellent Books refuses the sign-in,")
-    print("check the server address and company number; if your user may not use the REST")
+    print("check the server address and company code; if your user may not use the REST")
     print("API, ask your Excellent Books administrator to allow the action Rest API. To")
     print("change the settings, edit the file or re-run this command with --force. Do not")
     print("paste the file into a chat to have it checked.")

@@ -443,12 +443,12 @@ def _host(address):
         return ""
 
 
-def _company_numbers(companies):
+def _company_codes(companies):
     return frozenset(company.number for company in companies)
 
 
 def _login_identity(server, user):
-    """Compare the server root, company numbers and case-folded user like connection_id."""
+    """Compare the server root and case-folded user like connection_id."""
     server = server.strip()
     try:
         root = config.plugin_server_root(server)
@@ -484,7 +484,7 @@ def _connection(values):
 
 
 def _consent_keys(values):
-    """The saved login's consent keys, including roots saved before /api/<n> cleanup."""
+    """The saved login's consent keys, including roots saved before /api/<code> cleanup."""
     found = []
     try:
         server, user = values["EBMCP_SERVER_URL"].strip(), values["EBMCP_USER"]
@@ -498,7 +498,7 @@ def _consent_keys(values):
     except (KeyError, config.ConfigError):
         pass
     try:
-        bases.append("%s/api/%d" % (config._validated_url(server).geturl().rstrip("/"), company))
+        bases.append(config._api_base(config._validated_url(server).geturl().rstrip("/"), company))
     except config.ConfigError:
         pass
     try:
@@ -552,15 +552,14 @@ def _company_fields(rows, copy, faults, failed_company, *, max_rows=None):
     if max_rows is None or len(rows) < max_rows:
         rows.append(("", ""))
     for index, (number, name) in enumerate(rows):
-        failed = failed_company is not None and bool(number.strip()) and (
-            config._company_number(number.strip()) == failed_company)
+        failed = failed_company is not None and number.strip() == failed_company
         # The blank row is for the next company, except where the field was left empty.
         marked = failed if failed_company is not None else bool(number or name) or index == 0
         invalid = _invalid("company", faults if marked else (), "company-hint")
         row_class = "company-row failed" if failed else "company-row"
         parts.append(f'<div class="{row_class}">'
                      f'<input name="company_number" type="text" value="{_text(number)}" '
-                     f'inputmode="numeric" autocomplete="off" '
+                     f'autocapitalize="off" spellcheck="false" autocomplete="off" '
                      f'aria-label="{_text(copy["company_number"])}"{invalid}>'
                      f'<input name="company_name" type="text" value="{_text(name)}" '
                      f'autocomplete="off" maxlength="{COMPANY_NAME_MAX}" aria-describedby="company-hint" '
@@ -617,11 +616,11 @@ def render(page_id, authority, language, *, message=None, typed=None, failed_com
     companies = _saved_companies(saved)
     shown = typed if typed is not None else {
         "server": saved.get("EBMCP_SERVER_URL", ""), "user": saved.get("EBMCP_USER", ""),
-        "company_rows": [(str(company.number), company.name) for company in companies],
+        "company_rows": [(company.number, company.name) for company in companies],
         "companies": companies}
     same_login = configured and _login_identity(shown["server"], shown["user"]) == _login_identity(
         saved["EBMCP_SERVER_URL"], saved["EBMCP_USER"])
-    own = same_login and companies and _company_numbers(shown.get("companies", ())) == _company_numbers(companies)
+    own = same_login and companies and _company_codes(shown.get("companies", ())) == _company_codes(companies)
     cfg = _saved_config(saved) if same_login else None
     consented = cfg is not None and consent.given("gdpr", consent.key(cfg))
     if message:
@@ -629,7 +628,7 @@ def render(page_id, authority, language, *, message=None, typed=None, failed_com
     if own and consented:
         key = "connected_to_companies" if len(companies) > 1 else "connected_to"
         company_names = ", ".join(
-            company_display_name(company) if company.name else str(company.number)
+            company_display_name(company) if company.name else company.number
             for company in companies
         )
         summary = copy[key].format(
@@ -807,15 +806,15 @@ def _posted_company_rows(form):
 
 
 def _parse_company_rows(rows):
-    entries = []
+    companies = []
     for number, name in rows:
-        # A row is exactly one company. Refuse separators before joining to the stored line.
-        if number is None or name is None or any(char in number + name for char in ",;\r\n\x00"):
+        if (number is None or name is None or any(char in name for char in ",;\r\n\x00")
+                or any(char in number for char in "\r\n\x00")):
             raise config.ConfigError(config.BAD_COMPANY)
         number, name = number.strip(), name.strip()
         if number or name:
-            entries.append(f"{config._company_number(number)} {name}")
-    return config.parse_companies("; ".join(entries)) if entries else []
+            companies.append(config.Company(number, name))
+    return config._check_company_list(companies) if companies else []
 
 
 def _current(page_id, authority, language, version):
@@ -892,10 +891,10 @@ def _save(page_id, authority, language, form, version, digest):
     # The password and consent belong to this login. Write settings also cover the company set.
     same_login = (not forgotten and saved.get("EBMCP_SERVER_URL") == server
                   and saved.get("EBMCP_USER", "").casefold() == typed["user"].casefold())
-    same = same_login and _company_numbers(_saved_companies(saved)) == _company_numbers(companies)
+    same = same_login and _company_codes(_saved_companies(saved)) == _company_codes(companies)
     if not password and same_login:
         password = saved.get(_PASSWORD_KEY, "")
-    cfg = config.Config(api_base="%s/api/%d" % (server, company), user=typed["user"],
+    cfg = config.Config(api_base=config._api_base(server, company), user=typed["user"],
                         password=password, companies=companies)
     decision = consent.key(cfg)
     if same_login and not same:
@@ -924,7 +923,7 @@ def _save(page_id, authority, language, form, version, digest):
         password = None
         _note("sign_in_failed", category)
         return again(category, 401 if category == "credentials" else 502, failed_company)
-    values = {"EBMCP_SERVER_URL": server, "EBMCP_COMPANY": str(company),
+    values = {"EBMCP_SERVER_URL": server, "EBMCP_COMPANY": company,
               config.COMPANIES_KEY: config.format_companies(companies),
               "EBMCP_USER": typed["user"], _PASSWORD_KEY: password,
               # A new connection starts with writing off and browser approval (Review change 6).

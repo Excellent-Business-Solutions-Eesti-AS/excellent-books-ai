@@ -391,7 +391,7 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT):
     from . import report_html, reports
     from .erp import looks_like_a_crash
     # The P6 fallback holds for this automatic report too (Task 22 gate round 2, Sol SHOULD).
-    if reports.COMPANY_UNPROVEN and reports._company(session) != 1:
+    if reports.COMPANY_UNPROVEN and reports._company(session) != "1":
         return None
     doc = _report_doc()
     if not doc:

@@ -35,7 +35,7 @@ says **Connected**, go back to Claude and type `continue`.
 ## What you need
 
 - Your Excellent Books server address with its port, for example `a123.excellent.ee:1502`.
-- The company number in Books. To connect several companies on the same server, enter each number
+- The company code in Books, for example 1 or MED. To connect several companies on the same server, enter each code
   on its own row. The same Books user and password are used for every company, so for several
   companies we strongly recommend a global user.
 - Your own Books user and password. The user's access group must allow the action **Rest API**.
@@ -64,8 +64,8 @@ reads your Books data. Nothing changes in Books without your approval.
 
 **Excellent Books ChatGPT (Codex) ja Claude'iga.** Küsige oma Excellent Booksilt tavaliste sõnadega.
 Paigaldusjuhis ja allalaadimised eesti keeles: **https://booksmcp.excellent.ee/start**. Teil on vaja
-serveri aadressi koos pordiga, Booksi ettevõtte numbrit ning oma Booksi kasutajat ja parooli. Kui
-ühendate mitu ettevõtet, sisestage ühendamislehel iga ettevõtte number eraldi reale. Neid andmeid
+serveri aadressi koos pordiga, Booksi ettevõtte koodi ning oma Booksi kasutajat ja parooli. Kui
+ühendate mitu ettevõtet, sisestage ühendamislehel iga ettevõtte kood eraldi reale. Neid andmeid
 teab Teie Excellenti konsultant. Kõigi ettevõtete jaoks kasutatakse sama Booksi kasutajat ja parooli, seega soovitame mitme
 ettevõtte puhul tungivalt kasutada globaalset kasutajat.
 

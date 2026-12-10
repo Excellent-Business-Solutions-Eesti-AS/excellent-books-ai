@@ -219,7 +219,8 @@ TEXTS = {
         "signin_address": "Excellent Books server address",
         "signin_address_hint": ("For example https://yourcompany.excellent.ee:1234 — ask your Books "
                                 "administrator if you are unsure."),
-        "signin_company_hint": "The same MyStandard sign-in is used for every company.",
+        "signin_company_hint": ("Enter the code from the Code column of the Companies list in Books, for example 1 or MED. "
+                                "The same MyStandard sign-in is used for every company."),
         "signin_company_add": "+ Add company",
         "signin_company_remove": "Remove company",
         "signin_intro": ("Connect your AI service to your Excellent Books. You sign in with "
@@ -240,7 +241,7 @@ TEXTS = {
                                    "servers. Check the address and the port, or ask your "
                                    "Excellent consultant."),
         "signin_company_from_address": ("The address you pasted names another company than the "
-                                        "form did. The company number below is now the one "
+                                        "form did. The company code below is now the one "
                                         "from the address: check it and sign in again."),
         "signin_unreachable": "We cannot reach the Excellent Books server.",
         "signin_mystandard_cancelled": "The MyStandard sign-in was not finished. Try again.",
@@ -258,7 +259,7 @@ TEXTS = {
         "signin_done_back": "Taking you back to your AI service.",
         "signin_done_continue": "Continue",
         "signin_gdpr_required": "Please tick the personal data box.",
-        "signin_company_invalid": "Enter a company number greater than zero.",
+        "signin_company_invalid": "Enter each company code once, for example 1 or MED.",
         "signin_limited": "There have been too many sign-in attempts. Please try again later.",
         "signin_busy": "Sign-in is busy. Please try again later.",
         "signin_in_progress": "Sign-in is already in progress.",
@@ -361,7 +362,8 @@ TEXTS = {
         "signin_address": "Excellent Booksi serveri aadress",
         "signin_address_hint": ("Näiteks https://teieettevote.excellent.ee:1234 — kui Te pole kindel, "
                                 "küsige oma Booksi administraatorilt."),
-        "signin_company_hint": "Üks MyStandardi konto avab kõik loendis olevad ettevõtted.",
+        "signin_company_hint": ("Sisestage ettevõtte kood Booksi ettevõtete loendi veerust Kood, näiteks 1 või MED. "
+                                "Üks MyStandardi konto avab kõik loendis olevad ettevõtted."),
         "signin_company_add": "+ Lisa ettevõte",
         "signin_company_remove": "Eemalda ettevõte",
         "signin_intro": ("Ühendage oma tehisintellekti teenus Excellent Booksiga. Logige sisse "
@@ -383,7 +385,7 @@ TEXTS = {
                                    "loendis. Kontrollige aadressi ja porti või küsige oma "
                                    "Excellenti konsultandilt."),
         "signin_company_from_address": ("Kleebitud aadressis on teine ettevõte kui vormil. "
-                                        "Allpool on nüüd aadressis olev ettevõtte number: "
+                                        "Allpool on nüüd aadressis olev ettevõtte kood: "
                                         "kontrollige seda ja logige uuesti sisse."),
         "signin_unreachable": "Excellent Booksi serveriga ei õnnestu ühendust saada.",
         "signin_mystandard_cancelled": "MyStandardiga sisselogimine jäi pooleli. Proovige uuesti.",
@@ -402,7 +404,7 @@ TEXTS = {
         "signin_done_back": "Suuname Teid tagasi Teie tehisintellekti teenusesse.",
         "signin_done_continue": "Jätka",
         "signin_gdpr_required": "Palun märkige isikuandmete märkeruut.",
-        "signin_company_invalid": "Sisestage nullist suurem ettevõtte number.",
+        "signin_company_invalid": "Sisestage iga ettevõtte kood üks kord, näiteks 1 või MED.",
         "signin_limited": "Sisselogimiskatseid on olnud liiga palju. Palun proovige hiljem uuesti.",
         "signin_busy": "Server on praegu hõivatud. Palun proovige hiljem uuesti.",
         "signin_in_progress": "Sisselogimine on juba pooleli.",
@@ -464,13 +466,14 @@ _SETTINGS_TEMPLATES = {
         "server": "Server address",
         "server_hint": "For example a123.excellent.ee:1502",
         "company": "Companies in Books",
-        "company_number_heading": "Number",
+        "company_number_heading": "Code",
         "company_name_heading": "Name (optional)",
-        "company_number": "Company number",
+        "company_number": "Company code",
         "company_name": "Company name (optional)",
         "company_add": "+ Add company",
         "company_remove": "Remove company",
-        "company_hint": ("The same Books user and password are used for every company. "
+        "company_hint": ("Enter the code from the Code column of the Companies list in Books, for example 1 or MED. "
+                         "The same Books user and password are used for every company. "
                          "For several companies we strongly recommend a global user."),
         "user": "Books user",
         "password": "Password",
@@ -492,7 +495,7 @@ _SETTINGS_TEMPLATES = {
             "1. The Excellent Books server address with its web port, for example "
             "a123.excellent.ee:1502. A Books administrator sets the web port in the Technics "
             "module, register Program Settings, field Web port.\n"
-            "2. Our company number in Books (its number in the Companies register).\n"
+            "2. Our company code in Books (its code in the Companies register).\n"
             "3. My Books user name, and that my access group allows the action Rest API.\n\n"
             "I will type my password myself.\n\nThank you."),
         "connected": "Connected - {back_to} and type continue.",
@@ -516,12 +519,12 @@ _SETTINGS_TEMPLATES = {
                                 "connection and that this computer can reach "
                                 "knowledge.excellent.ee (a firewall may block it), then try "
                                 "again. Nothing was saved."),
-        "missing": "Fill in the server address, company number, Books user and password.",
+        "missing": "Fill in the server address, company code, Books user and password.",
         "address_invalid": ("That server address cannot be used. Enter it like "
                             "a123.excellent.ee:1502."),
         "https_only": ("This connection uses https only. Enter the address without http://, for "
                        "example a123.excellent.ee:1502."),
-        "company_invalid": ("Enter a unique whole number greater than zero for each company. "
+        "company_invalid": ("Enter each company code once, for example 1 or MED. "
                             "Company names cannot contain commas or semicolons."),
         "user_invalid": "The Books user cannot contain a colon.",
         "password_needed": ("Type the password: the server or user is new, so the saved "
@@ -584,13 +587,14 @@ _SETTINGS_TEMPLATES = {
         "server": "Serveri aadress",
         "server_hint": "Näiteks a123.excellent.ee:1502",
         "company": "Ettevõtted Booksis",
-        "company_number_heading": "Number",
+        "company_number_heading": "Kood",
         "company_name_heading": "Nimi (soovi korral)",
-        "company_number": "Ettevõtte number",
+        "company_number": "Ettevõtte kood",
         "company_name": "Ettevõtte nimi (soovi korral)",
         "company_add": "+ Lisa ettevõte",
         "company_remove": "Eemalda ettevõte",
-        "company_hint": ("Kõigi ettevõtete jaoks kasutatakse sama Booksi kasutajat ja parooli. "
+        "company_hint": ("Sisestage ettevõtte kood Booksi ettevõtete loendi veerust Kood, näiteks 1 või MED. "
+                         "Kõigi ettevõtete jaoks kasutatakse sama Booksi kasutajat ja parooli. "
                          "Mitme ettevõtte puhul soovitame tungivalt kasutada globaalset kasutajat."),
         "user": "Booksi kasutaja",
         "password": "Parool",
@@ -612,7 +616,7 @@ _SETTINGS_TEMPLATES = {
             "1. Excellent Booksi serveri aadress koos veebipordiga, näiteks "
             "a123.excellent.ee:1502. Veebipordi määrab Booksi administraator Tehnika moodulis "
             "registris Programmi seadistus, väljal Veebi port.\n"
-            "2. Meie ettevõtte number Booksis (selle number ettevõtete registris).\n"
+            "2. Meie ettevõtte kood Booksis (selle kood ettevõtete registris).\n"
             "3. Minu Booksi kasutajanimi ja kinnitus, et minu ligipääsugrupis on lubatud tegevus "
             "Rest API.\n\n"
             "Parooli sisestan ise.\n\nAitäh!"),
@@ -639,12 +643,12 @@ _SETTINGS_TEMPLATES = {
                                 "internetiühendust ja seda, et see arvuti pääseb aadressile "
                                 "knowledge.excellent.ee (tulemüür võib seda takistada), ning "
                                 "proovige uuesti. Midagi ei salvestatud."),
-        "missing": "Täitke serveri aadress, ettevõtte number, Booksi kasutaja ja parool.",
+        "missing": "Täitke serveri aadress, ettevõtte kood, Booksi kasutaja ja parool.",
         "address_invalid": ("Seda serveri aadressi ei saa kasutada. Sisestage see nii: "
                             "a123.excellent.ee:1502."),
         "https_only": ("See ühendus kasutab ainult https-i. Sisestage aadress ilma http:// osata, "
                        "näiteks a123.excellent.ee:1502."),
-        "company_invalid": ("Sisestage iga ettevõtte jaoks erinev nullist suurem täisarv. "
+        "company_invalid": ("Sisestage iga ettevõtte kood üks kord, näiteks 1 või MED. "
                             "Ettevõtte nimes ei tohi olla koma ega semikoolonit."),
         "user_invalid": "Booksi kasutaja nimes ei tohi olla koolonit.",
         "password_needed": ("Sisestage parool: server või kasutaja on uus, seega "

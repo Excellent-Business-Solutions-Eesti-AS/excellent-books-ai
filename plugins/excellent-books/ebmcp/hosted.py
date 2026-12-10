@@ -607,14 +607,15 @@ def check_destination(raw: str, env) -> str:
     host names and the ERP opener's Task 2 redirect rule keeps requests on that origin.
     """
     refusal = "This server address is not on the hosted connector's list."
-    if not isinstance(raw, str) or not raw.isascii():
-        # Not text, or a host that only matches after Unicode case folding (a Kelvin sign for
-        # "k"): refused like any other unlisted address (Task 38 review S1, N3).
+    if not isinstance(raw, str):
         raise NotAllowed(refusal)
     try:
         parts = urlsplit(config.clean_server_url(raw))
     except config.ConfigError:
         raise NotAllowed(refusal) from None
+    # Allow Unicode in the pasted company code; the host must match the ASCII allowlist.
+    if not parts.netloc.isascii():
+        raise NotAllowed(refusal)
     host_port = _default_port(parts.netloc.lower())
     if parts.scheme != "https" or host_port not in allowed_hosts(env):
         raise NotAllowed(refusal)
@@ -644,7 +645,7 @@ class BooksConnection:
     approve_in_chat: bool = False
     language: str = "en"
     origin: str = field(init=False)
-    company: int = field(init=False)
+    company: str = field(init=False)
     user: str = field(init=False)
     label: str = field(init=False)
     # This connection's own plans: no tool reaches another connection's (design section 8),
@@ -678,11 +679,11 @@ class BooksConnection:
         self.session.ended = self.ended
         self.session.grant_id = self.grant_id
 
-    def session_for(self, number: int) -> erp.MyStandardSession:
+    def session_for(self, code: str) -> erp.MyStandardSession:
         """Use the cached Books session for a company already resolved from the list."""
-        if number == self.company:
+        if code == self.company:
             return self.session
-        return self.session.for_company(number)
+        return self.session.for_company(code)
 
     def ended(self) -> bool:
         return BooksSessions._expired(self, time())

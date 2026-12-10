@@ -864,7 +864,7 @@ def run(doc: dict, session, spec: dict, select: Optional[list] = None,
         timeout: float = 60.0, join: Optional[dict] = None, raw: bool = False) -> dict:
     """`_run`, and a failure after sending names the client's defaults that went with it: a
     timeout with the Detailed mode ticked by default is narrowed by that box, not the period."""
-    if COMPANY_UNPROVEN and _company(session) != 1:     # P6 fallback, before any HTTP
+    if COMPANY_UNPROVEN and _company(session) != "1":   # P6 fallback, before any HTTP
         return {"error": "company_unproven", "id": doc.get("id"), "why": COMPANY_UNPROVEN}
     seen: dict = {}
     result = _run(doc, session, spec, select, where, sums, group_by, max_rows, timeout, join, raw,
@@ -888,7 +888,7 @@ def probe_window_field(doc: dict, session, field: str, value, *, build: str,
         return dict(not_sent, error="probe_build_mismatch")
     if getattr(session, "usercode_resolved", False) is not True:
         return dict(not_sent, error="probe_usercode_unresolved")
-    if COMPANY_UNPROVEN and _company(session) != 1:
+    if COMPANY_UNPROVEN and _company(session) != "1":
         return dict(not_sent, error="company_unproven")
     if doc.get("spec_source") != "books-window" or doc.get("reader") or field not in (doc.get("spec") or {}):
         return dict(not_sent, error="bad_spec")
@@ -946,7 +946,7 @@ def _probe_books_refusal(body: bytes, field: Optional[str] = None) -> Optional[d
 # Measured on pkorea 2026-11-18, companies 1 and 4: each answers from its own company
 # (docs/probes/2026-11-P6-company.md), so nothing is refused. Should Books ever answer from
 # the wrong company, set COMPANY_UNPROVEN = COMPANY_UNPROVEN_TEXT: reports on any company but 1
-# are then refused before any HTTP; register reads (REST /api/<n>) are unaffected.
+# are then refused before any HTTP; register reads (REST /api/<code>) are unaffected.
 COMPANY_UNPROVEN: Optional[str] = None
 COMPANY_UNPROVEN_TEXT = (
     "Reports are tested on Books company 1 only, and this connector is set up for another "
@@ -954,7 +954,7 @@ COMPANY_UNPROVEN_TEXT = (
     "Registers (find_records, show_documents) still answer from the configured company.")
 
 
-def _company(session) -> Optional[int]:
+def _company(session) -> Optional[str]:
     try:
         return session.cfg.company
     except Exception:            # cannot tell = not company 1

@@ -43,7 +43,7 @@ def read_key(env) -> bytes:
 class Saved:
     grant_id: str
     origin: str
-    companies: tuple[tuple[int, str], ...]
+    companies: tuple[tuple[str, str], ...]
     gdpr: bool
     hr: bool
     writes: bool
@@ -133,7 +133,7 @@ class HostedOAuthStore(auth.OAuthStore):
             self._delete_grant(c, grant_id)
             return None
         payload = json.loads(plaintext)
-        payload["companies"] = tuple((number, name) for number, name in payload["companies"])
+        payload["companies"] = tuple((str(code), name) for code, name in payload["companies"])
         return Saved(grant_id=grant_id, last_used=row["last_used"], **payload)
 
     def load_connection(self, grant_id: str) -> Saved | None:

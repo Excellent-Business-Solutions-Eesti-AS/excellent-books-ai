@@ -21,7 +21,8 @@ from hashlib import sha256
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlsplit, urlunsplit
+from unicodedata import category
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = PROJECT_ROOT / ".env"
@@ -52,7 +53,7 @@ def stdio_mode() -> bool:
 PLUGIN_SETTINGS_NAME = "settings.env"
 PLUGIN_REQUIRED = ("EBMCP_SERVER_URL", "EBMCP_COMPANY", "EBMCP_USER", "EBMCP_PASSWORD")
 # EBMCP_COMPANIES: the companies as the person typed them (multi-company design 2026-11-24);
-# EBMCP_COMPANY stays the first number, for readers that know only one company.
+# EBMCP_COMPANY stays the first code, for readers that know only one company.
 COMPANIES_KEY = "EBMCP_COMPANIES"
 PLUGIN_KEYS = PLUGIN_REQUIRED + (COMPANIES_KEY, "EBMCP_WRITES", "EBMCP_APPROVE_IN")
 
@@ -144,91 +145,130 @@ def _validated_url(raw: str):
     return parts
 
 
+COMPANY_CODE_MAX = 20
+_API_COMPANY_PATH = re.compile(r"/api/([^/]+)\Z", re.IGNORECASE | re.ASCII)
+_BAD_COMPANY_CODE = (
+    "EBMCP_COMPANY must be a company code of 1 to 20 characters without spaces, "
+    "control characters or URL separators (for example 1 or MED).")
+
+
+def _company_code(company: str | int) -> str:
+    code = str(company).strip() if type(company) in (str, int) else ""
+    if (not code or len(code) > COMPANY_CODE_MAX or code in (".", "..")
+            or any(char in "/\\?#%" or char.isspace() or category(char) in ("Cc", "Cf", "Cs")
+                   for char in code)):
+        raise ConfigError(_BAD_COMPANY_CODE)
+    return code
+
+
+def _decode_company_code(segment: str) -> str:
+    try:
+        decoded = unquote(segment, errors="strict")
+    except UnicodeError:
+        raise ConfigError(_BAD_COMPANY_CODE) from None
+    code = _company_code(decoded)
+    if code != decoded:
+        raise ConfigError(_BAD_COMPANY_CODE)
+    return code
+
+
+def _api_base(root: str, company: str | int) -> str:
+    return f"{root}/api/{quote(_company_code(company), safe='')}"
+
+
 def clean_server_url(raw: str) -> str:
     """Validate a Books address and remove a trailing REST company path."""
     parts = _validated_url(raw)
-    path = re.sub(r"/api/[0-9]+$", "", parts.path.rstrip("/"))
+    path = parts.path.rstrip("/")
+    if match := _API_COMPANY_PATH.search(path):
+        _decode_company_code(match[1])
+        path = path[:match.start()]
     return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
 def plugin_server_root(raw: str) -> str:
     """The plugin's ONE server root: the root the settings page signs in to, stores, compares and
     the connector later uses (Astra review of slice 3, MUST 1). clean_server_url removes one
-    trailing /api/<n>; an address that still ends in one after that would name a different root
+    trailing /api/<code>; an address that still ends in one after that would name a different root
     each time it was cleaned again, so it is refused."""
     root = clean_server_url(raw)
     if clean_server_url(root) != root:
-        raise ConfigError("Server address must not end in /api/<number> twice; enter the server "
+        raise ConfigError("Server address must not end in /api/<code> twice; enter the server "
                           "address without the REST path.")
     return root
 
 
 def plugin_api_base(values: dict) -> str:
     """The REST base the plugin settings `values` name (KeyError when a key is missing). The
-    stored root is used as it is: one that still ends in /api/<n> was not written by the
+    stored root is used as it is: one that still ends in /api/<code> was not written by the
     settings page (it stores the root it signed in to) and is refused, never cleaned into
     another root."""
     raw = values["EBMCP_SERVER_URL"]
-    if re.search(r"/api/[0-9]+$", _validated_url(raw).path.rstrip("/")):
-        raise ConfigError("The saved server address ends in /api/<number>: save the connection "
+    if _API_COMPANY_PATH.search(_validated_url(raw).path.rstrip("/")):
+        raise ConfigError("The saved server address ends in /api/<code>: save the connection "
                           "again on the settings page.")
-    return "%s/api/%d" % (plugin_server_root(raw), _plugin_companies(values)[0].number)
+    return _api_base(plugin_server_root(raw), _plugin_companies(values)[0].number)
 
 
-def _company_number(company) -> int:
-    # Accept an integral number written with a decimal point.
-    match = re.fullmatch(r"([0-9]+)(?:\.0+)?", str(company))
-    if not match or isinstance(company, bool) or int(match.group(1)) < 1:
-        raise ConfigError("EBMCP_COMPANY must be a positive integer.")
-    return int(match.group(1))
-
-
-def compose_api_base(server_url: str, company) -> str:
-    return "%s/api/%s" % (clean_server_url(server_url), _company_number(company))
+def compose_api_base(server_url: str, company: str | int) -> str:
+    return _api_base(clean_server_url(server_url), company)
 
 
 @dataclass(frozen=True)
 class Company:
-    """One company of the Books server: its number in the REST path and the name the person
+    """One company of the Books server: its code in the REST path and the name the person
     typed beside it ("" when none was typed)."""
-    number: int
+    number: str
     name: str
+
+    def __post_init__(self):
+        object.__setattr__(self, "number", _company_code(self.number))
 
 
 # Fixed texts: a refusal never repeats what was typed.
-BAD_COMPANY = ("Companies: each entry is a company number of 1 or more, then an optional name "
-               "(for example: 1 Excellent AS, 3 Subsidiary OU). A name cannot contain a comma or "
+BAD_COMPANY = ("Companies: enter a valid company code and an optional name for each company "
+               "(for example 1 Excellent AS or MED Meditsiin). A name cannot contain a comma or "
                "semicolon: they separate the companies.")
-REPEATED_COMPANY = "Companies: the same company number is listed twice."
+REPEATED_COMPANY = "Companies: the same company code is listed twice."
 
 
-def parse_companies(text: str) -> list:
-    """The companies typed as "number then optional name", one per line or separated by commas
-    or semicolons. A bad number, a repeated number or no company at all raises ConfigError (a
-    ValueError) with a fixed message."""
-    companies, seen = [], set()
-    for entry in re.split(r"[\n,;]", str(text or "")):
-        entry = entry.strip()
-        if not entry:
-            continue
-        # "2.0" as _company_number accepts it.
-        match = re.fullmatch(r"([0-9]+)(?:\.0+)?(?:\s+(.*))?", entry, re.S)
-        if not match or int(match.group(1)) < 1:
-            raise ConfigError(BAD_COMPANY)
-        number = int(match.group(1))
-        if number in seen:
-            raise ConfigError(REPEATED_COMPANY)
-        seen.add(number)
-        companies.append(Company(number, (match.group(2) or "").strip()))
+def parse_companies(text: str) -> list[Company]:
+    """The companies typed as "code then optional name", one per line or separated by commas
+    or semicolons. The Connect page stores JSON pairs when a code itself contains a separator."""
+    text = str(text or "").strip()
+    rows = None
+    if text.startswith("[["):
+        try:
+            parsed = json.loads(text)
+        except (ValueError, RecursionError):
+            parsed = None
+        if isinstance(parsed, list) and all(isinstance(row, list) and len(row) == 2
+                                            and all(isinstance(value, str) for value in row)
+                                            for row in parsed):
+            rows = parsed
+    if rows is None:
+        entries = [entry.split(maxsplit=1) for entry in re.split(r"[\n,;]", text) if entry.strip()]
+        rows = [(entry[0], entry[1].rstrip() if len(entry) == 2 else "") for entry in entries]
+    try:
+        companies = [Company(code, name) for code, name in rows]
+    except ConfigError:
+        raise ConfigError(BAD_COMPANY) from None
+    return _check_company_list(companies)
+
+
+def _check_company_list(companies: list[Company]) -> list[Company]:
     if not companies:
         raise ConfigError(BAD_COMPANY)
+    if len({company.number for company in companies}) != len(companies):
+        raise ConfigError(REPEATED_COMPANY)
     return companies
 
 
-def format_companies(companies) -> str:
-    """The companies as one line, "1 Excellent AS; 3 Subsidiary OU": what the plugin settings
-    file stores (a setting cannot hold a line break), and parse_companies reads it back."""
-    return "; ".join(("%d %s" % (company.number, company.name)).strip()
+def format_companies(companies: list[Company]) -> str:
+    """The companies as one line for the plugin settings file."""
+    if any("," in company.number or ";" in company.number for company in companies):
+        return json.dumps([(company.number, company.name) for company in companies], ensure_ascii=False)
+    return "; ".join(f"{company.number} {company.name}".rstrip()
                      for company in companies)
 
 
@@ -236,7 +276,7 @@ def _settings_companies(company, text) -> tuple:
     """The companies the settings name: EBMCP_COMPANIES when typed (it wins; its first company is
     the default), else EBMCP_COMPANY alone (1 when blank)."""
     if not str(text or "").strip():
-        return (Company(_company_number(company or "1"), ""),)
+        return (Company(company if company not in ("", None) else "1", ""),)
     return tuple(parse_companies(text))
 
 
@@ -588,11 +628,11 @@ def save_plugin_settings(values: dict, *, expected_version: str) -> None:
         if typed is not None and typed != old.get(COMPANIES_KEY) and typed.strip():
             # Only a changed list is checked: an Options save (switching writes or chat off)
             # carries the stored text through unchanged, so switching off always works. Typed
-            # one per line, it is stored as one line; EBMCP_COMPANY follows its first number for
+            # one per line, it is stored as one line; EBMCP_COMPANY follows its first code for
             # one-company readers.
             companies = parse_companies(typed)
             clean[COMPANIES_KEY] = format_companies(companies)
-            clean["EBMCP_COMPANY"] = str(companies[0].number)
+            clean["EBMCP_COMPANY"] = companies[0].number
         if any(char in clean.get(COMPANIES_KEY, "") for char in "\r\n\x00"):
             raise ConfigError("A setting cannot contain a line break or a NUL character.")
         revision = _next_revision(old, exists)
@@ -889,31 +929,33 @@ class Config:
     gdpr_consent_stale: bool = False
     # Every company this connection may use; the first is the default (EBMCP_COMPANY). Never
     # empty, and api_base's company is always one of them.
-    companies: tuple = ()
+    companies: tuple[Company, ...] = ()
+    company: str = field(init=False)
 
     def __post_init__(self):
-        # `company` refuses an api_base without /api/<n>, as it always did, now when the Config is
-        # built. A list that does not hold api_base's company (left empty, or carried over by
-        # replace(cfg, api_base=...) to an unlisted company) becomes that company alone: the
-        # one-company connection id, as before multi-company.
-        number = self.company
-        companies = tuple(self.companies)
-        if not any(company.number == number for company in companies):
-            companies = (Company(number, ""),)
-        object.__setattr__(self, "companies", companies)
-
-    def for_company(self, number: int) -> "Config":
-        """The same server root and login, with api_base for company `number`. A listed number
-        keeps the companies (and so the connection id); an unlisted one gives a Config for that
-        company alone (__post_init__), which the tools refuse before they get here."""
-        return replace(self, api_base="%s/api/%d" % (self.server_root, _company_number(number)))
-
-    @property
-    def company(self) -> int:
-        match = re.search(r"/api/([0-9]+)$", urlsplit(self.api_base).path.rstrip("/"))
+        # urlsplit removes these characters before the company segment can be validated.
+        if any(char in self.api_base for char in "\r\n\t"):
+            raise ConfigError("EBMCP_API_BASE must not contain whitespace.")
+        parts = urlsplit(self.api_base)
+        path = parts.path.rstrip("/")
+        match = _API_COMPANY_PATH.search(path)
         if not match:
             raise ConfigError("EBMCP_API_BASE must end with /api/<company>.")
-        return _company_number(match.group(1))
+        code = _decode_company_code(match[1])
+        root = urlunsplit((parts.scheme, parts.netloc, path[:match.start()], "", ""))
+        object.__setattr__(self, "company", code)
+        object.__setattr__(self, "api_base", _api_base(root, code))
+        # A list that does not hold the API base's company becomes that company alone.
+        companies = tuple(self.companies)
+        if not any(company.number == code for company in companies):
+            companies = (Company(code, ""),)
+        object.__setattr__(self, "companies", companies)
+
+    def for_company(self, code: str | int) -> "Config":
+        """The same server root and login, with api_base for company `code`. A listed code
+        keeps the companies (and so the connection id); an unlisted one gives a Config for that
+        company alone (__post_init__), which the tools refuse before they get here."""
+        return replace(self, api_base=_api_base(self.server_root, code))
 
     @property
     def origin(self) -> str:
@@ -922,7 +964,7 @@ class Config:
 
     @property
     def server_root(self) -> str:
-        """The ERP's web root, where /WebExcellentAPI.hal lives: api_base without /api/N."""
+        """The ERP's web root, where /WebExcellentAPI.hal lives, without /api/<code>."""
         return self.api_base.rsplit("/api/", 1)[0]
 
     @classmethod
@@ -960,11 +1002,10 @@ class Config:
                 raise ConfigError("EBMCP_API_BASE: %s" % exc) from None
             companies = ()
             if companies_text.strip():
-                # The list wins: the base keeps its host and root, /api/<n> follows the list's
+                # The list wins: the base keeps its host and root, /api/<code> follows the list's
                 # first company.
                 companies = tuple(parse_companies(companies_text))
-                api_base = "%s/api/%d" % (re.sub(r"/api/[0-9]+$", "", api_base),
-                                          companies[0].number)
+                api_base = compose_api_base(api_base, companies[0].number)
         else:
             companies = _settings_companies(setting("EBMCP_COMPANY"), companies_text)
             api_base = compose_api_base(server_url, companies[0].number)
@@ -1069,11 +1110,19 @@ def connection_id(cfg: Config, user_code: Optional[str] = None) -> str:
     # also what a configuration object without a server root (a test stand-in) is hashed by.
     # A JSON list, not a joined string: a "|" inside a path prefix or a login cannot move the
     # field boundaries and make two connections hash alike (Sol re-check of a63f0d4).
-    # Several companies use their sorted numbers. One company keeps the original bare number.
-    numbers = sorted(company.number for company in getattr(cfg, "companies", ()) or ())
-    identity = json.dumps([getattr(cfg, "server_root", cfg.origin),
-                           numbers if len(numbers) > 1 else cfg.company, user],
-                          ensure_ascii=False, separators=(",", ":"))
+    codes = [str(company.number) for company in getattr(cfg, "companies", ()) or ()]
+    if len(codes) <= 1:
+        codes = [str(cfg.company)]
+    # Keep the original JSON spelling and numeric order for legacy IDs. This preserves existing
+    # unfinished-write marker filenames and consent keys. "01" and "1" have distinct IDs.
+    if all(re.fullmatch(r"[1-9][0-9]*", code) for code in codes):
+        tokens = sorted(codes, key=lambda code: (len(code), code))
+    else:
+        tokens = [json.dumps(code, ensure_ascii=False) for code in sorted(codes)]
+    companies = f"[{','.join(tokens)}]" if len(tokens) > 1 else tokens[0]
+    root = json.dumps(getattr(cfg, "server_root", cfg.origin), ensure_ascii=False)
+    login = json.dumps(user, ensure_ascii=False)
+    identity = f"[{root},{companies},{login}]"
     return sha256(identity.encode("utf-8")).hexdigest()[:16]
 
 

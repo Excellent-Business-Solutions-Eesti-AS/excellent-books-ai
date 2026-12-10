@@ -23,7 +23,7 @@ Enne sisselogimist:
 ### Sisselogimine
 
 1. Avage lehel [claude.ai](https://claude.ai) **Plugins → Add → Add custom connector** ja lisage ühendus `https://booksmcp.excellent.ee/mcp`. Seda tuleb teha üks kord. Seejärel on ühendus Teie telefoni Claude'i rakenduses olemas, kui kasutate sama kontot. Kui kasutate Claude'i Team- või Enterprise-paketti, lisab ühenduse organisatsiooni omanik menüüs **Organization settings → Connectors → Add connector → Add a custom connector**. Seejärel saavad liikmed ühenduse luua.
-2. Sisestage lehel **Logige Excellent Booksi sisse** Booksi serveri aadress ja nende ettevõtete numbrid, mida soovite kasutada. Logige sisse MyStandardiga. Teie Booksi kasutaja sisselogimise e-posti aadress peab olema sama mis MyStandardis. Saate kasutada selle serveri ettevõtteid, millele Teie Booksi kasutajal on ligipääs. Ühendus töötab ainult nende Excellent Booksi serveritega, mille Excellent on selle jaoks lubanud; kui Teie aadress lükatakse tagasi, küsige oma Excellenti konsultandilt. Kui Teie Booksi server lubab REST API päringuid ainult kindlatelt IP-aadressidelt (seadistus „Ligipääs funktsioonidele veebist“, lahter „Lubatud IP-d“), lisage sinna booksmcp.excellent.ee aadress 80.79.116.217.
+2. Sisestage lehel **Logige Excellent Booksi sisse** Booksi serveri aadress ja nende ettevõtete koodid, mida soovite kasutada. Logige sisse MyStandardiga. Teie Booksi kasutaja sisselogimise e-posti aadress peab olema sama mis MyStandardis. Saate kasutada selle serveri ettevõtteid, millele Teie Booksi kasutajal on ligipääs. Ühendus töötab ainult nende Excellent Booksi serveritega, mille Excellent on selle jaoks lubanud; kui Teie aadress lükatakse tagasi, küsige oma Excellenti konsultandilt. Kui Teie Booksi server lubab REST API päringuid ainult kindlatelt IP-aadressidelt (seadistus „Ligipääs funktsioonidele veebist“, lahter „Lubatud IP-d“), lisage sinna booksmcp.excellent.ee aadress 80.79.116.217.
 3. Märkige isikuandmete ruut (kohustuslik). Personali- ja palgaandmete ruut on samal lehel eraldi valik. Salvestamise ruut on näha ainult seal, kus Excellent on majutatud salvestamise sisse lülitanud: Teie märge otsustab, kas Teie ühendus võib salvestada. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ panna ega seda panka saata.
 4. Isikuandmete teksti uuesti lugemiseks või personali- ja palgaandmete, salvestamise või vestluses kinnitamise valiku muutmiseks kirjutage kõigepealt oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Seejärel eemaldage ühendus oma tehisintellekti rakendusest ja looge see uuesti: sisselogimise leht küsib uuesti. Uus sisselogimine teeb uue ühenduse ning vana hoiab oma valikuid, kuni see välja logitakse. Kui olete ühenduse juba eemaldanud, tühistage juurdepääs MyStandardis.
 
@@ -81,7 +81,7 @@ Seejärel lülitab igaüks ChatGPT-s jaotises **Plugins** Excellent Booksi sisse
 
 1. Avage **Plugins**, vahekaart **MCPs**, vajutage **Add** ja valige **Add MCP server**.
 2. Name: `Excellent Books`. Type: **Streamable HTTP**. URL: `https://booksmcp.excellent.ee/mcp`. Vajutage **Save**.
-3. Vajutage **excellent_books** kõrval **Authenticate**. **Excellent Booksi sisselogimislehel** sisestage Booksi serveri aadress ja ettevõtete numbrid ning logige sisse MyStandardiga.
+3. Vajutage **excellent_books** kõrval **Authenticate**. **Excellent Booksi sisselogimislehel** sisestage Booksi serveri aadress ja ettevõtete koodid ning logige sisse MyStandardiga.
 
 Arvutirakenduses töötab see režiimis **Work**.
 
@@ -105,7 +105,7 @@ Laiendus töötab Teie enda arvutis, logib Excellent Booksi sisse Teie enda Exce
 
 1. Laadige laiendus alla leheküljelt https://booksmcp.excellent.ee/start ja lohistage fail Claude Desktopis aknasse **Settings → Desktop app → Extensions**. Vajutage **Install**.
 2. Alustage uut vestlust ja esitage küsimus Booksi kohta. Brauseris avaneb leht **Excellent Booksi ühendamine** (inglise keeles **Connect Excellent Books**).
-3. Sisestage serveri aadress, iga ettevõte eraldi reale ning oma Booksi kasutaja ja parool. Lugege isikuandmete kohta käivat teksti ja märkige ruut, kui olete nõus. Vajutage **Kontrolli ühendust ja salvesta**.
+3. Sisestage serveri aadress, iga ettevõtte kood eraldi reale ning oma Booksi kasutaja ja parool. Lugege isikuandmete kohta käivat teksti ja märkige ruut, kui olete nõus. Vajutage **Kontrolli ühendust ja salvesta**.
 4. Kui lehel on teade **Ühendatud**, minge tagasi Claude'i ja kirjutage „jätka“.
 
 ### Kelle õigused Claude Desktopis kehtivad

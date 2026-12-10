@@ -23,7 +23,7 @@ Before you sign in:
 ### Signing in
 
 1. At [claude.ai](https://claude.ai), open **Plugins → Add → Add custom connector** and add `https://booksmcp.excellent.ee/mcp` once. The connector then appears in the Claude app on your phone when you use the same account. On a Claude Team or Enterprise plan, the organization owner adds the connector once under **Organization settings → Connectors → Add connector → Add a custom connector**; members then connect.
-2. On the **Excellent Books sign-in** page, enter your Books server address and the numbers of the companies you want to use. Sign in with MyStandard. Your Books user's login e-mail address must match the one in MyStandard. You can connect to the companies on that server that your Books user can access. The connector connects only to Excellent Books servers that Excellent has enabled for it; if your address is refused, ask your Excellent consultant. If your Books server accepts REST API calls only from listed IP addresses (setting “Access to Functions from Web”), add booksmcp.excellent.ee's address 80.79.116.217 to that list.
+2. On the **Excellent Books sign-in** page, enter your Books server address and the codes of the companies you want to use. Sign in with MyStandard. Your Books user's login e-mail address must match the one in MyStandard. You can connect to the companies on that server that your Books user can access. The connector connects only to Excellent Books servers that Excellent has enabled for it; if your address is refused, ask your Excellent consultant. If your Books server accepts REST API calls only from listed IP addresses (setting “Access to Functions from Web”), add booksmcp.excellent.ee's address 80.79.116.217 to that list.
 3. Tick the personal data box (required). The HR and payroll tick is a separate choice on the same page. The writing tick appears only where Excellent has switched hosted writing on: your tick decides whether your connection can write. One switch covers every kind of write. A supplier payment is saved only as a draft: the AI cannot order it or send it to the bank.
 4. To read the personal data text again, or to change the HR, writing or chat approval choice, first tell your AI: “Sign me out of Excellent Books.” Then disconnect the connector in your AI client and connect it again: the sign-in page asks again. A new sign-in makes a new connection, and the old one keeps its choices until it is signed out. If you already removed the connector, withdraw the access in MyStandard.
 
@@ -81,7 +81,7 @@ Then everyone turns on Excellent Books under **Plugins** in ChatGPT and signs in
 
 1. Open **Plugins**, the **MCPs** tab, press **Add** and choose **Add MCP server**.
 2. Name: `Excellent Books`. Type: **Streamable HTTP**. URL: `https://booksmcp.excellent.ee/mcp`. Press **Save**.
-3. Press **Authenticate** next to **excellent_books**. On the **Excellent Books sign-in** page enter your Books server address and the numbers of the companies you want to use, then sign in with MyStandard.
+3. Press **Authenticate** next to **excellent_books**. On the **Excellent Books sign-in** page enter your Books server address and the codes of the companies you want to use, then sign in with MyStandard.
 
 In the desktop app it works in **Work** mode.
 
@@ -105,7 +105,7 @@ The extension runs on your own computer, signs in to Excellent Books as your own
 
 1. Download the extension from https://booksmcp.excellent.ee/start and drag the file into **Settings → Desktop app → Extensions** in Claude Desktop. Press **Install**.
 2. Start a new chat and ask a question about Books. The **Connect Excellent Books** page opens in your browser.
-3. Enter the server address, each company on its own row, and your Books user and password. Read the personal data text and tick the box if you agree. Press **Test connection and save**.
+3. Enter the server address, each company code on its own row, and your Books user and password. Read the personal data text and tick the box if you agree. Press **Test connection and save**.
 4. When the page says **Connected**, go back to Claude and type `continue`.
 
 ### Whose rights apply in Claude Desktop
