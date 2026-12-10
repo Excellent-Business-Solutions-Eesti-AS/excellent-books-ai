@@ -30,6 +30,7 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import accumulate
 from typing import Iterable, Optional
 
 FOOTER_LABELS = {
@@ -48,6 +49,15 @@ _HAS_DIGIT = re.compile(r"\d")
 _LEADING_ZERO = re.compile(r"^-?0\d")
 # an amount ends in a decimal separator plus one or two digits; an id never does
 _DECIMAL_TAIL = re.compile(r"[.,]\d{1,2}$")
+
+# The percentage widths identify Books' Activities, Contacts block layout in either print mode.
+# Match the combined layout without depending on the API user's language or the customer codes.
+_BLOCK_COLUMNS = ("Block code", "Block name")
+_BLOCK_HEADING_WIDTHS = (20, 80)
+_BLOCK_LABEL_WIDTHS = (10, 16, 8, 11, 19, 36)
+_BLOCK_DATA_WIDTHS = (10, 7, 7, 2, 7, 1, 11, 19, 36)
+_BLOCK_FOOTER_WIDTHS = (10, 7, 7, 53, 11, 1, 11)
+_WIDTH_PERCENT = re.compile(r"""<t[dh]\b[^>]*?\swidth\s*=\s*["']?(\d+)%""", re.I)
 
 
 class ReportError(Exception):
@@ -79,6 +89,8 @@ class Report:
     layout: str = "flat"                            # flat | sectioned | multiline | blocks | empty
     empty: bool = False
     raw_row_count: int = 0
+    block_footers: list = field(default_factory=list)
+    block_details_left_out: int = 0                # detail lines under a block's rows, not kept
 
     def keys(self) -> list:
         """Header labels as record keys; unlabeled leading columns are named c1, c2, … because a
@@ -97,7 +109,9 @@ class Report:
             cells = list(row) + [""] * (len(keys) - len(row))
             rec = {}
             for key, cell in zip(keys, cells):
-                if numeric is not None:
+                if self.block_footers and key in _BLOCK_COLUMNS:
+                    value = None
+                elif numeric is not None:
                     value = to_number(cell) if key in numeric else None
                 else:
                     value = to_amount(cell)
@@ -129,7 +143,11 @@ def parse_report(source) -> Report:
     lang_match = re.search(r"<lang>(.*?)</lang>", text, flags=re.S)
     lang = _clean(lang_match.group(1)) if lang_match else ""
 
-    raw_rows = [_cells(tr) for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", text, flags=re.S | re.I)]
+    trs = re.findall(r"<tr\b[^>]*>(.*?)</tr>", text, flags=re.S | re.I)
+    raw_rows = [_cells(tr) for tr in trs]
+    blocks = _parse_blocks(trs, raw_rows, lang)
+    if blocks is not None:
+        return blocks
     rows = [r for r in raw_rows if any(c for c in r)]
     if not rows:
         return Report("", lang, [], [], [], [], 0, layout="empty", empty=True, raw_row_count=len(raw_rows))
@@ -187,6 +205,63 @@ def parse_report(source) -> Report:
     title = meta[0][0] if meta and meta[0] and meta[0][0] else ""
     return Report(title, lang, meta, header, data, footer, width, sections,
                   _layout(data, sections), False, len(raw_rows))
+
+
+def _parse_blocks(trs: list, raw_rows: list, lang: str) -> Optional[Report]:
+    label_at = next((i for i, (tr, row) in enumerate(zip(trs, raw_rows))
+                     if len(row) == len(_BLOCK_LABEL_WIDTHS)
+                     and _percent_widths(tr) == _BLOCK_LABEL_WIDTHS), None)
+    if label_at is None:
+        return None
+
+    # Books splits the date area into date, time and a spacer, and the activity area into
+    # activity type and private mark. Their labels share the left edges of the first cells.
+    data_starts = list(accumulate(_BLOCK_DATA_WIDTHS[:-1], initial=0))
+    labels = [f"c{i + 1}" for i in range(len(data_starts))]
+    for start, label in zip(accumulate(_BLOCK_LABEL_WIDTHS[:-1], initial=0), raw_rows[label_at]):
+        if label:
+            labels[data_starts.index(start)] = label
+    header = [*_BLOCK_COLUMNS, *labels]
+
+    data, sections, block_footers = [], [], []
+    left_out = 0
+    last_data_at = -1
+    heading_at = first_heading = None
+    in_block = False
+    for i, (tr, row) in enumerate(zip(trs, raw_rows)):
+        if not any(row):
+            continue
+        widths = _percent_widths(tr)
+        if heading_at is None and widths == _BLOCK_HEADING_WIDTHS and len(row) == 2 and all(row):
+            heading_at = i
+        elif heading_at is not None and widths == _BLOCK_LABEL_WIDTHS:
+            if first_heading is None:
+                first_heading = heading_at
+            code, name = raw_rows[heading_at]
+            in_block = True
+        elif in_block and widths == _BLOCK_DATA_WIDTHS:
+            data.append([code, name, *row])
+            sections.append(code)
+            last_data_at = i
+        elif in_block and widths == _BLOCK_FOOTER_WIDTHS:
+            block_footers.append({"code": code, "name": name, "footer": row})
+            footer_at = i
+            heading_at = None
+            in_block = False
+        elif in_block or heading_at is not None:
+            left_out += 1           # a customer's card details, an activity's text or contact
+    if not block_footers:
+        return None
+    meta = [r for r in raw_rows[:first_heading] if any(r)]
+    # A last block without its own footer: its rows are data, never the report footer too.
+    footer = [r for r in raw_rows[max(footer_at, last_data_at) + 1:] if any(r)]
+    return Report(meta[0][0] if meta else "", lang, meta, header, data, footer, len(header),
+                  sections, layout="blocks", raw_row_count=len(raw_rows), block_footers=block_footers,
+                  block_details_left_out=left_out)
+
+
+def _percent_widths(tr: str) -> tuple:
+    return tuple(map(int, _WIDTH_PERCENT.findall(tr)))
 
 
 def to_amount(text) -> Optional[float]:

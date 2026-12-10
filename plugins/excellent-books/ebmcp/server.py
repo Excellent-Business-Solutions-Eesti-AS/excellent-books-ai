@@ -2079,8 +2079,11 @@ async def describe_register(register: str = "", search: str = "",
         registers = register_fields.customer_registers(session)
         if not registers:
             return {"error": "fields_unavailable",
-                    "why": "The register listing could not be read from Excellent Books now. "
-                           "Try again later."}
+                    "why": "The register listing could not be read from Excellent Books. Most "
+                           "often the Books server allows the REST API but not "
+                           "WebExcellentAPI, which this listing uses: the Books "
+                           "administrator can allow it. Otherwise try again in a "
+                           "few minutes."}
         return register_fields.describe(
             registers, register, search, standard=register_fields._standard_only(session),
             build=getattr(session, "system_version", None))

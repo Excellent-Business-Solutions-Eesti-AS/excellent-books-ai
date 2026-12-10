@@ -500,8 +500,10 @@ UNVERIFIED_BARE = ("Run it without fields only if the person wants the report's 
                    "otherwise tell them the report cannot be filtered from here right now.")
 UNVERIFIED_NEEDED = ("It needs %s, so it cannot run from here on this ERP right now: tell the person, "
                      "and that it runs in Excellent Books itself.")
-UNVERIFIED_LIST = ("Its list of report fields could not be read; this connector tries again in a few "
-                   "minutes, and if it keeps failing this Books version may not offer that list.")
+UNVERIFIED_LIST = ("Its list of report fields could not be read from Excellent Books. Most often the "
+                   "Books server allows the REST API but not WebExcellentAPI, which reports use: the "
+                   "Books administrator can allow it. Otherwise this connector tries again in a few "
+                   "minutes.")
 # Spec section 4.3, word for word, from the control file's `builds` block. Never advice to
 # delay or undo a Books update.
 OFF_BUILD_PENDING = ("This report is checked on each Excellent Books version before it runs from "
@@ -1255,6 +1257,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         "footer": report.footer,
         "notes": ([joined_note] if joined_note else []) + reader_notes + _notes(doc, report, shaped),
     })
+    if report.block_footers:
+        shaped["block_footers"] = report.block_footers
     return shaped
 
 
@@ -1388,6 +1392,10 @@ def _notes(doc: dict, report, shaped: dict) -> list:
         notes.append("The report ran and returned no table. That usually means a definition or "
                      "setting it depends on is missing, not that there is no data — this "
                      "entry's pitfalls say which.")
+        notes.append("If reports that normally show data all come back empty, Books may be in "
+                     "restricted use because its Enabler (database key) has expired or could "
+                     "not be renewed "
+                     "(https://www.excellent.ee/kasutajatugi/miks-programm-laeheb-piiratud-kasutusse/).")
         # Quoted here so the model does not spend a turn on books_describe_report to find out
         # why: books_find_report sends it straight to run_report (S1), so this is where it learns.
         for pitfall in (doc.get("pitfalls") or [])[:4]:
@@ -1395,6 +1403,15 @@ def _notes(doc: dict, report, shaped: dict) -> list:
     elif shaped["row_count_total"] and report.width <= 2:
         notes.append("This looks like the report's own title block rather than data: a narrow "
                      "result with very few rows is what an unfilled report prints.")
+    if report.block_footers:
+        notes.append("Block code and Block name come from each block heading. For Activities, "
+                     "Contacts, they give the customer code and name. The block_footers and "
+                     "footer cover the whole report as printed.")
+        if report.block_details_left_out:
+            notes.append("%d detail lines the report printed under the customers and activities "
+                         "(contact card details, activity text) are not in these rows. Read a "
+                         "customer's card with find_records on CUVc, an activity's text as the "
+                         "line field Text of ActVc." % report.block_details_left_out)
     if shaped["truncated"]:
         notes.append("Showing %d of %d rows; the totals cover all of them."
                      % (len(shaped["rows"]), shaped["row_count_total"]))
