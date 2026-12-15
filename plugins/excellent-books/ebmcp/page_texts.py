@@ -259,7 +259,7 @@ TEXTS = {
         "signin_done_back": "Taking you back to your AI service.",
         "signin_done_continue": "Continue",
         "signin_gdpr_required": "Please tick the personal data box.",
-        "signin_company_invalid": "Enter each company code once, for example 1 or MED.",
+        "signin_company_invalid": "Enter each company code once, without spaces, for example 1 or MED.",
         "signin_limited": "There have been too many sign-in attempts. Please try again later.",
         "signin_busy": "Sign-in is busy. Please try again later.",
         "signin_in_progress": "Sign-in is already in progress.",
@@ -404,7 +404,7 @@ TEXTS = {
         "signin_done_back": "Suuname Teid tagasi Teie tehisintellekti teenusesse.",
         "signin_done_continue": "Jätka",
         "signin_gdpr_required": "Palun märkige isikuandmete märkeruut.",
-        "signin_company_invalid": "Sisestage iga ettevõtte kood üks kord, näiteks 1 või MED.",
+        "signin_company_invalid": "Sisestage iga ettevõtte kood üks kord ja tühikuteta, näiteks 1 või MED.",
         "signin_limited": "Sisselogimiskatseid on olnud liiga palju. Palun proovige hiljem uuesti.",
         "signin_busy": "Server on praegu hõivatud. Palun proovige hiljem uuesti.",
         "signin_in_progress": "Sisselogimine on juba pooleli.",
@@ -524,7 +524,7 @@ _SETTINGS_TEMPLATES = {
                             "a123.excellent.ee:1502."),
         "https_only": ("This connection uses https only. Enter the address without http://, for "
                        "example a123.excellent.ee:1502."),
-        "company_invalid": ("Enter each company code once, for example 1 or MED. "
+        "company_invalid": ("Enter each company code once, without spaces, for example 1 or MED. "
                             "Company names cannot contain commas or semicolons."),
         "user_invalid": "The Books user cannot contain a colon.",
         "password_needed": ("Type the password: the server or user is new, so the saved "
@@ -648,7 +648,7 @@ _SETTINGS_TEMPLATES = {
                             "a123.excellent.ee:1502."),
         "https_only": ("See ühendus kasutab ainult https-i. Sisestage aadress ilma http:// osata, "
                        "näiteks a123.excellent.ee:1502."),
-        "company_invalid": ("Sisestage iga ettevõtte kood üks kord, näiteks 1 või MED. "
+        "company_invalid": ("Sisestage iga ettevõtte kood üks kord ja tühikuteta, näiteks 1 või MED. "
                             "Ettevõtte nimes ei tohi olla koma ega semikoolonit."),
         "user_invalid": "Booksi kasutaja nimes ei tohi olla koolonit.",
         "password_needed": ("Sisestage parool: server või kasutaja on uus, seega "

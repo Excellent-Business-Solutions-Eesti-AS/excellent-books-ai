@@ -322,19 +322,17 @@ def _build_mcp() -> FastMCP:
         options = {"host": env.get("EBMCP_HOST", "127.0.0.1"),
                    "port": int(env.get("EBMCP_PORT", "8005"))}
 
-    if run_mode in ("hosted", "plugin"):
-        from mcp.server.fastmcp.server import Settings
+    from mcp.server.fastmcp.server import Settings
 
-        # FastMCP also looks for .env in the working directory. Its constructor has no
-        # option to disable that source, so override it just while building this instance.
-        settings_config = Settings.model_config
-        Settings.model_config = dict(settings_config, env_file=None)
-        try:
-            return FastMCP("ExcellentBooks", instructions=instructions, **options)
-        finally:
-            Settings.model_config = settings_config
-
-    return FastMCP("ExcellentBooks", instructions=instructions, **options)
+    # FastMCP also looks for .env in the working directory, in every mode; in local mode that is
+    # the connector's own settings file. Its constructor has no option to disable that source,
+    # so override it just while building this instance (tests/test_fastmcp_env_file.py).
+    settings_config = Settings.model_config
+    Settings.model_config = dict(settings_config, env_file=None)
+    try:
+        return FastMCP("ExcellentBooks", instructions=instructions, **options)
+    finally:
+        Settings.model_config = settings_config
 
 
 mcp = _build_mcp()
@@ -3206,7 +3204,41 @@ def _usage_subject(tool, kwargs, result, outcome):
     return value if known and usage.valid_subject(value) else None
 
 
-def _count(tool, outcome, seconds, subject=None):
+def _track_session_usage(select):
+    """Observe the resolved session. A hosted grant can cover several company codes."""
+    @wraps(select)
+    def tracked(*args, **kwargs):
+        live = select(*args, **kwargs)
+        used = _usage_sessions.get()
+        # Local and plugin selection already append the session before returning.
+        if used is not None and (not used or used[-1] is not live):
+            used.append(live)
+        return live
+
+    return tracked
+
+
+session = _track_session_usage(session)
+
+
+def _writes_applied(result):
+    """Confirmed saves, excluding a completed plan's replay. A lost session wraps its outcome."""
+    if not isinstance(result, dict) or result.get("already_applied"):
+        return 0
+    result = result.get("outcome", result)
+    if not isinstance(result, dict) or result.get("already_applied"):
+        return 0
+    saved = [result.get(write_outcome.CREATED), result.get("roles_added")]
+    if any(isinstance(bucket, list) for bucket in saved):
+        return sum(len(bucket) for bucket in saved if isinstance(bucket, list))
+    # Single-document changes and goods receipts have no batch buckets. A receipt
+    # read back with a number was saved even if Books did not OK it.
+    return int(result.get("status") in ("created", "updated", "written")
+               or result.get("posted") is True
+               or (result.get("posted") is False and bool(result.get("document"))))
+
+
+def _count(tool, outcome, seconds, subject=None, result=None):
     try:
         try:
             params = mcp.get_context().session.client_params
@@ -3216,6 +3248,8 @@ def _count(tool, outcome, seconds, subject=None):
         actor = None
         origin = None
         build = None
+        used = _usage_sessions.get()
+        facts = {}
         write = usage.record
         if _hosted():
             from . import hosted
@@ -3237,13 +3271,20 @@ def _count(tool, outcome, seconds, subject=None):
             sessions = _hosted_sessions()
             if grant_id is not None and sessions is not None:
                 origin = sessions.usage_origin(grant_id)
+            if used:
+                facts["company"] = getattr(getattr(used[-1], "cfg", None), "company", None)
+            counts = erp_mod.books_usage.get()
+            if counts is not None and counts.reads:
+                facts.update(books_reads=counts.reads, books_seconds=round(counts.seconds, 3),
+                             records_read=counts.records)
+            if tool == "apply_approved":
+                facts["writes_applied"] = _writes_applied(result)
         else:
-            sessions = _usage_sessions.get()
-            build = getattr(sessions[-1] if sessions else _session, "system_version", None)
+            build = getattr(used[-1] if used else _session, "system_version", None)
         if not isinstance(build, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", build):
             build = None
         write(tool, outcome=outcome, seconds=round(seconds, 3), version=__version__,
-              build=build, client=client, actor=actor, server=origin, subject=subject)
+              build=build, client=client, actor=actor, server=origin, subject=subject, **facts)
     except Exception:
         pass  # A metadata or logging failure cannot replace a tool response.
 
@@ -3259,7 +3300,11 @@ def _counted(tool_fn):
         started = perf_counter()
         outcome = "internal_error"
         subject = None
-        usage_token = _usage_sessions.set([])
+        result = None
+        # Hosted call_tool keeps its counters through result conversion and counting.
+        usage_token = _usage_sessions.set([]) if _hosted_call_outcome.get() is None else None
+        books_token = (erp_mod.books_usage.set(erp_mod.BooksUsage())
+                       if usage_token is not None and _hosted() else None)
         try:
             # Report discovery, product help and opening settings work before Books setup.
             needed = (await asyncio.to_thread(_settings_needed)
@@ -3286,14 +3331,16 @@ def _counted(tool_fn):
             _log_hosted_read_failure(tool_fn.__name__, exc)
             return {"error": "internal_error", "why": "The hosted connector could not finish this read."}
         finally:
-            try:
-                if _hosted_call_outcome.get() is None:
-                    _count(tool_fn.__name__, outcome, perf_counter() - started, subject)
-                else:
-                    _hosted_call_outcome.set(outcome)
-                    _hosted_call_subject.set(subject)
-            finally:
-                _usage_sessions.reset(usage_token)
+            if usage_token is not None:
+                try:
+                    _count(tool_fn.__name__, outcome, perf_counter() - started, subject, result)
+                finally:
+                    if books_token is not None:
+                        erp_mod.books_usage.reset(books_token)
+                    _usage_sessions.reset(usage_token)
+            else:
+                _hosted_call_outcome.set(outcome)
+                _hosted_call_subject.set(subject)
 
     return counted
 
@@ -3385,6 +3432,9 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
         # when the tool body finished successfully.
         token = _hosted_call_outcome.set("invalid_arguments")
         subject_token = _hosted_call_subject.set(None)
+        usage_token = _usage_sessions.set([])
+        books_token = erp_mod.books_usage.set(erp_mod.BooksUsage())
+        result = None
         try:
             tool = mcp_server._tool_manager.get_tool(name)
             try:
@@ -3403,7 +3453,11 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
             subject = _hosted_call_subject.get()
             _hosted_call_outcome.reset(token)
             _hosted_call_subject.reset(subject_token)
-            _count(name, outcome, perf_counter() - started, subject)
+            try:
+                _count(name, outcome, perf_counter() - started, subject, result)
+            finally:
+                erp_mod.books_usage.reset(books_token)
+                _usage_sessions.reset(usage_token)
 
 
 def _configure_stdio_tool_calls(mcp_server) -> None:

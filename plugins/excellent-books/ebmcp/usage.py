@@ -13,8 +13,9 @@ from urllib.parse import urlsplit
 
 from . import audit, config
 
-FIELDS = ("at", "tool", "outcome", "seconds", "version", "build", "client", "actor", "server",
-          "subject")
+_HOSTED_FIELDS = ("actor", "server", "subject", "company", "books_reads", "books_seconds",
+                  "records_read", "writes_applied")
+FIELDS = ("at", "tool", "outcome", "seconds", "version", "build", "client", *_HOSTED_FIELDS)
 _MAX_TEXT = 128
 _HOST_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
 _ORIGIN = re.compile(rf"https?://(?:{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?|\[[0-9a-fA-F:.]+\])"
@@ -108,6 +109,14 @@ def valid_subject(value) -> bool:
     return isinstance(value, str) and len(value) <= _MAX_TEXT and bool(_SUBJECT.fullmatch(value))
 
 
+def valid_company(value) -> bool:
+    """Only an already resolved Books code, without trimming or changing it."""
+    try:
+        return type(value) is str and config._company_code(value) == value
+    except config.ConfigError:
+        return False
+
+
 def valid_server_origin(value) -> bool:
     """Check the shape of an already checked Books origin, without resolving its host."""
     if not isinstance(value, str) or len(value) > _MAX_TEXT or not _ORIGIN.fullmatch(value):
@@ -140,14 +149,21 @@ def _entry(tool: str, facts: dict) -> dict:
     """Every field but the time, which `_encode` adds."""
     facts = dict(facts, tool=tool)
     facts.pop("at", None)
-    if ("actor" in facts or "server" in facts) and config.mode() != "hosted":
-        facts.pop("actor", None)
-        facts.pop("server", None)
-    elif "server" in facts and not valid_server_origin(facts["server"]):
+    if config.mode() != "hosted":
+        for field in _HOSTED_FIELDS:
+            facts.pop(field, None)
+    if "server" in facts and not valid_server_origin(facts["server"]):
         del facts["server"]
-    # Hosted only, like actor and server: a local log stays on the customer's computer.
-    if "subject" in facts and (config.mode() != "hosted" or not valid_subject(facts["subject"])):
+    if "subject" in facts and not valid_subject(facts["subject"]):
         del facts["subject"]
+    if "company" in facts and not valid_company(facts["company"]):
+        del facts["company"]
+    if tool != "apply_approved":
+        facts.pop("writes_applied", None)
+    for field in ("books_reads", "books_seconds", "records_read", "writes_applied"):
+        value = facts.get(field)
+        if not (type(value) is int or field == "books_seconds" and type(value) is float) or value < 0:
+            facts.pop(field, None)
     return {field: facts[field] for field in FIELDS if _short_scalar(facts.get(field))}
 
 

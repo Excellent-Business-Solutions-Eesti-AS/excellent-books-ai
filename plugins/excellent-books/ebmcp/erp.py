@@ -393,6 +393,48 @@ _OPENER = urllib.request.build_opener(_SameOriginRedirects, _SendCheck)
 
 
 @dataclass
+class BooksUsage:
+    """Shared with this tool's worker thread. Never retain a request or reply."""
+    reads: int = 0
+    seconds: float = 0.0
+    records: int = 0
+
+
+books_usage: ContextVar[BooksUsage | None] = ContextVar("books_usage", default=None)
+# Only register elements, never the <data> envelope, lines or links in report output.
+_RECORD_URL = re.compile(rb"""<[A-Za-z]\w*(?:Vc|Block)(?=\s)[^<>]*?\surl\s*=\s*['"]/api/""")
+
+
+def _books_io(*, request=None, timeout=None, response=None, records=False):
+    """Time the opener and the existing body read separately, including failed attempts."""
+    counts = books_usage.get()
+    try:
+        started = time.perf_counter() if counts is not None else None
+    except Exception:
+        counts = None
+    body = None
+    try:
+        if request is not None:
+            return _OPENER.open(request, timeout=timeout)
+        body = response.read()
+        return body
+    except (SignInAgain, NotSent):
+        counts = None  # The last pre-send check stopped dispatch.
+        raise
+    finally:
+        if counts is not None:
+            try:
+                counts.seconds += time.perf_counter() - started
+                if request is not None:
+                    # urllib follows redirects inside open(), tracking visits on the first request.
+                    counts.reads += 1 + sum(getattr(request, "redirect_dict", {}).values())
+                if records and body:
+                    counts.records += sum(1 for _ in _RECORD_URL.finditer(body))
+            except Exception:
+                pass  # Counting must never replace a reply or a transport exception.
+
+
+@dataclass
 class Response:
     status: int
     body: bytes
@@ -491,7 +533,7 @@ def _inspect_unauthorized(exc: urllib.error.HTTPError) -> tuple[bytes, bool]:
     """Read a 401 once. An unreadable body leaves the ordinary auth retry available."""
     try:
         with exc:
-            body = exc.read()
+            body = _books_io(response=exc)
     except (OSError, HTTPException):
         body = b""
     return body, b"no access to company" in body.lower()
@@ -585,14 +627,14 @@ class Session:
             budget = desktop_write_budget.get()
             timeout = (budget.request_timeout(self.timeout) if budget
                        else desktop_read_timeout(self.timeout))
-            response = _OPENER.open(request, timeout=timeout)
+            response = _books_io(request=request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             error_body = None
             if exc.code == 401:
                 error_body, company_denied = _inspect_unauthorized(exc)
                 if company_denied:
                     raise CompanyAccessError(self.cfg.company) from None
-            if exc.code == 405 and _API_OFF.fullmatch(exc.read().decode("utf-8", "replace")):
+            if exc.code == 405 and _API_OFF.fullmatch(_books_io(response=exc).decode("utf-8", "replace")):
                 raise RestApiNotAllowed(REST_API_NOT_ALLOWED) from None
             if withholds_books_wording():
                 # Plugin mode keeps the status only: Books' reason phrase can echo the
@@ -612,7 +654,8 @@ class Session:
             for header, value in response.getheaders():
                 if header.lower() == "set-cookie" and "HSESSION=" in value:
                     self.cookie = value.split("HSESSION=", 1)[1].split(";", 1)[0]
-            self.system_version = data_attrs(response.read()).get("systemversion") or None
+            attrs = data_attrs(_books_io(response=response, records=True))
+            self.system_version = attrs.get("systemversion") or None
         if not self.cookie:
             raise ErpError("login did not return an HSESSION cookie")
 
@@ -904,8 +947,9 @@ class Session:
             started = time.time()
             try:
                 try:
-                    with _OPENER.open(req, timeout=request_timeout) as r:
-                        return Response(r.status, r.read(), time.time() - started,
+                    with _books_io(request=req, timeout=request_timeout) as r:
+                        return Response(r.status, _books_io(response=r, records=not web and method == "GET"),
+                                        time.time() - started,
                                         r.headers.get("Content-Type", ""), resent=attempt > 1)
                 except urllib.error.HTTPError as exc:
                     error_body = None
@@ -950,7 +994,7 @@ class Session:
                                            "write was sent. Check in Books before trying again.") from None
                         continue
                     if error_body is None:
-                        error_body = exc.read()
+                        error_body = _books_io(response=exc)
                     return Response(exc.code, error_body, time.time() - started,
                                     exc.headers.get("Content-Type", "") if exc.headers else "",
                                     resent=attempt > 1)
@@ -1286,12 +1330,13 @@ class MyStandardSession(HostedSession):
         request.add_header("Authorization", "Bearer " + token)
         try:
             try:
-                with _OPENER.open(request, timeout=desktop_read_timeout(self.timeout)) as response:
+                with _books_io(request=request, timeout=desktop_read_timeout(self.timeout)) as response:
                     cookie = None
                     for header, value in response.getheaders():
                         if header.lower() == "set-cookie" and "HSESSION=" in value:
                             cookie = value.split("HSESSION=", 1)[1].split(";", 1)[0]
-                    version = data_attrs(response.read()).get("systemversion") or None
+                    attrs = data_attrs(_books_io(response=response, records=True))
+                    version = attrs.get("systemversion") or None
             except urllib.error.HTTPError as exc:
                 if exc.code == 401:
                     _, company_denied = _inspect_unauthorized(exc)
@@ -1302,7 +1347,7 @@ class MyStandardSession(HostedSession):
                     with exc:
                         if exc.code == 403:
                             return False
-                        if exc.code == 405 and _API_OFF.fullmatch(exc.read().decode("utf-8", "replace")):
+                        if exc.code == 405 and _API_OFF.fullmatch(_books_io(response=exc).decode("utf-8", "replace")):
                             error = RestApiNotAllowed(REST_API_NOT_ALLOWED)
                         else:
                             error = _hosted_transport_error(exc)

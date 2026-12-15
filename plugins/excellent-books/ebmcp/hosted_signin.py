@@ -397,6 +397,25 @@ def _company_in_address(raw: str) -> str:
         return ""
 
 
+def _origin_without_invalid_company(raw: str, env) -> str:
+    """Return the checked origin only if removing a bad company code fixes the address."""
+    try:
+        path = urlsplit(raw.strip()).path.rstrip("/")
+    except ValueError:
+        return ""
+    found = config._API_COMPANY_PATH.search(path)
+    if not found:
+        return ""
+    try:
+        config._decode_company_code(found[1])
+    except ValueError:
+        try:
+            return hosted.check_destination(raw.strip().rstrip("/").removesuffix(found[0]), env)
+        except hosted.NotAllowed:
+            return ""
+    return ""
+
+
 def _untouched(rows) -> bool:
     """True while the company rows are the form's own default: company 1, no name."""
     typed = [((number or "").strip(), (name or "").strip()) for number, name in rows]
@@ -533,6 +552,8 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
                     # An address with a login, a query or a fragment is never drawn back: it may
                     # hold a password or a token (as the local page does; Astra 2026-11-28, B3).
                     form = replace(form, server="")
+                elif origin := _origin_without_invalid_company(form.server, env):
+                    return page(language, replace(form, server=origin), "signin_company_invalid", 400)
                 return page(language, form, "signin_address_refused", 400)
             # Only the checked origin goes on: the pasted text may carry a private path (B3).
             named = _company_in_address(form.server)
