@@ -26,7 +26,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import privacy
-from .config import (GDPR_KEY, HR_KEY, PROJECT_ROOT, _said_yes, consent_given,
+from .config import (GDPR_KEY, PROJECT_ROOT, consent_given,
                      consent_text_id, local_consent_state, read_env_file)
 
 TEMPLATE = """# Written by `python -m ebmcp.setup`. Keep this file on your own computer.
@@ -45,7 +45,7 @@ EBMCP_PASSWORD={password}
 EBMCP_ALLOW_OPEN=1
 
 # Writing starts off. With writing on, the AI can prepare changes in supported registers,
-# including invoices and draft supplier payments. Order supplier payments in Excellent Books.
+# including invoices and draft supplier payments. Order supplier or personnel payments in Excellent Books.
 # Applying a preview requires your approval.
 # Restart to list the write tools. Claude Code can run commands on this computer, so with
 # Claude Code, leave writing off.
@@ -61,14 +61,6 @@ CONSENT = """
 # GDPR: {verdict} in setup on {date} - answers may carry personal data to the AI you connect.
 EBMCP_GDPR_CONSENT={word}
 EBMCP_GDPR_TEXT={text_id}
-"""
-
-# HR and payroll: the person answers yes or no after reading the warnings; only yes opens them.
-HR_CONSENT = """
-# HR and payroll data: {verdict} in setup on {date}, after the data protection, GDPR and
-# EU AI Act warnings. Only yes switches them on.
-EBMCP_HR_CONSENT={word}
-EBMCP_HR_TEXT={text_id}
 """
 
 
@@ -284,16 +276,18 @@ def _bold(text: str) -> str:
     return text
 
 
-def _show(title: str, intro: str, points=()) -> None:
-    """A consent text as a person reads it: a title, wrapped paragraphs, one warning per block."""
+def _show(title: str, intro: str) -> None:
     print("\n" + _bold(title))
     print("-" * len(title) + "\n")
-    for paragraph in intro.split("\n\n"):    # the GDPR text has paragraphs (Task 50)
-        print(textwrap.fill(paragraph, WIDTH, initial_indent="  ", subsequent_indent="  ") + "\n")
-    for n, (head, body) in enumerate(points, 1):
-        print("  " + _bold("%d. %s" % (n, head)))
-        print(textwrap.fill(body[:1].upper() + body[1:], WIDTH,
-                            initial_indent="     ", subsequent_indent="     ") + "\n")
+    for block in intro.split("\n\n"):
+        if block.startswith("## "):
+            print("  " + _bold(block[3:]))
+        elif block.startswith("- "):
+            for item in block.splitlines():
+                print(textwrap.fill(item, WIDTH, initial_indent="  ", subsequent_indent="    "))
+        else:
+            print(textwrap.fill(block, WIDTH, initial_indent="  ", subsequent_indent="  "))
+        print()
 
 
 def _consent() -> str:
@@ -304,29 +298,6 @@ def _consent() -> str:
     return CONSENT.format(verdict="accepted" if yes else "declined",
                           date=datetime.date.today().isoformat(), word="yes" if yes else "no",
                           text_id=consent_text_id("gdpr"))
-
-
-def _hr_consent(gdpr_lines: str = "EBMCP_GDPR_CONSENT=yes") -> str:
-    """Shows the HR and payroll warnings, asks, and returns the `.env` lines. Not asked when the
-    GDPR consent was declined: nothing is read then, HR included, and no line is written, which
-    leaves HR off. No default: the question repeats until the answer is yes or no."""
-    import datetime
-    if "EBMCP_GDPR_CONSENT=yes" not in gdpr_lines:
-        return ""
-    _show("HR and payroll data", privacy.HR_CONSENT_INTRO, privacy.HR_POINTS)
-    try:
-        answer = input("Switch on HR and payroll data? Type yes or no.\n> ").strip()
-        while not answer:
-            answer = input("Type yes or no.\n> ").strip()
-    except (KeyboardInterrupt, EOFError):
-        # Ctrl+C here must not lose the answers given before it: HR simply stays off.
-        print("\nNo answer: HR and payroll data stay off. Switch them on later with:"
-              "  python -m ebmcp.setup --hr-consent")
-        answer = "no"
-    yes = _said_yes(answer)
-    return HR_CONSENT.format(verdict="switched on" if yes else "switched off",
-                             date=datetime.date.today().isoformat(), word="yes" if yes else "no",
-                             text_id=consent_text_id("hr"))
 
 
 def _replace_consent(raw: bytes, key: str, lines: str) -> bytes:
@@ -352,33 +323,25 @@ def _replace_consent(raw: bytes, key: str, lines: str) -> bytes:
     return bom + b"".join(kept)
 
 
-def _add_consent(target: Path, key: str = GDPR_KEY) -> int:
-    """`--consent` / `--hr-consent`: record the decision in an existing `.env`, nothing else
-    rewritten."""
-    is_gdpr = key == GDPR_KEY
-    flag = "--consent" if is_gdpr else "--hr-consent"
+def _add_consent(target: Path) -> int:
+    """Record GDPR consent in an existing settings file."""
     if not target.exists():
-        print("%s does not exist yet. Run this command without %s first." % (target, flag))
+        print("%s does not exist yet. Run this command without --consent first." % target)
         return 1
     try:
         gdpr = local_consent_state("gdpr", read_env_file(target)) == "given"
     except OSError:                 # unreadable: the write below says what to do
         gdpr = False
-    if not is_gdpr and not gdpr:
-        print("Accept the GDPR text first, with:  python -m ebmcp.setup --consent\n"
-              "HR and payroll data come after it. Nothing was changed.")
-        return 1
-    if is_gdpr and gdpr:
+    if gdpr:
         print("GDPR is already accepted for %s. Nothing was changed." % target)
         return 0
-    # HR is a switch both ways: the answer is recorded whichever it is.
-    lines = _consent() if is_gdpr else _hr_consent()
-    if is_gdpr and "%s=yes" % key not in lines:
+    lines = _consent()
+    if "%s=yes" % GDPR_KEY not in lines:
         print("Nothing was changed. The connector refuses to read the ERP until this is accepted.")
         return 1
     _writable(target)
     try:
-        target.write_bytes(_replace_consent(target.read_bytes(), key, lines))
+        target.write_bytes(_replace_consent(target.read_bytes(), GDPR_KEY, lines))
     except PermissionError:
         print("%s could not be written. Give your own account write access and run this again:\n"
               "    icacls \"%s\" /grant:r \"%s:(R,W)\""
@@ -398,8 +361,6 @@ def main(argv=None) -> int:
     target = PROJECT_ROOT / ".env"
     if "--consent" in argv:
         return _add_consent(target)
-    if "--hr-consent" in argv:
-        return _add_consent(target, HR_KEY)
 
     if target.exists() and not force:
         print("%s already exists.\n" % target)
@@ -421,7 +382,6 @@ def main(argv=None) -> int:
         password = getpass.getpass("That user's password (not shown as you type)\n> ")
 
     consent = _consent()
-    consent += _hr_consent(consent)
     try:
         _save_settings(target, TEMPLATE.format(api_base=api_base.rstrip("/"), user=user,
                                                password=password, consent=consent), force=force)

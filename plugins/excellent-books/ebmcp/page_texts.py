@@ -7,7 +7,6 @@ Teie (Task 53; buttons stay one-word commands); Kaupo reads it before release.
 
 from . import apps as _apps
 from . import claims as _claims
-from . import privacy as _privacy
 
 DEFAULT_LANGUAGE = "en"
 
@@ -78,7 +77,7 @@ _HOSTED_EN = {
                        "the assistant to prepare the change again.",
     "hosted_audit_unavailable": "The write audit is unavailable. Ask the assistant to prepare "
                                 "this change again before approving it.",
-    "hosted_audit_notice": "Excellent keeps a write audit trail for up to 90 days, including the "
+    "hosted_audit_notice": "Excellent keeps a write audit trail for about 90 days, including the "
                            "document number. The preview stays in memory.",
 }
 
@@ -127,7 +126,7 @@ _HOSTED_ET = {
     "hosted_audit_unavailable": "Salvestatud muudatuste auditijälg ei ole kättesaadav. Enne "
                                 "kinnitamist paluge tehisintellektil see muudatus uuesti ette "
                                 "valmistada.",
-    "hosted_audit_notice": "Excellent hoiab salvestatud muudatuste auditijälge kuni 90 päeva, "
+    "hosted_audit_notice": "Excellent hoiab salvestatud muudatuste auditijälge umbes 90 päeva, "
                            "koos dokumendi numbriga. Eelvaadet hoitakse mälus.",
 }
 
@@ -227,8 +226,8 @@ TEXTS = {
                          "MyStandard; this page never asks for a Books password."),
         "signin_client": "Sign-in requested by {client}.",
         "signin_client_unnamed": "an AI app",
+        "signin_gdpr_scroll": "Scroll in the box to read the full text.",
         "signin_gdpr_tick": "I agree to share personal data with my AI service",
-        "signin_hr_tick": "I also agree to share HR and payroll data with my AI service",
         "signin_writes_tick": "The AI may prepare changes. Each change waits for my approval",
         "signin_chat_tick": "Approve changes in the chat",
         "signin_chat_help": _claims.CHAT_APPROVAL,
@@ -264,17 +263,6 @@ TEXTS = {
         "signin_busy": "Sign-in is busy. Please try again later.",
         "signin_in_progress": "Sign-in is already in progress.",
         "signin_unavailable": "Sign-in is unavailable right now. Please try again later.",
-        # The consent page (Task 27). The four HR points come from privacy.HR_POINTS below.
-        "consent_title_hr": "HR and payroll data",
-        "consent_hr_intro": ("This AI connection reads HR and payroll data only if you say yes "
-                             "here. Read these four points first."),
-        "consent_on": "Consent is on.",
-        "consent_off": "Consent is off.",
-        "consent_switch_on": "Switch on",
-        "consent_switch_off": "Switch off",
-        "consent_not_now": "Not now",
-        "consent_close": "You can close this window.",
-        "consent_error": "The consent could not be saved or read. Reload this page to see its state.",
     },
     "et": {
         "title": "Vaadake muudatus enne salvestamist üle",
@@ -370,9 +358,8 @@ TEXTS = {
                          "MyStandardiga. Sellel lehel ei küsita Teie Booksi parooli."),
         "signin_client": "Sisselogimise algatas {client}.",
         "signin_client_unnamed": "tehisintellekti rakendus",
+        "signin_gdpr_scroll": "Kogu teksti lugemiseks kerige kasti sisu.",
         "signin_gdpr_tick": "Nõustun isikuandmete jagamisega oma tehisintellekti teenusega",
-        "signin_hr_tick": "Nõustun ka personali- ja palgaandmete jagamisega oma "
-                          "tehisintellekti teenusega",
         "signin_writes_tick": ("Luban tehisintellekti teenusel muudatusi ette valmistada. "
                                "Iga muudatus ootab minu kinnitust"),
         "signin_chat_tick": "Luban muudatusi vestluses kinnitada",
@@ -409,51 +396,8 @@ TEXTS = {
         "signin_busy": "Server on praegu hõivatud. Palun proovige hiljem uuesti.",
         "signin_in_progress": "Sisselogimine on juba pooleli.",
         "signin_unavailable": "Sisselogimine ei ole praegu saadaval. Palun proovige hiljem uuesti.",
-        # Checked with the Estonian NLP spell-checker 2026-11-18 (only the product name flagged);
-        # Kaupo reviews it in Task 53.
-        "consent_title_hr": "Personali- ja palgaandmed",
-        "consent_hr_intro": ("See tehisintellekti ühendus loeb personali- ja palgaandmeid ainult "
-                             "siis, kui Te siin nõustute. Palun lugege enne läbi need neli punkti."),
-        "consent_hr_1_head": "Andmekaitse",
-        "consent_hr_1_body": (
-            "personali- ja palgaandmetega vastustes on töötajate isikuandmed: nimed, isikukoodid, "
-            "töötasud, pangakontod ja puudumised. Haigusleht ja muud puudumised võivad olla "
-            "terviseandmed ehk isikuandmete eriliik isikuandmete kaitse üldmääruse artikli 9 "
-            "tähenduses."),
-        "consent_hr_2_head": "Isikuandmete kaitse üldmäärus",
-        "consent_hr_2_body": (
-            "need andmed saadetakse tehisintellekti teenusele, millega see ühendus on seotud. "
-            "Vastutav töötleja on Teie ettevõte: selleks on vaja õiguslikku alust "
-            "(terviseandmete puhul ka artikli 9 lõikes 2 nimetatud erandit) ja lepingut selle "
-            "teenusega. Kontrollige, kus teenus andmeid töötleb, ja saatke ainult seda, mida "
-            "küsimus vajab."),
-        "consent_hr_3_head": "ELi tehisintellekti määrus",
-        "consent_hr_3_body": (
-            "kui tehisintellekti abil tehakse või toetatakse otsuseid töölevõtmise, edutamise, "
-            "töölt vabastamise, töötasu või muude töötingimuste kohta, jagatakse ülesandeid "
-            "käitumise või isikuomaduste järgi või hinnatakse töötajate tööd, võib see olla ELi "
-            "tehisintellekti määruse III lisa järgi suure riskiga kasutus, millega kaasnevad Teie "
-            "ettevõttele kohustused. Ärge tehke sellist otsust nende vastuste põhjal enne, kui "
-            "inimene on selle üle vaadanud."),
-        "consent_hr_4_head": "Täpsus",
-        "consent_hr_4_body": ("tehisintellekt võib eksida. Kontrollige andmed Excellent Booksis "
-                              "üle enne, kui nende põhjal midagi otsustate."),
-        "consent_on": "Nõusolek on antud.",
-        "consent_off": "Nõusolekut ei ole antud.",
-        "consent_switch_on": "Lülita sisse",
-        "consent_switch_off": "Lülita välja",
-        "consent_not_now": "Mitte praegu",
-        "consent_close": "Võite selle akna sulgeda.",
-        "consent_error": ("Nõusolekut ei õnnestunud salvestada ega lugeda. Laadige leht uuesti, "
-                          "et näha nõusoleku olekut."),
     },
 }
-
-# The English HR points have one source: the warnings every HR answer carries.
-for _n, (_head, _body) in enumerate(_privacy.HR_POINTS, 1):
-    TEXTS["en"]["consent_hr_%d_head" % _n] = _head
-    TEXTS["en"]["consent_hr_%d_body" % _n] = _body
-del _n, _head, _body
 
 
 # The Connect Excellent Books page in plugin mode (slice 3). The Estonian strings were

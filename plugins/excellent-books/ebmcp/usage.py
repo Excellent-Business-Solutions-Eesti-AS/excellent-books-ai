@@ -1,9 +1,11 @@
 """Local, counts-only JSON lines for MCP tool usage."""
 
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -195,6 +197,80 @@ def record(tool: str, **facts) -> None:
         pass
 
 
+DAILY_COUNTS = ("calls", "ok_calls", "books_reads", "books_seconds", "records_read", "writes_applied")
+
+
+def valid_count(field, value):
+    return (type(value) is int and 0 <= value < 2**64
+            or field == "books_seconds" and type(value) is float and 0 <= value < math.inf)
+
+
+def _daily_totals(path, first_open_day, finished):
+    totals = defaultdict(Counter)
+    for candidate in audit.log_paths(path):
+        try:
+            source = candidate.open("rb")
+        except FileNotFoundError:
+            continue
+        with source:
+            for line in source:
+                try:
+                    row = json.loads(line)
+                    at = datetime.fromisoformat(row["at"])
+                    if at.tzinfo is None:
+                        continue
+                    day = at.astimezone(timezone.utc).date().isoformat()
+                    if day >= first_open_day or day in finished:
+                        continue
+                    server, company = row["server"], row.get("company")
+                    if not valid_server_origin(server) or (company is not None and not valid_company(company)):
+                        continue
+                    tool = row["tool"]
+                    if not isinstance(tool, str) or not tool or tool.startswith("hosted_plan_"):
+                        continue
+                    counts = {field: row.get(field, 0) for field in DAILY_COUNTS[2:]}
+                    if not all(valid_count(k, v) for k, v in counts.items()):
+                        continue
+                    counts.update(calls=1, ok_calls=int(row.get("outcome") == "ok"))
+                    totals[day, server, company].update(counts)
+                except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+                    continue
+    return totals
+
+
+def _save_daily(path: Path, now: datetime) -> None:
+    daily = path.with_name("usage-daily.jsonl")
+    try:
+        previous = daily.read_bytes()
+    except FileNotFoundError:
+        previous = b""
+    finished = {json.loads(line)["date"] for line in previous.splitlines()}
+    # Leave an hour for late usage lines before closing a UTC day permanently.
+    first_open_day = (now.astimezone(timezone.utc) - timedelta(hours=1)).date()
+    totals = _daily_totals(path, first_open_day.isoformat(), finished)
+    if not totals:
+        return
+
+    # Publish all companies together. A partial append could mark an incomplete day finished.
+    temporary = daily.with_suffix(".jsonl.tmp")
+    temporary.unlink(missing_ok=True)
+    try:
+        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            out.write(previous)
+            if previous and not previous.endswith(b"\n"):
+                out.write(b"\n")
+            for day, server, company in sorted(totals, key=lambda k: (k[0], k[1], k[2] or "")):
+                counts = totals[day, server, company]
+                row = dict(date=day, server=server, company=company, **counts)
+                out.write((json.dumps(row, allow_nan=False) + "\n").encode())
+            out.flush()
+            os.fsync(out.fileno())
+        temporary.replace(daily)
+        audit._fsync_dir(daily.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def prune(now: datetime) -> int:
     """Remove hosted usage lines older than RETENTION_DAYS, backups included (hosted.py runs it at
     start and daily). Local and plugin mode leave the customer's own usage log alone."""
@@ -202,7 +278,14 @@ def prune(now: datetime) -> int:
         if config.mode() == "hosted":
             cutoff = now - timedelta(days=RETENTION_DAYS)
             with _lock:
-                return audit.prune_files(_path(), cutoff)
+                path = _path()
+                try:
+                    _save_daily(path, now)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        "Daily usage totals failed (%s). Usage cleanup skipped.", type(exc).__name__)
+                    return 0
+                return audit.prune_files(path, cutoff)
     except (OSError, config.ConfigError):
         pass
     return 0

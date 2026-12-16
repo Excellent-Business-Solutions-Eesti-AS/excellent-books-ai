@@ -802,10 +802,8 @@ def _is_chat(word: str, run_mode: str) -> bool:
 
 
 GDPR_KEY = "EBMCP_GDPR_CONSENT"
-HR_KEY = "EBMCP_HR_CONSENT"
 # A missing text ID means the wording in force before text IDs shipped. Keep these fixed.
 LEGACY_GDPR_TEXT_ID = "5a5e1185f1088e83"
-LEGACY_HR_TEXT_ID = "ea0d9f2ba45ce97b"
 
 
 def consent_text_id(kind: str) -> str:
@@ -813,45 +811,22 @@ def consent_text_id(kind: str) -> str:
     # would otherwise be a cycle (Task 50).
     from . import privacy
 
-    text = privacy.GDPR_TEXT if kind == "gdpr" else privacy.HR_CONSENT_TEXT
-    return sha256(text.encode("utf-8")).hexdigest()[:16]
+    if kind != "gdpr":
+        raise ValueError("Unknown consent kind")
+    return sha256(privacy.GDPR_TEXT.encode("utf-8")).hexdigest()[:16]
 
 
 def local_consent_state(kind: str, values: dict) -> str:
-    key, text_key, legacy, accepted = (
-        (GDPR_KEY, "EBMCP_GDPR_TEXT", LEGACY_GDPR_TEXT_ID, consent_given)
-        if kind == "gdpr" else (HR_KEY, "EBMCP_HR_TEXT", LEGACY_HR_TEXT_ID, _said_yes)
-    )
+    if kind != "gdpr":
+        return "off"
+    text_key = "EBMCP_GDPR_TEXT"
     # A blank decision in the environment falls back to the file, as for every other key (reask
     # review S3); a text id set in the environment wins even when blank (it then proves nothing).
-    if not accepted(os.environ.get(key) or values.get(key)):
+    if not consent_given(os.environ.get(GDPR_KEY) or values.get(GDPR_KEY)):
         return "off"
-    text_id = os.environ.get(text_key, values.get(text_key, legacy))
+    text_id = os.environ.get(text_key, values.get(text_key, LEGACY_GDPR_TEXT_ID))
     text_id = str(text_id or "").split("#", 1)[0].strip()   # a hand-added comment (review N1)
     return "given" if text_id == consent_text_id(kind) else "stale"
-
-
-def local_hr_consent_state(env_file: Path | None = None) -> str:
-    path = ENV_FILE if env_file is None else env_file
-    return local_consent_state("hr", read_env_file(path))
-
-
-def hr_enabled(env_file: Path | None = None, *, connection: str | None = None) -> bool:
-    """Read the user's HR decision on every call. Plugin mode records it per Books connection."""
-    if mode() == "hosted":
-        # Never the process's settings (Task 41 review M1): the person's own tick at sign-in,
-        # read from their connection by server._hr_gate (Task 42).
-        return False
-    if stdio_mode():
-        from . import consent
-
-        try:
-            if connection is None:
-                connection = consent.key(Config.from_env(None))
-            return consent.given("hr", connection)
-        except (ConfigError, KeyError):
-            return False
-    return local_hr_consent_state(env_file) == "given"
 
 
 # Where the report catalogue comes from (ebmcp/remote_catalog.py). Only https:// is fetched; a
@@ -1059,9 +1034,6 @@ class Snapshot:
     chat_on: bool = False
     # False when the read failed before the switch was known: "unreadable", not "switched off".
     writes_known: bool = True
-    # Local (ZIP) only: the HR decision from the same `.env` read, local_consent_state's word
-    # (Astra recheck of ddce18b, MUST 1). "" where the mode keeps it elsewhere.
-    hr_state: str = ""
 
 
 def read_snapshot() -> Snapshot:
@@ -1073,7 +1045,6 @@ def read_snapshot() -> Snapshot:
     try:
         run_mode = mode()
         plugin = run_mode == "plugin"
-        hr_state = ""
         chat_on = False
         if plugin:
             _plugin_start()
@@ -1086,7 +1057,6 @@ def read_snapshot() -> Snapshot:
         else:
             values = read_env_file(ENV_FILE)
             writes = _said_yes(os.environ.get(WRITES_KEY) or values.get(WRITES_KEY, ""))
-            hr_state = local_consent_state("hr", values)
     except Exception as exc:
         return Snapshot(None, False, exc, writes_known=False)
     word = values.get(APPROVE_IN_KEY, "") if plugin else ""
@@ -1094,8 +1064,8 @@ def read_snapshot() -> Snapshot:
         cfg = (Config._from_plugin_settings(values) if plugin
                else Config.from_env(ENV_FILE, file_values=values))
     except Exception as exc:
-        return Snapshot(None, writes, exc, approve_word=word, hr_state=hr_state, chat_on=chat_on)
-    return Snapshot(cfg, writes, approve_word=word, hr_state=hr_state, chat_on=chat_on)
+        return Snapshot(None, writes, exc, approve_word=word, chat_on=chat_on)
+    return Snapshot(cfg, writes, approve_word=word, chat_on=chat_on)
 
 
 def connection_id(cfg: Config, user_code: Optional[str] = None) -> str:
@@ -1127,7 +1097,7 @@ def connection_id(cfg: Config, user_code: Optional[str] = None) -> str:
 
 
 def consent_id(cfg: Config) -> str:
-    """Identify the Books server and login for personal data and HR consent."""
+    """Identify the Books server and login for personal data consent."""
     user = cfg.user.casefold()
     if not user.strip():
         raise ConfigError("A connection needs a Books user; none was given.")

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import datetime
 import re
+import time
 from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
@@ -41,10 +42,20 @@ from typing import Optional
 import yaml
 
 from . import config, control, money, privacy, register_fields, remote_catalog, reports
-from .erp import (CompanyAccessError, _elements, data_attrs, iter_record_lines, list_lines,
-                  list_records, records_with_lines)
+from .erp import (CompanyAccessError, HTTPException, MyStandardUnavailable, _elements, data_attrs,
+                  desktop_read_remaining, iter_record_lines, list_lines, list_records,
+                  records_with_lines)
 
 READ_CAP = 5000
+# A total, group or count rule over more records than one read holds goes on reading from the
+# last key it reached, for about this long (ESTSTD-2042). Measured on pkorea 2026-12-11: one
+# 5,001-record read takes 0.6-4 s, so a million records would take minutes.
+PAGE_BUDGET = 60.0
+HOSTED_PAGE_BUDGET = 25.0
+# In the plugin, the read stops this long before Claude Desktop's own end of the call, to shape
+# the answer (approval.DESKTOP_CALL_BUDGET_SECONDS).
+PLUGIN_ANSWER_SECONDS = 5.0
+_now = time.monotonic
 # Registers that grow without end are read only with a range on one of their keys (Kaupo,
 # 2026-12-04: "dont GET all ActVc records"; keys measured on pkorea 1377).
 NEEDS_RANGE = {"ActVc": ("TransDate", "CUCode", "ActType", "PRCode", "SerNr")}
@@ -672,6 +683,171 @@ def _name_groups(groups: list, rows: list, group_by: str, field: str,
             group["name"] = names.most_common(1)[0][0]
 
 
+class _PageReads:
+    """Share one deadline across register reads, including an optional earlier-invoice count."""
+
+    def __init__(self, session, started: float):
+        self.session = session
+        self.seconds = HOSTED_PAGE_BUDGET if config.mode() == "hosted" else PAGE_BUDGET
+        self.deadline = started + self.seconds
+        self.desktop_left = desktop_read_remaining.get()
+
+    def remaining(self) -> float:
+        left = self.deadline - _now()
+        if self.desktop_left:
+            left = min(left, self.desktop_left() - PLUGIN_ANSWER_SECONDS)
+        return left
+
+    def rest_get(self, path: str, *, timeout: float, **params):
+        left = self.remaining()
+        if left <= 0:
+            raise TimeoutError("The register read budget expired.")
+        # The transport rechecks this before dispatch, including on login and retries.
+        token = desktop_read_remaining.set(self.remaining)
+        try:
+            return self.session.rest_get(path, timeout=min(timeout, left), **params)
+        finally:
+            desktop_read_remaining.reset(token)
+
+
+def _record_ids(body, register: str) -> list:
+    """Each record's own address (`url='/api/1/IVVc/1001'`), in the order `_elements` reads
+    them. A missing address cannot identify a record across two overlapping reads."""
+    text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body)
+    found = re.finditer(r"<%s\b([^>]*)>(.*?)</%s>" % (re.escape(register), re.escape(register)),
+                        text, flags=re.S)
+    return [url.group(1) if (url := re.search(r"\burl=['\"]([^'\"]*)['\"]", m.group(1)))
+            else None for m in found]
+
+
+def _span_end(span: str) -> str:
+    """The upper end of a span: "" for an open end or no span at all."""
+    low, sep, high = str(span or "").partition(":")
+    return high.strip() if sep else low.strip()
+
+
+def _after_key_range(register: str, sort: str, value: str, end: str) -> Optional[str]:
+    """Dates have a known successor. Books' text collation does not."""
+    if not sort.casefold().endswith("date") or not _ISO_DATE.fullmatch(value):
+        return None
+    try:
+        following = (datetime.date.fromisoformat(value) + datetime.timedelta(days=1)).isoformat()
+    except (ValueError, OverflowError):
+        return None
+    span = f"{following}:{end}"
+    if (end and following > end) or guessed_start(sort, span, register):
+        return None
+    return span
+
+
+def _read_on(reader, register: str, params: dict, first, sort: str, span: str, cap: int,
+             timeout: Optional[float], by_line: bool, header_only) -> dict:
+    """Every record of a read past `cap`, from the last key each read reached (ESTSTD-2042).
+
+    Each further read asks `range=<last key>:<end of the span>`. The range includes the last
+    key, so the records already read at the edge are dropped by their own address. A key value
+    that holds more records than one read cannot be passed; the reading stops there, as it does
+    when the time is up or the ERP answers another question than the one asked. A stopped read
+    keeps only the records before the key value it stopped on, all of which were read.
+    """
+    def parts(body):
+        heads = list_records(body, register)
+        recs = list(iter_record_lines(body, register, header_only=header_only)) if by_line \
+            else heads
+        return [str(h.get(sort, "")) for h in heads], _record_ids(body, register), recs
+
+    keys, ids, recs = parts(first.body)
+    seen, page, last_seconds = set(ids), keys, getattr(first, "seconds", 0.0) or 0.0
+    end, reads, stop, why = _span_end(span), 1, None, None
+    while len(page) > cap:
+        last = page[-1]
+        if all(k == last for k in page):
+            stop, why = last, "key"
+            break
+        if not all(ids):
+            stop, why = last, "address"
+            break
+        left = reader.remaining()
+        if left <= 0 or last_seconds > left:
+            stop, why = last, "time"
+            break
+        asked = "%s:%s" % (last, end)
+        try:
+            reply = reader.rest_get("/%s" % register, timeout=timeout or TIMEOUT,
+                                    **dict(params, range=asked))
+        except MyStandardUnavailable:
+            stop, why = last, "mystandard"
+            break
+        except (OSError, HTTPException) as exc:
+            stop = last
+            cause = getattr(exc, "reason", exc)
+            why = "timeout" if isinstance(cause, TimeoutError) else "connection"
+            break
+        reads += 1
+        echo = data_attrs(reply.body) if getattr(reply, "status", 200) < 400 else {}
+        if (getattr(reply, "status", 200) >= 400 or echo.get("sort", sort) != sort
+                or not echo.get("range") or not _same_span(asked, echo["range"])):
+            stop, why = last, "echo"
+            break
+        last_seconds = getattr(reply, "seconds", 0.0) or 0.0
+        boundary = {rid for key, rid in zip(page, ids) if key == last}
+        page, ids, more = parts(reply.body)
+        if not all(ids):
+            stop, why = last, "address"
+            break
+        if boundary.isdisjoint(rid for key, rid in zip(page, ids) if key == last):
+            stop, why = last, "overlap"
+            break
+        fresh = [i for i, rid in enumerate(ids) if rid not in seen]
+        if not fresh and len(page) > cap:
+            stop, why = last, "key"
+            break
+        seen.update(ids)
+        keys += [page[i] for i in fresh]
+        recs += [more[i] for i in fresh]
+    if stop is not None:
+        kept = keys.index(stop) if stop in keys else len(keys)
+        recs = recs[:kept]
+    result = {"records": recs, "reads": reads, "why": why, "stopped_at": stop}
+    if why == "key":
+        if after := _after_key_range(register, sort, stop, end):
+            result["after_key_range"] = after
+    elif stop is not None and why != "address":
+        resume = f"{stop}:{end}"
+        if not is_catch_all(resume) and not guessed_start(sort, resume, register):
+            result["continue_range"] = resume
+    return result
+
+
+def _paged_note(paged: dict, register: str, sort: str, cap: int, budget: float) -> str:
+    value = paged["stopped_at"]
+    if value is None:
+        return (f"Read in {paged['reads']} parts from the last {sort} each part reached. "
+                "The count and totals cover every matching record.")
+    cause = {"key": f"more than {cap:,} {register} records have {sort} {value}",
+             "time": f"another read would exceed the available time (up to {budget:g} seconds)",
+             "timeout": "the next ERP read timed out",
+             "connection": "the connection to Books failed during the next read",
+             "mystandard": "MyStandard was unavailable during the next read",
+             "address": "Books omitted a record address needed to identify overlapping records",
+             "overlap": "the next page did not repeat any record at the inclusive range boundary",
+             "echo": "the ERP did not read the next part as it was asked"}[paged["why"]]
+    if paged["why"] == "key":
+        after = (f"Split the records at {sort} {value} into separate reads with server-side "
+                 "match filters on another header field. Use disjoint filters covering every "
+                 "record at that value, or ask the person to narrow the question.")
+        if "after_key_range" in paged:
+            after += f" Read the later dates separately with range={paged['after_key_range']}."
+    elif "continue_range" in paged:
+        after = f"Call again with range={paged['continue_range']} and add the parts."
+    else:
+        after = ("Recalculate the original range in smaller, disjoint parts. "
+                 "Use their totals in place of this partial subtotal.")
+    coverage = (f"The count and totals cover only the records before {sort} {value}."
+                if paged["records"] else "No complete part could be totalled.")
+    return f"PARTIAL: {cause}. {coverage} Tell the person the answer is partial. {after}"
+
+
 def find(session, register: str, sort: str, range: str = "", fields: Optional[list] = None,
          match: Optional[dict] = None, where: Optional[dict] = None,
          sums: Optional[list] = None, max_rows: Optional[int] = None,
@@ -726,7 +902,13 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # The fields this customer's OWN ERP declares for the register (register_fields.py, Kaupo
     # 2026-10-05), or None: cannot tell, and then everything below is as it was before it. A
     # register the listing lacks is None too: absence proves nothing, and nothing is refused for it.
+    rule = (entry or {}).get("count_rule")
+    reads_on = bool(rule or sums or group_by)
+    started = _now()
     declared = register_fields.declared_for_read(session, register)
+    listing = declared
+    if listing is None and register_fields._standard_only(session):
+        listing = register_fields.declared(session, register)
     # `readable` = `known` plus what this Books declares. The catalogue's list says what each
     # column MEANS; this Books' own listing (or, on a MyStandard session, the signed standard
     # one) says what EXISTS, so a header field either has may be READ: named in fields, where
@@ -737,9 +919,6 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # never added (no server filter on one, release review 10-05, M9).
     readable = set(known)
     if entry is not None:
-        listing = declared
-        if listing is None and register_fields._standard_only(session):
-            listing = register_fields.declared(session, register)
         types = (listing or {}).get("types") or {}
         readable |= {f for f in (listing or {}).get("header") or []
                      if register_fields.PACKED not in str(types.get(f) or "")}
@@ -775,9 +954,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     declared_lines, declared_header = set(), set()
     lines_listing = None
     if entry is None:
-        lines_listing = declared
-        if lines_listing is None and register_fields._standard_only(session):
-            lines_listing = register_fields.declared(session, register)   # which are lines: any build
+        lines_listing = listing
         if lines_listing:
             declared_header = set(lines_listing.get("header") or [])
             types = dict(lines_listing.get("types") or {}, **(lines_listing.get("line_types") or {}))
@@ -940,7 +1117,6 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # names it apart (Kaupo, 2026-10-04). The due date is fetched so a grouped read can count it.
     undated = (register, sort) in BLANK_DATES_BELONG and span.startswith(":")
 
-    rule = (entry or {}).get("count_rule")
     crule = (entry or {}).get("currency_rule")
     if crule and register in CURRENCY_NOUNS and not crule.get("noun"):
         crule = dict(crule, noun=CURRENCY_NOUNS[register])
@@ -981,6 +1157,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                             "not retry with other fields: use a report for this question."
                             % (register, ", ".join(missing), register))}
     cap = config.read_cap(READ_CAP)
+    key_added = False
     params = {"sort": sort, "limit": cap + 1}
     if span:
         params["range"] = span
@@ -998,10 +1175,14 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                  if f and f not in sent and (f in known or (
                      (f in declared_header or entry is None)
                      and not privacy.is_secret_field(f, register=register)))]
+        if reads_on and sort not in sent:   # the next read starts from the last key read
+            sent.append(sort)
+            key_added = True
         params["fields"] = ",".join(sent)
     for field, value in (match or {}).items():
         params["filter.%s" % field] = value
 
+    # Only the response tells us whether this read will need another page.
     response = session.rest_get("/%s" % register, timeout=timeout or TIMEOUT, **params)
     if getattr(response, "status", 200) == 422:
         return {"error": "bad_key", "keys": sorted((entry or {}).get("keys") or {}),
@@ -1067,39 +1248,36 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         record_lines = list(iter_record_lines(response.body, register, header_only=header_only))
         over_cap = len(record_lines) > cap
     else:
+        header_only = ()
         rows = list_records(response.body, register)
         over_cap = len(rows) > cap
-    if over_cap:
-        lead = f"More than {cap:,} {register} records match this read"
-        narrow = f"Narrow `range` on {sort}"
-        # A filtered LISTING shows the matches among the records read, marked incomplete; only
-        # totals, groups and count rules stop (Kaupo 2026-11-30: ChatGPT needed 20 calls to
-        # "name some customers" on a contact register of more than 5,000 records).
-        needs_complete = bool(rule or sums or group_by)
-        dated = sort.casefold().endswith("date")
-        if dated:
-            # Split inside what was asked, never wider (Sol re-check). Only a read with no start
-            # keeps its first part open (":<end>"): a record with no date, or an older one, sorts
-            # below every date and a closed first month would drop it (review M2).
-            if not needs_complete:
-                narrow += " (one month at a time)"
-            elif not span or span.startswith(":"):
-                narrow += (" (one month at a time, the first part with an open start such as "
-                           "\":2026-01-31\" so undated and older records are counted, then add "
-                           "the parts)")
-            else:
-                narrow += (" (split the range sent, %s, into months or weeks inside it, then add "
-                           "the parts)" % span)
-        narrow += (", or ask the person which period they mean." if dated else
-                   ", or ask the person to narrow it.")
-        if needs_complete:
+    paged = None
+    reader = session
+    if over_cap and reads_on:
+        reader = _PageReads(session, started)
+        paged = _read_on(reader, register, params, response, sort, span, cap, timeout,
+                         by_line, header_only)
+        if not paged["records"]:
             result = {"error": "too_many_records", "register": register, "cap": cap,
-                      "sort": sort, "range": span,
-                      "why": (f"{lead}, so totals, groups or counts from part of them would be "
-                              f"wrong. {narrow} Do not retry the same read.")}
+                      "sort": sort, "range": span, "partial": True, "stopped_at": paged["stopped_at"],
+                      "why": _paged_note(paged, register, sort, cap, reader.seconds)}
+            if "after_key_range" in paged:
+                result["after_key_range"] = paged["after_key_range"]
             if entry and entry.get("keys"):
                 result["keys"] = sorted(entry["keys"])
             return result
+        over_cap = False
+        if by_line:
+            record_lines = paged["records"]
+        else:
+            rows = paged["records"]
+    if over_cap:
+        lead = f"More than {cap:,} {register} records match this read"
+        narrow = f"Narrow `range` on {sort}"
+        if sort.casefold().endswith("date"):
+            narrow += " (one month at a time), or ask the person which period they mean."
+        else:
+            narrow += ", or ask the person to narrow it."
         if where or match:
             # Books applies `match` before its limit, `where` runs here on the records kept (Sol).
             seen = (f"the matches among the first {cap:,} records read" if where else
@@ -1111,6 +1289,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             notes.append(f"{lead}, so this listing is not complete. {narrow}")
     if by_line:
         rows = [row for lines in record_lines for row in lines]
+    if key_added:                       # read to go on from, not asked to be shown
+        rows = [{k: v for k, v in r.items() if k != sort} for r in rows]
     rows, hidden = privacy.strip_secret_fields(rows, register=register)
     if hidden:
         notes.append("%d stored secret%s (password, token, key or payment card data) left out: "
@@ -1229,7 +1409,9 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if currency and "totals_by_currency" in currency:
         shaped["totals_by_currency"] = currency["totals_by_currency"]
 
-    if not group_by:                # a grouped answer carries no rows to budget (re-review N9)
+    if paged and sums and asked_rows is None and not group_by:
+        shaped.update(rows=[], truncated=False)
+    elif not group_by:
         shaped = reports.fit_budget(shaped, narrow="where, fields, sum or group_by")
     if budget_note := shaped.get("budget_note"):
         notes.append("The answer size limit allows %d rows from this listing." % len(shaped["rows"])
@@ -1244,7 +1426,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # Not over the cap: rows past it were never read, so "nothing matched" would be unproven.
     if not over_cap and not shaped["row_count_total"] and _has_blank(where, match):
         notes.append(BLANK_FILTER_NOTE)
-    earlier = _earlier_count(session, register, sort, span, timeout,
+    earlier = _earlier_count(reader, register, sort, span, timeout,
                              filtered=bool(match or where), cap=cap)
     answer = {"register": register, "sort": sort, "range": span,
               "seconds": getattr(response, "seconds", None),
@@ -1256,6 +1438,14 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         answer["records_more_than"] = cap
         if where or match:          # a count of the matches in part of the register (Sol)
             answer.pop("row_count_total", None)
+    if paged:
+        answer["reads"] = paged["reads"]
+        notes.append(_paged_note(paged, register, sort, cap, reader.seconds))
+        if paged["stopped_at"] is not None:
+            answer.update(partial=True, stopped_at=paged["stopped_at"])
+            for field in ("continue_range", "after_key_range"):
+                if field in paged:
+                    answer[field] = paged[field]
     if no_due_date:
         answer["no_due_date"] = no_due_date
     if earlier:

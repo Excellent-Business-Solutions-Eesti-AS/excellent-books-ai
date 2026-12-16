@@ -1,8 +1,6 @@
 """The customer guide: what the connector does, whose rights apply, the rules, personal data and
 that HR and payroll data are restricted. One source, `guide.md` beside this file, served three ways: a web
 page at /guide, the MCP resource `URI` and the MCP prompt `books_guide`.
-
-The four HR warnings are not repeated here: the setup screen and every HR answer carry them.
 """
 from __future__ import annotations
 
@@ -47,7 +45,8 @@ def _without_codex(source: str) -> str:
 
 # The plugin's guide: the same rules as guide.md, in the plugin's own words. Kept here, not in a
 # second .md file, so the shipped file list stays as it is. Change both when a rule changes.
-PLUGIN_TEXT = """# Excellent Books plugin: guide for users
+_decision, _route, _changes, _logs = apps.format_text("{gdpr}", app="codex").split("## ")[1:]
+PLUGIN_TEXT = f"""# Excellent Books plugin: guide for users
 
 Ask questions about your own Excellent Books data in plain language. The plugin runs the connector on your own computer, signs in to Excellent Books as your own Excellent Books user, and passes the answers to your AI service.
 
@@ -73,7 +72,9 @@ The connector works as the Excellent Books user saved on its Connect Excellent B
 
 ## What leaves your computer
 
-Answers from your Excellent Books go to the AI service you use. The connector itself exchanges data from your Excellent Books only with that service and with your own Excellent Books server (run by Excellent if Excellent hosts it). The connector asks Excellent's server for its report catalogue and a small control file. Those requests carry no data from your Excellent Books; Excellent's server sees the usual request details, such as the network address they came from. The connector's own usage log (which tool ran, when, how long it took, whether it worked, the connector and Books versions and the kind of AI app) stays on this computer. If you also add the Excellent Knowledge connector, your AI can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words. A question asked through product help is sent to Excellent's knowledge server (knowledge.excellent.ee) and is not stored. Your AI writes that question, so it can contain data from your Excellent Books; the connector adds none itself.
+### {_route.strip()}
+
+### {_logs.strip()}
 
 If a question must stay private, keep it out of product help and the Excellent Knowledge connector. A file you attach to the chat, such as a supplier's delivery note, goes to your AI service whether writing is on or off.
 
@@ -108,7 +109,7 @@ When writing is on:
 
 - It does not run reports that could change data or restart the server.
 - Passwords, API tokens and private keys are hidden where Excellent Books keeps them: the registers that hold them are refused, fields named like a password, token or key are dropped, and recognisable private-key text is masked in every answer. A password typed into an ordinary note, comment or message is not recognised and can be shown.
-- A single tool result never shows more than 12 HR or payroll rows, so in a company of 12 employees or fewer one result can show every one of them. A result covering more withholds its rows but still shows its count and totals, up to 12 named group totals (for example per department or per employee) and each document's header with its party. This does not limit what the AI puts together from several narrower questions, and a total over one or two people can still show their pay. Export payroll in Excellent Books itself.
+- It does not read or change HR and payroll data.
 
 ## Personal data and the GDPR
 
@@ -118,15 +119,9 @@ The connector reads Excellent Books only after you accept the current personal d
 
 ## HR and payroll data
 
-HR and payroll data can be read once you say yes to them after four warnings: data protection, the GDPR, the EU AI Act and accuracy. To choose, ask the AI to switch HR data on: the connector opens a window on this computer with the four warnings and **Switch on** and **Not now**. Only a click there switches HR data on. Anyone using that browser profile can click it; a chat-only AI client, with no tool that controls your browser, your screen or a command line on this computer, cannot.
+HR and payroll data are not available through this connector, and nobody can switch them on. This covers employees, employment contracts, payslips, payroll calculations and payments, absences, work schedules and the TSD form. Look at them in Excellent Books itself.
 
-The HR yes covers the employee, payroll, absence and HR registers and reports on the connector's own list. Contacts, items and invoices that Excellent Books files under the payroll or HR modules, salary postings in the general ledger, and personal data in other registers and reports are readable without it.
-
-Every HR or payroll answer repeats the four warnings. A single tool result never shows more than 12 HR or payroll rows, so in a company of 12 employees or fewer one result can show every one of them. A result covering more withholds its rows but still shows its count and totals, up to 12 named group totals (for example per department or per employee) and each document's header with its party. This does not limit what the AI puts together from several narrower questions, and a total over one or two people can still show their pay.
-
-Say "Switch HR data off" at any time. In the window that opens, click **Switch off** and check that it says **Consent is off.**
-
-If the warnings you accepted change, HR and payroll data are off again until you read the new warnings in that window and choose again.
+Salary postings in the general ledger are ordinary transactions and stay readable.
 
 ## The AI can be wrong
 
@@ -175,7 +170,7 @@ def render(markdown: str) -> str:
 
     for line in markdown.splitlines():
         stripped = line.strip()
-        heading = re.match(r"^(#{1,3})\s+(.*)$", stripped)
+        heading = re.match(r"^(#{1,4})\s+(.*)$", stripped)
         item = re.match(r"^(?:[-*]|(\d+)\.)\s+(.*)$", stripped)
         if not stripped:
             flush()

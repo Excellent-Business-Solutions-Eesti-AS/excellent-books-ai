@@ -38,7 +38,7 @@ import time
 import urllib.error
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, consent, erp, page_texts
+from . import config, consent, erp, page_texts, privacy
 from .approval_page import (
     _LOCAL_CSP, _LOCAL_END, _STATUS_ICON, _equal, _page_start, _text, company_display_name,
 )
@@ -663,7 +663,7 @@ def render(page_id, authority, language, *, message=None, typed=None, failed_com
                  f'{_text(copy["destination"])} <strong id="dest-host">{_text(host)}</strong></p>')
     parts.append(f'<section class="consent"><h2 id="consent-heading">'
                  f'{_text(copy["consent_heading"])}</h2>')
-    paragraphs = "".join(f"<p>{_text(para)}</p>" for para in text.split("\n\n") if para.strip())
+    paragraphs = privacy.agreement_html(text)
     scrolltext = ('<div class="scrolltext" tabindex="0" role="region" '
                   f'aria-labelledby="consent-heading">{paragraphs}</div>')
     # Never ticked in advance: a yes is given on this form, in this post.
@@ -942,8 +942,6 @@ def _save(page_id, authority, language, form, version, digest):
         values = None
         _note("consent_failed", "consent_failed")
         return again("consent_failed", 500)
-    if same_login and not same:
-        consent.status("hr", decision)  # Carry forward a legacy HR decision before replacing the list.
     try:
         config.save_plugin_settings(values, expected_version=version)
     except config.StaleSettings:
@@ -992,7 +990,7 @@ def _forget(page_id, authority, language, form, version, digest):
     the login is gone, the revision goes on), then write the GDPR withdrawal for every id the old
     login had, without reading the consent store first (recheck, MUST 3 and NEW MUST 2; customer
     test fix 4). A failed tombstone changes nothing; "withdrawn" is said only when a withdrawal
-    was written. The separate HR decision stays on record."""
+    was written."""
     if _one(form, "confirm") != "yes":
         return 400, render(page_id, authority, language, message="forget_needs_confirm")
     saved, _forgotten, refused = _current(page_id, authority, language, version)

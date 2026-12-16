@@ -103,11 +103,14 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
             if standard else "Read from your Excellent Books, including fields your company added.")
     register = str(register or "").strip()
     if register:
+        if privacy.is_hr(register=register):
+            return privacy.hr_refusal(register=register)
         if privacy.is_blocked(register):
             return privacy.refusal(register)
         entry = registers.get(register)
         if not isinstance(entry, dict):
-            allowed = [name for name in registers if not privacy.is_blocked(name)]
+            allowed = [name for name in registers
+                       if not privacy.is_blocked(name) and not privacy.is_hr(register=name)]
             same = [name for name in allowed if name.lower() == register.lower()]
             near = same + [name for name in difflib.get_close_matches(register, allowed, n=5)
                            if name not in same]
@@ -149,7 +152,7 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
                 "why": "Give register= (a code such as IVVc) or search= (a word from its title)."}
     found = [{"register": name, "title": entry.get("title", name)}
              for name, entry in registers.items()
-             if isinstance(entry, dict) and not privacy.is_blocked(name)
+             if isinstance(entry, dict) and not privacy.is_blocked(name) and not privacy.is_hr(register=name)
              and all(word in (name + " " + str(entry.get("title", "")) + " "
                               + ENGLISH_WORDS.get(name, "")).casefold() for word in words)]
     found.sort(key=lambda hit: (len(hit["register"]), hit["register"]))

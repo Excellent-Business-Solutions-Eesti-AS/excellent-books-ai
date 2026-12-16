@@ -52,7 +52,7 @@ _STYLE = settings_page._EXTRA_STYLE + """
 .signin .changes > p:not([class]) {margin:1rem 0 0; color:var(--muted); font-size:.98rem}
 .signin .scrolltext ol {margin:.6rem 0 0; padding-inline-start:1.4rem}
 @media (max-width:30rem) {
-  .signin .scrolltext {max-height:min(6rem, 32vh); overflow:auto}
+  .signin .scrolltext {max-height:min(12rem, 38vh); overflow:auto}
   .top {padding:.5rem 0}
   .hero {padding:.75rem 1rem}
   .hero h1 {font-size:1.55rem}
@@ -172,7 +172,6 @@ class _Form:
     server: str = ""
     rows: tuple = (("1", ""),)
     gdpr: bool = False
-    hr: bool = False
     writes: bool = False
     approve_in_chat: bool = False
     client_name: str = ""
@@ -208,9 +207,7 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
         english = gdpr_text == privacy.gdpr_text("hosted")
         gdpr_lang = ' lang="en"' if english and language != "en" else ""
         gdpr_checked = " checked" if form.gdpr else ""
-        hr_checked = " checked" if form.hr else ""
         gdpr_label = escape(copy["signin_personal_data"])
-        hr_label = escape(copy["consent_title_hr"])
         html.extend([
             f'<form class="card signin" method="post" action="{escape(path)}">',
             f'<input type="hidden" name="state" value="{escape(form.state)}">',
@@ -226,21 +223,13 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
                                               "signin_company_invalid", "signin_company_named") else (),
                                           failed_company, max_rows=MAX_COMPANY_ROWS),
             f'<fieldset class="consent"><legend>{gdpr_label}</legend>',
+            f'<span class="hint">{escape(copy["signin_gdpr_scroll"])}</span>',
             f'<div class="scrolltext" tabindex="0" role="region" aria-label="{gdpr_label}"{gdpr_lang}>',
-            *(f"<p>{escape(para)}</p>" for para in gdpr_text.split("\n\n")
-              if para.strip()),
+            privacy.agreement_html(gdpr_text, level=2),
             '</div>',
             f'<label class="tick"><input type="checkbox" name="gdpr" required{gdpr_checked}> '
             f'{escape(copy["signin_gdpr_tick"])}</label></fieldset>',
-            f'<fieldset class="consent"><legend>{hr_label}</legend>',
-            f'<div class="scrolltext" tabindex="0" role="region" aria-label="{hr_label}">',
-            f'<p>{escape(copy["consent_hr_intro"])}</p><ol>',
         ])
-        for n in range(1, 5):
-            html.append(f'<li><strong>{escape(copy[f"consent_hr_{n}_head"])}</strong> '
-                        f'{escape(copy[f"consent_hr_{n}_body"])}</li>')
-        html.append(f'</ol></div><label class="tick"><input type="checkbox" name="hr"{hr_checked}> '
-                    f'{escape(copy["signin_hr_tick"])}</label></fieldset>')
         if writing:
             writes_checked = " checked" if form.writes else ""
             chat_checked = " checked" if form.approve_in_chat else ""
@@ -542,7 +531,7 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
             name = await run_in_threadpool(provider.books_client_name, state)
             form = _Form(state, data["csrf"], data.get("server", ""),
                          tuple(settings_page._posted_company_rows(data)), data.get("gdpr") == "on",
-                         data.get("hr") == "on", writes=writes,
+                         writes=writes,
                          approve_in_chat=writes and data.get("approve_in_chat") == "yes",
                          client_name=name)
             try:
@@ -578,7 +567,7 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
                       "nonce_hash": sha256(nonce.encode()).hexdigest() if nonce else None,
                       "server": form.server,
                       "companies": [[company.number, company.name] for company in companies],
-                      "gdpr": form.gdpr, "hr": form.hr, "writes": form.writes,
+                      "gdpr": form.gdpr, "hr": False, "writes": form.writes,
                       "approve_in_chat": form.approve_in_chat, "language": language,
                       "gdpr_hash": gdpr_hash, "hr_hash": hr_hash}
             if not await run_in_threadpool(provider.park_signin, state, sid_state, parked):
@@ -598,7 +587,7 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
         name = await run_in_threadpool(provider.books_client_name, state)
         form = _Form(state, forms.csrf(f"{state}.{browser}"), parked["server"],
                      tuple((company.number, company.name) for company in companies),
-                     parked["gdpr"], parked["hr"], writes=parked["writes"],
+                     parked["gdpr"], writes=parked["writes"],
                      approve_in_chat=parked.get("approve_in_chat", False), client_name=name)
 
         def retry(message, status, *, after=0, failed=None):
@@ -609,8 +598,8 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
         codes = query.getlist("code")
         if "error" in query or len(codes) != 1 or not codes[0]:
             return retry("signin_mystandard_cancelled", 400)
-        gdpr_hash, hr_hash = parked.get("gdpr_hash", ""), parked.get("hr_hash", "")
-        if (gdpr_hash, hr_hash) != consent.hosted_hashes(consent_language):
+        gdpr_hash, hr_hash = consent.hosted_hashes(consent_language)
+        if parked.get("gdpr_hash") != gdpr_hash:
             return invalid(language, callback=True)
         try:
             origin = hosted.check_destination(form.server, env)
@@ -675,7 +664,7 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
                     outcome = True
                     now = int(hosted.time())
                     conn = hosted.BooksConnection(secrets.token_urlsafe(32), session, form.gdpr,
-                                                  form.hr, writes=form.writes,
+                                                  hr=False, writes=form.writes,
                                                   approve_in_chat=form.approve_in_chat,
                                                   language=consent_language,
                                                   client=form.client_name,

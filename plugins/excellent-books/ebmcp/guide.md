@@ -12,7 +12,7 @@ Whichever way you connect, the connector signs in to Excellent Books as your own
 
 ### Before you sign in: which browser
 
-The approval page works in the browser where you connected until the service restarts. After a restart, such as a deploy, reconnect the connector to use the approval page again. If you switched on chat approval, it keeps working across restarts. You stay signed in until you sign out. To sign out, tell your AI: “Sign me out of Excellent Books.” If you do not use it for 30 days, you are signed out automatically.
+The approval page works in the browser where you connected until the service restarts. After a restart, such as a deploy, reconnect the connector to use the approval page again. If you switched on chat approval, it keeps working across restarts.
 
 Before you sign in:
 
@@ -24,8 +24,8 @@ Before you sign in:
 
 1. At [claude.ai](https://claude.ai), open **Plugins → Add → Add custom connector** and add `https://booksmcp.excellent.ee/mcp` once. The connector then appears in the Claude app on your phone when you use the same account. On a Claude Team or Enterprise plan, the organization owner adds the connector once under **Organization settings → Connectors → Add connector → Add a custom connector**; members then connect.
 2. On the **Excellent Books sign-in** page, enter your Books server address and the codes of the companies you want to use. Sign in with MyStandard. Your Books user's login e-mail address must match the one in MyStandard. You can connect to the companies on that server that your Books user can access. The connector connects only to Excellent Books servers that Excellent has enabled for it; if your address is refused, ask your Excellent consultant. If your Books server accepts REST API calls only from listed IP addresses (setting “Access to Functions from Web”), add booksmcp.excellent.ee's address 80.79.116.217 to that list.
-3. Tick the personal data box (required). The HR and payroll tick is a separate choice on the same page. The writing tick appears only where Excellent has switched hosted writing on: your tick decides whether your connection can write. One switch covers every kind of write. A supplier payment is saved only as a draft: the AI cannot order it or send it to the bank.
-4. To read the personal data text again, or to change the HR, writing or chat approval choice, first tell your AI: “Sign me out of Excellent Books.” Then disconnect the connector in your AI client and connect it again: the sign-in page asks again. A new sign-in makes a new connection, and the old one keeps its choices until it is signed out. If you already removed the connector, withdraw the access in MyStandard.
+3. Tick the personal data box (required). The writing tick appears only where Excellent has switched hosted writing on: your tick decides whether your connection can write. One switch covers every kind of write. A supplier payment is saved only as a draft: the AI cannot order it or send it to the bank.
+4. To read the personal data text again, or to change the writing or chat approval choice, first tell your AI: “Sign me out of Excellent Books.” Then disconnect the connector in your AI client and connect it again: the sign-in page asks again. A new sign-in makes a new connection, and the old one keeps its choices until it is signed out. If you already removed the connector, withdraw the access in MyStandard.
 
 The AI sees seven tools with hosted writing switched off and twelve with it switched on. Without your own writing tick, your connection cannot use the write tools. Some reports do not run on this connection, on some Books versions none do: the AI then says so and can try to answer from your registers instead.
 
@@ -33,7 +33,28 @@ Use the Claude Desktop extension on your computer and the hosted connector on yo
 
 ### What leaves your computer
 
-You sign in with MyStandard. Excellent never sees your Books password. You stay signed in until you sign out. To sign out, tell your AI: “Sign me out of Excellent Books.” Removing the connector from your AI app alone does not sign you out. If you do not use it for 30 days, you are signed out automatically. Tool requests from your connected AI provider and answers from your Excellent Books pass through the hosted connector; Claude at claude.ai is the AI client it is tested with. If you also add the Excellent Knowledge connector, your AI can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words. A question asked through product help is sent to Excellent's knowledge server (knowledge.excellent.ee) and is not stored. Your AI writes that question, so it can contain data from your Excellent Books; the connector adds none itself.
+#### Sign-in and sign-out
+
+- You sign in with MyStandard. Excellent never sees your Books password.
+- Excellent keeps your sign-in token encrypted, so that you stay signed in.
+- To sign out, write to your AI: “Sign me out of Excellent Books.”
+- If you only remove the connection from your AI app, you stay signed in.
+- If you do not use the connection for 30 days, it signs you out.
+
+#### How the data moves
+
+- Requests and answers go through Excellent's servers in Estonia (EU).
+- If you ask for product help, your AI writes a question and sends it to Excellent's help server. The question can contain data from your Books. The server does not store it.
+- If you also add the Excellent Knowledge connection, your AI can send search text to Excellent. This text can contain data from your Books. The server keeps the last 1,000 searches in memory, with the time and the network address. A restart deletes them.
+
+#### What Excellent records
+
+- For each request: the time, the tool, the result, the duration, the version, the type of AI app, your Books server and company code, a connection label, the report, register or help page, the number and duration of reads from Books, and the number of records.
+- For each approved change: the time, a connection label, the register, the action, an approval reference, the waiting time, how you signed in, the result, the duration, the number of records and lines, whether stock moved, and the document number.
+- For each sign-in: the time, a connection label, your choices, and the name and return address of the AI app.
+- For each web request: the time, the network address, the page and usually the browser or app name.
+- Apart from the document number, the request and change records contain no field values, previews or questions. Excellent deletes them after about 90 days, or earlier.
+- Excellent keeps daily totals for each company longer, to calculate the price of the service.
 
 What Excellent's server records about your use (usage lines, sign-in records, the write audit trail) is listed in the personal data text on the sign-in page and in the [privacy policy](https://booksmcp.excellent.ee/privacy/en.html); the [terms of use](https://booksmcp.excellent.ee/terms/en.html) are separate. To sign out, see also the [sign-out help page](https://booksmcp.excellent.ee/signout).
 
@@ -97,6 +118,19 @@ Signing in, what leaves your computer and approving a change work as described i
 
 The plugin runs on your own computer. In Codex, ask for the Excellent Books guide: the plugin has its own, with what leaves your computer and how writing works there.
 
+#### How the data moves
+
+- Apart from product help questions, the connection sends data from your Books only to OpenAI's Codex / ChatGPT and to your own Books server. If Excellent hosts your Books server, Excellent runs that server.
+- The connection gets its report catalogue and a small control file from Excellent. These requests contain no data from your Books. Excellent's server sees the network address.
+- If you ask for product help, your AI writes a question and sends it to Excellent's help server. The question can contain data from your Books. The server does not store it.
+- If you also add the Excellent Knowledge connection, your AI can send search text to Excellent. This text can contain data from your Books. The server keeps the last 1,000 searches in memory, with the time and the network address. A restart deletes them.
+- Books has a report that reads the log of your Books server. A user whose Books account can run this report can read the log through this connection. The log shows the names, e-mail addresses and IP addresses of other users.
+
+#### What the connection records
+
+- The connection keeps two logs on this computer. The usage log holds the tool, the time, the duration, the result, the versions and the type of AI app. The change log holds the time, the register, the action, the result and, for some changes, the document number.
+- The connection does not send these logs to Excellent.
+
 ## Claude Desktop (Windows, macOS)
 
 The extension runs on your own computer, signs in to Excellent Books as your own Excellent Books user, and passes the answers to Claude.
@@ -118,7 +152,18 @@ The connector works as the Excellent Books user saved on the Connect Excellent B
 
 ### What leaves your computer
 
-Answers from your Excellent Books go to Claude (Anthropic) through Claude Desktop. The connector itself exchanges data from your Excellent Books only with Claude and with your own Excellent Books server (run by Excellent if Excellent hosts it). The connector asks Excellent's server for its report catalogue and a small control file. Those requests carry no data from your Excellent Books; Excellent's server sees the usual request details, such as the network address they came from. The connector's own usage log (which tool ran, when, how long it took, whether it worked, the connector and Books versions and the kind of AI app) stays on this computer. If you also add the Excellent Knowledge connector, Claude can send it search words or your whole question, which can contain data from your Excellent Books, and these reach Excellent. Its knowledge search keeps the last 1,000 search phrases in memory, with the time and the network address they came from, for usage statistics; they are gone after that server restarts. Its report search keeps none of the question. Its web log records each request's network address, not the words. A question asked through product help is sent to Excellent's knowledge server (knowledge.excellent.ee) and is not stored. Your AI writes that question, so it can contain data from your Excellent Books; the connector adds none itself.
+#### How the data moves
+
+- Apart from product help questions, the connection sends data from your Books only to Claude and to your own Books server. If Excellent hosts your Books server, Excellent runs that server.
+- The connection gets its report catalogue and a small control file from Excellent. These requests contain no data from your Books. Excellent's server sees the network address.
+- If you ask for product help, your AI writes a question and sends it to Excellent's help server. The question can contain data from your Books. The server does not store it.
+- If you also add the Excellent Knowledge connection, your AI can send search text to Excellent. This text can contain data from your Books. The server keeps the last 1,000 searches in memory, with the time and the network address. A restart deletes them.
+- Books has a report that reads the log of your Books server. A user whose Books account can run this report can read the log through this connection. The log shows the names, e-mail addresses and IP addresses of other users.
+
+#### What the connection records
+
+- The connection keeps two logs on this computer. The usage log holds the tool, the time, the duration, the result, the versions and the type of AI app. The change log holds the time, the register, the action, the result and, for some changes, the document number.
+- The connection does not send these logs to Excellent.
 
 If a question must stay private, keep it out of product help and the Excellent Knowledge connector. A file you attach to the chat, such as a supplier's delivery note, goes to Claude whether writing is on or off.
 
@@ -138,13 +183,9 @@ When writing is on:
 - If you are not sure a change was saved, check in Excellent Books before you ask again. If the connection dropped during the write, check the result first. Then restart Claude Desktop.
 - Keep Claude Desktop's own confirmation for the connector's write tool switched on. It is a second check, not the one the connector relies on.
 
-### Personal data and HR in Claude Desktop
+### Personal data in Claude Desktop
 
 The connector reads Excellent Books only after you accept the current personal data text on the Connect Excellent Books page. If the wording changes, the page asks you to decide again. To withdraw consent, ask Claude to open the Excellent Books settings. On the page, tick **Yes, remove the saved login** and press **Remove saved login**. This removes the login from this computer and withdraws consent for this connection. Answers already sent stay with Claude under your agreements with Anthropic.
-
-HR and payroll data can be read once you say yes to them after four warnings: data protection, the GDPR, the EU AI Act and accuracy. To check which Books connection the decision applies to, ask Claude to open the Excellent Books settings and check the server and user on the Connect Excellent Books page. Then ask Claude to switch HR data on. The connector opens a separate browser window with the four warnings and **Switch on** and **Not now**. Only a click there switches HR data on. Anyone using that browser profile can click it; a chat-only AI client, with no tool that controls your browser, your screen or a command line on this computer, cannot.
-
-In Claude Desktop, say "Switch HR data off" at any time. In the window that opens, click **Switch off** and check that it says **Consent is off.** If the warnings you accepted change, HR and payroll data are off again until you read the new warnings in that window and choose again.
 
 To change the saved login, ask Claude to open the Excellent Books settings and enter the details on the Connect Excellent Books page.
 
@@ -191,7 +232,7 @@ Approving can do more than save a record. Approving (OK) a document does what ap
 
 - It does not run reports that could change data or restart the server.
 - Passwords, API tokens and private keys are hidden where Excellent Books keeps them: the registers that hold them are refused, fields named like a password, token or key are dropped, and recognisable private-key text is masked in every answer. A password typed into an ordinary note, comment or message is not recognised and can be shown.
-- A single tool result never shows more than 12 HR or payroll rows, so in a company of 12 employees or fewer one result can show every one of them. A result covering more withholds its rows but still shows its count and totals, up to 12 named group totals (for example per department or per employee) and each document's header with its party. This does not limit what the AI puts together from several narrower questions, and a total over one or two people can still show their pay. Export payroll in Excellent Books itself.
+- It does not read or change HR and payroll data.
 
 ## Personal data and the GDPR
 
@@ -199,11 +240,9 @@ Answers can contain personal data, such as names, personal ID codes, e-mail addr
 
 ## HR and payroll data
 
-HR and payroll data are off until you say yes to them after four warnings: data protection, the GDPR, the EU AI Act and accuracy. On claude.ai and your phone, that is the HR tick on the sign-in page; in Claude Desktop, see above.
+HR and payroll data are not available through this connector, and nobody can switch them on. This covers employees, employment contracts, payslips, payroll calculations and payments, absences, work schedules and the TSD form. Look at them in Excellent Books itself.
 
-The HR yes covers the employee, payroll, absence and HR registers and reports on the connector's own list. Contacts, items and invoices that Excellent Books files under the payroll or HR modules, salary postings in the general ledger, and personal data in other registers and reports are readable without it.
-
-Every answer from the HR and payroll registers and reports on that list repeats the four warnings, and the row limit below applies to the same list. A single tool result never shows more than 12 HR or payroll rows, so in a company of 12 employees or fewer one result can show every one of them. A result covering more withholds its rows but still shows its count and totals, up to 12 named group totals (for example per department or per employee) and each document's header with its party. This does not limit what the AI puts together from several narrower questions, and a total over one or two people can still show their pay.
+Salary postings in the general ledger are ordinary transactions and stay readable.
 
 ## The AI can be wrong
 

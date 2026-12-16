@@ -12,7 +12,7 @@ Küsige oma Excellent Booksi andmete kohta tavaliste sõnadega. Ühendada saab k
 
 ### Enne sisselogimist: milline brauser
 
-Kinnitusleht töötab selles brauseris, kus Te ühenduse lõite, kuni teenus taaskäivitub. Pärast taaskäivitust, näiteks uuenduse tõttu, looge ühendus uuesti, et kinnituslehte jälle kasutada. Kui lülitasite vestluses kinnitamise sisse, töötab see ka pärast taaskäivitust. Te jääte sisse logituks, kuni logite välja. Väljalogimiseks kirjutage oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Kui Te ühendust 30 päeva ei kasuta, logitakse Teid automaatselt välja.
+Kinnitusleht töötab selles brauseris, kus Te ühenduse lõite, kuni teenus taaskäivitub. Pärast taaskäivitust, näiteks uuenduse tõttu, looge ühendus uuesti, et kinnituslehte jälle kasutada. Kui lülitasite vestluses kinnitamise sisse, töötab see ka pärast taaskäivitust.
 
 Enne sisselogimist:
 
@@ -24,8 +24,8 @@ Enne sisselogimist:
 
 1. Avage lehel [claude.ai](https://claude.ai) **Plugins → Add → Add custom connector** ja lisage ühendus `https://booksmcp.excellent.ee/mcp`. Seda tuleb teha üks kord. Seejärel on ühendus Teie telefoni Claude'i rakenduses olemas, kui kasutate sama kontot. Kui kasutate Claude'i Team- või Enterprise-paketti, lisab ühenduse organisatsiooni omanik menüüs **Organization settings → Connectors → Add connector → Add a custom connector**. Seejärel saavad liikmed ühenduse luua.
 2. Sisestage lehel **Logige Excellent Booksi sisse** Booksi serveri aadress ja nende ettevõtete koodid, mida soovite kasutada. Logige sisse MyStandardiga. Teie Booksi kasutaja sisselogimise e-posti aadress peab olema sama mis MyStandardis. Saate kasutada selle serveri ettevõtteid, millele Teie Booksi kasutajal on ligipääs. Ühendus töötab ainult nende Excellent Booksi serveritega, mille Excellent on selle jaoks lubanud; kui Teie aadress lükatakse tagasi, küsige oma Excellenti konsultandilt. Kui Teie Booksi server lubab REST API päringuid ainult kindlatelt IP-aadressidelt (seadistus „Ligipääs funktsioonidele veebist“, lahter „Lubatud IP-d“), lisage sinna booksmcp.excellent.ee aadress 80.79.116.217.
-3. Märkige isikuandmete ruut (kohustuslik). Personali- ja palgaandmete ruut on samal lehel eraldi valik. Salvestamise ruut on näha ainult seal, kus Excellent on majutatud salvestamise sisse lülitanud: Teie märge otsustab, kas Teie ühendus võib salvestada. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ panna ega seda panka saata.
-4. Isikuandmete teksti uuesti lugemiseks või personali- ja palgaandmete, salvestamise või vestluses kinnitamise valiku muutmiseks kirjutage kõigepealt oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Seejärel eemaldage ühendus oma tehisintellekti rakendusest ja looge see uuesti: sisselogimise leht küsib uuesti. Uus sisselogimine teeb uue ühenduse ning vana hoiab oma valikuid, kuni see välja logitakse. Kui olete ühenduse juba eemaldanud, tühistage juurdepääs MyStandardis.
+3. Märkige isikuandmete ruut (kohustuslik). Salvestamise ruut on näha ainult seal, kus Excellent on majutatud salvestamise sisse lülitanud: Teie märge otsustab, kas Teie ühendus võib salvestada. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ panna ega seda panka saata.
+4. Isikuandmete teksti uuesti lugemiseks või salvestamise või vestluses kinnitamise valiku muutmiseks kirjutage kõigepealt oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Seejärel eemaldage ühendus oma tehisintellekti rakendusest ja looge see uuesti: sisselogimise leht küsib uuesti. Uus sisselogimine teeb uue ühenduse ning vana hoiab oma valikuid, kuni see välja logitakse. Kui olete ühenduse juba eemaldanud, tühistage juurdepääs MyStandardis.
 
 Tehisintellekt näeb seitset tööriista, kui majutatud salvestamine on välja lülitatud, ja kahtteist, kui see on sisse lülitatud. Ilma Teie enda salvestamise märketa ei saa Teie ühendus kirjutamistööriistu kasutada. Mõned aruanded sellel ühendusel ei tööta, mõnel Booksi versioonil ei tööta ükski: siis ütleb tehisintellekt seda ja võib proovida vastata Teie registrite põhjal.
 
@@ -33,7 +33,28 @@ Kasutage arvutis Claude Desktopi laiendust ja telefonis majutatud ühendust. Kui
 
 ### Mis Teie arvutist välja läheb
 
-Te logite sisse MyStandardiga. Excellent ei näe kunagi Teie Booksi parooli. Te jääte sisse logituks, kuni logite välja. Väljalogimiseks kirjutage oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Kui eemaldate ühenduse ainult oma tehisintellekti rakendusest, jääte endiselt sisse logituks. Kui Te ühendust 30 päeva ei kasuta, logitakse Teid automaatselt välja. Tööriistapäringud Teie ühendatud tehisintellekti teenusepakkujalt ja vastused Teie Excellent Booksist liiguvad läbi majutatud ühenduse. Ühendust on testitud Claude'iga (claude.ai). Kui lisate ka Excellent Knowledge'i ühenduse, võib Teie tehisintellekt saata sellele otsingusõnu või kogu Teie küsimuse. Küsimuses võib olla Teie Excellent Booksi andmeid. Otsingusõnad ja küsimus jõuavad Excellentini. Selle teadmistebaasi otsing hoiab kasutusstatistika jaoks mälus viimast 1000 otsingufraasi koos aja ja võrguaadressiga, kust need tulid; selle serveri taaskäivitamisel need kaovad. Selle aruannete otsing ei säilita küsimusest midagi. Selle veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu. Tooteabi kaudu esitatud küsimus saadetakse Excellenti teadmistebaasi serverisse (knowledge.excellent.ee) ja seda ei salvestata. Selle küsimuse koostab Teie tehisintellekt, seega võib selles olla Teie Excellent Booksi andmeid; ühendus ise neid ei lisa.
+#### Sisse- ja väljalogimine
+
+- Te logite sisse MyStandardiga. Excellent ei näe kunagi Teie Booksi parooli.
+- Excellent hoiab Teie sisselogimistõendit krüptitult, et Te ei peaks iga kord uuesti sisse logima.
+- Väljalogimiseks kirjutage oma tehisintellektile: „Logi mind Excellent Booksist välja.“
+- Kui eemaldate ühenduse ainult tehisintellekti rakendusest, jääte sisse logituks.
+- Kui Te ühendust 30 päeva ei kasuta, logib see Teid välja.
+
+#### Kuidas andmed liiguvad
+
+- Päringud ja vastused liiguvad läbi Excellenti serverite Eestis (EL).
+- Tooteabi küsimuse koostab Teie tehisintellekt ja saadab selle Excellenti abiserverisse. Küsimuses võib olla Teie Booksi andmeid. Server küsimust ei salvesta.
+- Kui lisate ka Excellent Knowledge'i ühenduse, võib tehisintellekt saata Excellentile otsinguteksti. Selles võib olla Teie Booksi andmeid. Server hoiab mälus viimast 1000 otsingut koos aja ja võrguaadressiga. Taaskäivitus kustutab need.
+
+#### Mida Excellent salvestab
+
+- Iga päringu kohta: aeg, tööriist, tulemus, kestus, versioon, tehisintellekti rakenduse liik, Teie Booksi server ja ettevõtte kood, ühenduse nimetus, aruanne, register või abileht, Booksi tehtud päringute arv ja kestus ning kirjete arv.
+- Iga kinnitatud muudatuse kohta: aeg, ühenduse nimetus, register, toiming, kinnitusviide, ooteaeg, sisselogimise viis, tulemus, kestus, kirjete ja ridade arv, laoseisu muutumine ja dokumendi number.
+- Iga sisselogimise kohta: aeg, ühenduse nimetus, Teie valikud ning tehisintellekti rakenduse nimi ja tagasisuunamisaadress.
+- Iga veebipäringu kohta: aeg, võrguaadress, leht ja enamasti ka brauseri või rakenduse nimi.
+- Peale dokumendi numbri ei ole päringute ja muudatuste kirjetes väljade väärtusi, eelvaateid ega küsimusi. Excellent kustutab need umbes 90 päeva pärast või varem.
+- Päevaseid kokkuvõtteid ettevõtte kohta hoiab Excellent alles kauem, et arvutada teenuse hinda.
 
 Mida Excellenti server Teie kasutuse kohta salvestab (kasutusread, sisselogimiskirjed, salvestamise auditijälg), on loetletud sisselogimislehe isikuandmete tekstis ja [privaatsuspoliitikas](https://booksmcp.excellent.ee/privacy/); [kasutustingimused](https://booksmcp.excellent.ee/terms/) on eraldi. Väljalogimise kohta vaadake ka [väljalogimise abilehte](https://booksmcp.excellent.ee/signout).
 
@@ -97,6 +118,19 @@ Sisselogimine, see, mis Teie arvutist välja läheb, ja muudatuse kinnitamine k�
 
 Plugin töötab Teie enda arvutis. Paluge Codexis Excellent Booksi kasutusjuhendit: pluginal on oma juhend, kus on kirjas, mis Teie arvutist välja läheb ja kuidas salvestamine seal töötab.
 
+#### Kuidas andmed liiguvad
+
+- Kui tooteabi küsimused välja arvata, saadab ühendus Teie Booksi andmeid ainult OpenAI-le ja Teie enda Booksi serverisse. Kui Excellent majutab Teie Booksi serverit, haldab seda serverit Excellent.
+- Ühendus küsib Excellentilt aruannete kataloogi ja väikest kontrollfaili. Nendes päringutes ei ole Teie Booksi andmeid. Excellenti server näeb võrguaadressi.
+- Tooteabi küsimuse koostab Teie tehisintellekt ja saadab selle Excellenti abiserverisse. Küsimuses võib olla Teie Booksi andmeid. Server küsimust ei salvesta.
+- Kui lisate ka Excellent Knowledge'i ühenduse, võib tehisintellekt saata Excellentile otsinguteksti. Selles võib olla Teie Booksi andmeid. Server hoiab mälus viimast 1000 otsingut koos aja ja võrguaadressiga. Taaskäivitus kustutab need.
+- Booksis on aruanne, mis loeb Teie Booksi serveri logi. Kasutaja, kellel on Booksis õigus seda aruannet käivitada, saab logi lugeda ka selle ühenduse kaudu. Logis on näha teiste kasutajate nimed, e-posti aadressid ja IP-aadressid.
+
+#### Mida ühendus salvestab
+
+- Ühendus peab selles arvutis kaht logi. Kasutuslogis on tööriist, aeg, kestus, tulemus, versioonid ja tehisintellekti rakenduse liik. Muudatuste logis on iga muudatuse aeg, register, toiming, tulemus ja mõne muudatuse puhul ka dokumendi number.
+- Ühendus ei saada neid logisid Excellentile.
+
 ## Claude Desktop (Windows, macOS)
 
 Laiendus töötab Teie enda arvutis, logib Excellent Booksi sisse Teie enda Excellent Booksi kasutajana ja annab vastused edasi Claude'ile.
@@ -118,7 +152,18 @@ Laiendus töötab Teie enda arvutis, logib Excellent Booksi sisse Teie enda Exce
 
 ### Mis Teie arvutist välja läheb
 
-Vastused Teie Excellent Booksist liiguvad Claude Desktopi kaudu Claude'ile (Anthropic). Ühendus ise vahetab Teie Excellent Booksi andmeid ainult Claude'iga ja Teie enda Excellent Booksi serveriga (mida haldab Excellent, kui Excellent seda majutab). Ühendus küsib Excellenti serverist aruannete kataloogi ja väikest kontrollfaili. Nendes päringutes ei ole Teie Excellent Booksi andmeid; Excellenti server näeb päringu tavalisi üksikasju, näiteks võrguaadressi, kust päring tuli. Ühenduse enda kasutuslogi jääb sellesse arvutisse. Selles on kirjas, milline tööriist käivitati, millal, kui kaua see kestis, kas see õnnestus, ühenduse ja Booksi versioonid ning tehisintellekti rakenduse liik. Kui lisate ka Excellent Knowledge'i ühenduse, võib Claude saata sellele otsingusõnu või kogu Teie küsimuse. Küsimuses võib olla Teie Excellent Booksi andmeid. Otsingusõnad ja küsimus jõuavad Excellentini. Selle teadmistebaasi otsing hoiab kasutusstatistika jaoks mälus viimast 1000 otsingufraasi koos aja ja võrguaadressiga, kust need tulid; selle serveri taaskäivitamisel need kaovad. Selle aruannete otsing ei säilita küsimusest midagi. Selle veebiserveri logi salvestab iga päringu võrguaadressi, mitte sõnu. Tooteabi kaudu esitatud küsimus saadetakse Excellenti teadmistebaasi serverisse (knowledge.excellent.ee) ja seda ei salvestata. Selle küsimuse koostab Teie tehisintellekt, seega võib selles olla Teie Excellent Booksi andmeid; ühendus ise neid ei lisa.
+#### Kuidas andmed liiguvad
+
+- Kui tooteabi küsimused välja arvata, saadab ühendus Teie Booksi andmeid ainult Claude'ile ja Teie enda Booksi serverisse. Kui Excellent majutab Teie Booksi serverit, haldab seda serverit Excellent.
+- Ühendus küsib Excellentilt aruannete kataloogi ja väikest kontrollfaili. Nendes päringutes ei ole Teie Booksi andmeid. Excellenti server näeb võrguaadressi.
+- Tooteabi küsimuse koostab Teie tehisintellekt ja saadab selle Excellenti abiserverisse. Küsimuses võib olla Teie Booksi andmeid. Server küsimust ei salvesta.
+- Kui lisate ka Excellent Knowledge'i ühenduse, võib tehisintellekt saata Excellentile otsinguteksti. Selles võib olla Teie Booksi andmeid. Server hoiab mälus viimast 1000 otsingut koos aja ja võrguaadressiga. Taaskäivitus kustutab need.
+- Booksis on aruanne, mis loeb Teie Booksi serveri logi. Kasutaja, kellel on Booksis õigus seda aruannet käivitada, saab logi lugeda ka selle ühenduse kaudu. Logis on näha teiste kasutajate nimed, e-posti aadressid ja IP-aadressid.
+
+#### Mida ühendus salvestab
+
+- Ühendus peab selles arvutis kaht logi. Kasutuslogis on tööriist, aeg, kestus, tulemus, versioonid ja tehisintellekti rakenduse liik. Muudatuste logis on iga muudatuse aeg, register, toiming, tulemus ja mõne muudatuse puhul ka dokumendi number.
+- Ühendus ei saada neid logisid Excellentile.
 
 Kui küsimus ei tohi Excellentini jõuda, ärge kasutage tooteabi ega Excellent Knowledge'i ühendust. Fail, mille lisate vestlusele, näiteks tarnija saatelehe, läheb Claude'ile olenemata sellest, kas salvestamine on sees või väljas.
 
@@ -138,13 +183,9 @@ Kui salvestamine on sees:
 - Kui Te ei ole kindel, kas muudatus salvestati, kontrollige Excellent Booksis, enne kui uuesti palute. Kui ühendus katkes kirjutamise ajal, kontrollige kõigepealt tulemust. Seejärel taaskäivitage Claude Desktop.
 - Hoidke Claude Desktopi enda kinnitus ühenduse kirjutamistööriista jaoks sisse lülitatud. See on teine kontroll, mitte see, millele ühendus tugineb.
 
-### Isikuandmed ja personaliandmed Claude Desktopis
+### Isikuandmed Claude Desktopis
 
 Ühendus loeb Excellent Booksi alles pärast seda, kui olete lehel **Excellent Booksi ühendamine** praeguse isikuandmete teksti vastu võtnud. Kui sõnastus muutub, palub leht Teil uuesti otsustada. Nõusoleku tagasivõtmiseks paluge Claude'il avada Excellent Booksi seaded. Märkige lehel **Jah, eemalda salvestatud sisselogimine** ja vajutage **Eemalda salvestatud sisselogimine**. See eemaldab sisselogimise sellest arvutist ja võtab tagasi selle ühenduse nõusoleku. Juba saadetud vastused jäävad Claude'ile Teie ja Anthropicu vaheliste lepingute alusel.
-
-Personali- ja palgaandmeid saab lugeda, kui olete neile jah öelnud pärast nelja hoiatust: andmekaitse, isikuandmete kaitse üldmäärus, ELi tehisintellekti määrus ja täpsus. Et kontrollida, millisele Booksi ühendusele otsus kehtib, paluge Claude'il avada Excellent Booksi seaded ja kontrollige lehel **Excellent Booksi ühendamine** serverit ja kasutajat. Seejärel paluge Claude'il personaliandmed sisse lülitada. Ühendus avab eraldi brauseriakna nelja hoiatuse ning nuppudega **Lülita sisse** ja **Mitte praegu**. Personaliandmed lülitab sisse ainult klõps seal. Igaüks, kes seda brauseriprofiili kasutab, saab seda klõpsata; ainult vestlust võimaldav tehisintellekti klient, millel ei ole tööriista Teie brauseri, ekraani ega selle arvuti käsurea juhtimiseks, ei saa.
-
-Claude Desktopis öelge igal ajal „Lülita personali- ja palgaandmed välja“. Avanevas aknas klõpsake **Lülita välja** ja kontrollige, et seal on **Nõusolekut ei ole antud.** Kui Teie vastu võetud hoiatused muutuvad, on personali- ja palgaandmed jälle väljas, kuni olete selles aknas uued hoiatused läbi lugenud ja uuesti valinud.
 
 Salvestatud sisselogimise muutmiseks paluge Claude'il avada Excellent Booksi seaded ja sisestage andmed lehel **Excellent Booksi ühendamine**.
 
@@ -191,7 +232,7 @@ Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK)
 
 - See ei käivita aruandeid, mis võiksid andmeid muuta või serveri taaskäivitada.
 - Paroolid, API tõendid ja privaatvõtmed on peidetud seal, kus Excellent Books neid hoiab: neid hoidvad registrid on keelatud, parooli, tõendi või võtmega sarnaselt nimetatud väljad jäetakse välja ja tuntav privaatvõtme tekst maskeeritakse igas vastuses. Tavalisse märkusesse, kommentaari või sõnumisse sisestatud parooli ei tunta ära ja seda võidakse näidata.
-- Üks tööriista tulemus ei näita kunagi üle 12 personali- või palgarea, seega 12 töötajaga või väiksemas ettevõttes võib üks tulemus näidata neid kõiki. Suurem tulemus jätab read välja, kuid näitab siiski arvu ja summasid, kuni 12 nimega rühmasummat (näiteks osakonna või töötaja kaupa) ja iga dokumendi päist koos osapoolega. See ei piira seda, mida tehisintellekt paneb kokku mitmest kitsamast küsimusest, ja ühe või kahe inimese kohta käiv summa võib siiski näidata nende palka. Palga andmeid eksportige Excellent Booksis endas.
+- See ei loe ega muuda personali- ja palgaandmeid.
 
 ## Isikuandmed ja isikuandmete kaitse üldmäärus
 
@@ -199,11 +240,9 @@ Vastustes võib olla isikuandmeid, näiteks nimesid, isikukoode, e-posti aadress
 
 ## Personali- ja palgaandmed
 
-Personali- ja palgaandmed on väljas, kuni olete neile jah öelnud pärast nelja hoiatust: andmekaitse, isikuandmete kaitse üldmäärus, ELi tehisintellekti määrus ja täpsus. Claude.ai-s ja telefonis on selleks personaliandmete ruut sisselogimislehel; Claude Desktopis vaadake ülal.
+Personali- ja palgaandmed ei ole selle ühenduse kaudu kättesaadavad ja keegi ei saa neid siin sisse lülitada. See kehtib töötajate, töölepingute, palgasedelite, palgaarvestuste ja palga väljamaksete, puudumiste, töögraafikute ja TSD vormi kohta. Vaadake neid andmeid Excellent Booksis.
 
-Personaliandmete jah hõlmab töötajate, palga, puudumiste ja personali registreid ning aruandeid ühenduse enda nimekirjas. Kontaktid, artiklid ja arved, mille Excellent Books paneb palga- või personalimoodulite alla, pearaamatu palgakanded ning isikuandmed teistes registrites ja aruannetes on loetavad ilma selleta.
-
-Iga vastus selles nimekirjas olevatest personali- ja palgaregistritest ja -aruannetest kordab nelja hoiatust ning allolev ridade piirang kehtib samale nimekirjale. Üks tööriista tulemus ei näita kunagi üle 12 personali- või palgarea, seega 12 töötajaga või väiksemas ettevõttes võib üks tulemus näidata neid kõiki. Suurem tulemus jätab read välja, kuid näitab siiski arvu ja summasid, kuni 12 nimega rühmasummat (näiteks osakonna või töötaja kaupa) ja iga dokumendi päist koos osapoolega. See ei piira seda, mida tehisintellekt paneb kokku mitmest kitsamast küsimusest, ja ühe või kahe inimese kohta käiv summa võib siiski näidata nende palka.
+Palgakanded pearaamatus on tavalised kanded ja need jäävad loetavaks.
 
 ## Tehisintellekt võib eksida
 

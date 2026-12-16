@@ -3,7 +3,7 @@
 import os
 from collections.abc import Mapping
 
-from . import claims, config, privacy
+from . import config, privacy
 
 
 FOLDER = {
@@ -26,7 +26,6 @@ _TEXTS = {
                     "et": "sulgege Codexi rakendus ja avage see uuesti"},
         "connect_page": {"en": "Connect Excellent Books page"},
         "tested_client": {"en": "Codex desktop app on Windows"},
-        "disclosure": claims._DISCLOSURE_BY_APP["codex"],
     },
     "claude-desktop": {
         "gdpr": privacy._GDPR_BY_APP["claude-desktop"],
@@ -42,7 +41,6 @@ _TEXTS = {
                     "et": "väljuge Claude Desktopist ja avage see uuesti"},
         "connect_page": {"en": "Connect Excellent Books page"},
         "tested_client": {"en": "Claude Desktop on Windows"},
-        "disclosure": claims._DISCLOSURE_BY_APP["claude-desktop"],
     },
 }
 

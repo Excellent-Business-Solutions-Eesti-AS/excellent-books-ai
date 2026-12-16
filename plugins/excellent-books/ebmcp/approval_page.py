@@ -1,4 +1,4 @@
-"""Loopback approval and consent pages. Only a validated HTTP POST can change state.
+"""Loopback approval and settings pages. Only a validated HTTP POST can change state.
 
 The bootstrap capability is exchanged once for an instance- and page-bound cookie.
 Cookies alone are insufficient: POST also requires this page's CSRF token and the
@@ -18,12 +18,10 @@ import time
 import unicodedata
 from urllib.parse import parse_qs
 
-from . import config, consent, page_texts, preview_texts, privacy, write_outcome
+from . import config, page_texts, preview_texts, privacy, write_outcome
 from .approval import (ApprovalError, ConnectionChanged, Declined, Expired, Finished, InProgress,
                        NotApproved, OwnerUnknown, UnfinishedWriteCheckRequired, UnfinishedWriteUnavailable,
                        plan_register)
-from .config import ConfigError
-from .consent import hr_text
 from .fonts import FONT_CSS
 
 # Words the connector itself writes into a preview (company/person, stocked item, new record) are
@@ -71,11 +69,9 @@ HEADERS = {
     "Content-Security-Policy": _CSP,
     "Content-Type": "text/html; charset=utf-8",
 }
-_POST_ACTIONS = {"p": ("approve", "decline", "decline-all"), "c": ("on", "off"),
+_POST_ACTIONS = {"p": ("approve", "decline", "decline-all"),
                  "s": ("save", "options", "forget")}
-# A loaded consent page answers for this long after its last request, on either clock: long
-# enough to read the warnings, not a switch-on capability that outlives a closed tab for days
-# (Task 27 review S3).
+# Settings expire after inactivity on either clock.
 CONSENT_PAGE_SECONDS = 1800
 
 
@@ -104,14 +100,6 @@ def _equal(left, right):
 
 
 @dataclass(frozen=True)
-class _Consent:
-    kind: str
-    decision: consent.ConsentKey | str
-    # Display metadata travels with the page and is independent of the consent key.
-    companies: tuple[config.Company, ...] = field(default=(), compare=False)
-
-
-@dataclass(frozen=True)
 class _Settings:
     """The plugin's Connect Excellent Books page (settings_page.py): one target, its own route."""
 
@@ -121,18 +109,18 @@ SETTINGS = _Settings()
 
 @dataclass(frozen=True)
 class _Bootstrap:
-    target: str | _Consent | _Settings
+    target: str | _Settings
     deadline: float
     wall_deadline: float
 
 
 @dataclass
 class _Page:
-    target: str | _Consent | _Settings
+    target: str | _Settings
     cookie: str
     csrf: str
     active: bool = True
-    seen: tuple = (0.0, 0.0)        # (monotonic, wall) of the last request (consent, settings)
+    seen: tuple = (0.0, 0.0)        # (monotonic, wall) of the last request (settings)
     # Settings pages only (settings_page.py): the page language, the forms drawn (each form's own
     # token -> the settings revision, consent text and connection it was drawn for; Astra review
     # of slice 3, MUST 2 and 4), and each spent token's own submission and answer (a double
@@ -146,7 +134,7 @@ class _Page:
     def route(self):
         if isinstance(self.target, _Settings):
             return "s"
-        return "c" if isinstance(self.target, _Consent) else "p"
+        return "p"
 
 
 class _Server(ThreadingHTTPServer):
@@ -239,13 +227,13 @@ class PageServer:
                      or self._within(self._ended_seen, ENDED_GRACE_SECONDS))
             if active or grace:
                 return
-            # A loaded consent or settings page keeps the socket available for later withdrawal.
+            # A loaded settings page keeps the socket available for later withdrawal.
             # Retire write approval state on its own schedule even if that socket stays open.
             self._pages = {key: page for key, page in self._pages.items()
-                           if page.route in ("c", "s")}
+                           if page.route == "s"}
             self._bootstraps = {
                 key: item for key, item in self._bootstraps.items()
-                if isinstance(item.target, (_Consent, _Settings)) and self._bootstrap_alive(item)
+                if isinstance(item.target, _Settings) and self._bootstrap_alive(item)
             }
             self._done_seen.clear()
             self._ended_seen.clear()
@@ -284,38 +272,17 @@ class PageServer:
             return self._bootstrap_url(plan_id)
 
     def _consent_expired(self, page):
-        """A consent or settings page expires CONSENT_PAGE_SECONDS after its last request."""
-        if page.route not in ("c", "s"):
+        """A settings page expires CONSENT_PAGE_SECONDS after its last request."""
+        if page.route != "s":
             return False
         mono, wall = page.seen
         return (self._clock() - mono >= CONSENT_PAGE_SECONDS
                 or self._wall() - wall >= CONSENT_PAGE_SECONDS)
 
-    def consent_waiting(self, kind, decision):
-        """True while a consent window for this decision can still be used: its
-        bootstrap is alive or its page was loaded and has not expired (Task 27 review S2)."""
-        target = _Consent(kind, decision)
-        with self._lock:
-            if any(item.target == target and self._bootstrap_alive(item)
-                   for item in self._bootstraps.values()):
-                return True
-            return any(page.target == target and page.active and not self._consent_expired(page)
-                       for page in self._pages.values())
-
     def _language(self, language):
         """A page language the texts have, else the default. The pages follow the browser's
         Accept-Language, as the hosted ones (Sol review of 14fbad6, MUST-FIX)."""
         return language if language in self.texts.TEXTS else self.texts.DEFAULT_LANGUAGE
-
-    def _consent_copy(self, language=None):
-        language = self._language(language)
-        return language, self.texts.TEXTS[language]
-
-    def consent_bootstrap_url(self, kind, decision, *, companies=()):
-        if kind != "hr" or not decision:
-            raise ValueError("Consent requires a supported kind and a connection.")
-        with self._lock:
-            return self._bootstrap_url(_Consent(kind, decision, companies))
 
     def settings_bootstrap_url(self):
         """A one-time address for the plugin's settings page; only the launcher sees it."""
@@ -327,14 +294,6 @@ class PageServer:
             bootstrap = self._bootstraps.get(url.rsplit("/", 1)[1])
             if bootstrap is not None and isinstance(bootstrap.target, _Settings):
                 del self._bootstraps[url.rsplit("/", 1)[1]]
-            self.stop_if_idle()
-
-    def discard_consent_bootstrap(self, url):
-        with self._lock:
-            secret = url.rsplit("/", 1)[1]
-            bootstrap = self._bootstraps.get(secret)
-            if bootstrap is not None and isinstance(bootstrap.target, _Consent):
-                del self._bootstraps[secret]
             self.stop_if_idle()
 
     def _bootstrap_url(self, target):
@@ -355,13 +314,6 @@ class PageServer:
             # One loaded settings page at a time: a newer tab ends an older tab's authority.
             for page_id, page in list(self._pages.items()):
                 if page.route == "s":
-                    del self._pages[page_id]
-        elif isinstance(target, _Consent):
-            # One loaded page per kind AND connection keeps withdrawal available without
-            # accumulating tabs' authority; another connection's tab stays alive (Sol re-check
-            # of fb866b9). Replace it only once the browser has loaded the next one.
-            for page_id, page in list(self._pages.items()):
-                if isinstance(page.target, _Consent) and page.target == target:
                     del self._pages[page_id]
         else:
             self._loaded.add(target)
@@ -497,11 +449,6 @@ input[aria-invalid=true],input[aria-invalid=true]:focus {border-color:var(--err)
 .tick input[aria-invalid=true]:focus-visible {outline:2px solid var(--rx)}
 .consent {background:var(--lp); border-radius:12px; padding:1.2rem 1.3rem; margin:1.4rem 0}
 .consent h2 {font-size:1.25rem}
-.consent-full {margin-top:0}
-.consent-full p {margin:0 0 .6rem}
-.consent-full p:last-child {margin-bottom:0}
-.consent-full ol {margin:.6rem 0 0; padding-inline-start:1.4rem}
-.consent-full li + li {margin-top:.6rem}
 details {border-top:1px solid var(--lb); padding:.2rem 0}
 details:last-child {border-bottom:1px solid var(--lb)}
 summary {cursor:pointer; font-weight:700; min-height:48px; display:flex; gap:.5rem;
@@ -804,43 +751,6 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
     if not hosted and queued:
         parts.append("</div>")
     return "".join(parts) + ("</body></html>" if hosted else _LOCAL_END)
-
-
-def _render_consent(page_id, authority, enabled, message, language, copy, buttons=True):
-    parts = _page_start(language, copy["consent_title_hr"], local=True)
-    parts.append('<div class="card"><div class="consent consent-full">')
-    parts.append(f"<p>{_text(copy['consent_hr_intro'])}</p><ol>")
-    parts.extend(f"<li><p><strong>{_text(copy['consent_hr_%d_head' % n])}:</strong> "
-                 f"{_text(copy['consent_hr_%d_body' % n])}</p></li>" for n in range(1, 5))
-    parts.append("</ol>")
-    parts.append("</div>")
-    status = message or copy["consent_on" if enabled else "consent_off"]
-    parts.append(_status(status, alert=not buttons, success=False))
-    if buttons:
-        # The 500 page draws none: after a failed save the state is unknown (review S4).
-        companies = getattr(authority.target, "companies", ())
-        if len(companies) > 1:
-            label = page_texts.SETTINGS_TEXTS[language]["company"]
-            names = ", ".join(company_display_name(company, copy["company"]) for company in companies)
-            parts.append(f"<p>{_text(label)}: {_text(names)}</p>")
-        path = f"/c/{page_id}"
-        # The hash of the text drawn above: a yes records exactly that wording, whatever the
-        # browser asks for by the time it posts (Sol review of 14fbad6, MUST-FIX).
-        parts.append(f'<form method="post" action="{path}/off">'
-                     f'<input type="hidden" name="csrf" value="{authority.csrf}">'
-                     f'<input type="hidden" name="text" value="{consent.page_digest(copy)}">'
-                     '<div class="buttons">')
-        if enabled:
-            parts.append(f'<button type="submit" formaction="{path}/off">'
-                         f'{_text(copy["consent_switch_off"])}</button>')
-        else:
-            parts.append(f'<button type="submit" formaction="{path}/on">'
-                         f'{_text(copy["consent_switch_on"])}</button>'
-                         f'<button type="submit" formaction="{path}/off" name="later" value="1">'
-                         f'{_text(copy["consent_not_now"])}</button>')
-        parts.append("</div></form>")
-    parts.extend(["</div>", _LOCAL_END])
-    return "".join(parts)
 
 
 # Preview keys shown in a block of their own; every key not drawn otherwise is in "details".
@@ -1469,26 +1379,6 @@ class _Handler(BaseHTTPRequestHandler):
             plan, page_id, authority, message=None if state == "pending" else state),
             cookie=self._cookie("p", page_id, "", clear=True) if not authority.active else None)
 
-    def _consent_result(self, page_id, authority, action=None, language=None):
-        """`language`: for a GET the browser's; for a POST the language of the text the form
-        names, so "on" records the wording that page drew."""
-        target = authority.target
-        authority.seen = (self.owner._clock(), self.owner._wall())
-        language, copy = self.owner._consent_copy(language)
-        try:
-            if action == "on":
-                # The hash of the text this page showed, in its language.
-                consent.record(target.kind, target.decision, hr_text(copy))
-            elif action == "off":
-                consent.withdraw(target.kind, target.decision)
-            enabled = consent.given(target.kind, target.decision)
-        except (OSError, ConfigError):
-            self._respond(500, _render_consent(page_id, authority, False, copy["consent_error"],
-                                               language, copy, buttons=False))
-            return
-        message = copy["consent_close"] if action == "later" else None
-        self._respond(200, _render_consent(page_id, authority, enabled, message, language, copy))
-
     def do_GET(self):
         if not self._host_ok():
             self._respond(403)
@@ -1522,10 +1412,7 @@ class _Handler(BaseHTTPRequestHandler):
                     # Kaupo 2026-12-07 approved this text; the same answer with or without a page.
                     self._respond(403, message="other_browser" if route == "p" else "error")
                     return
-                if route == "c":
-                    self._consent_result(page_id, authority, language=self._language())
-                else:
-                    self._result(page_id, authority, self.owner.store.get(authority.target))
+                self._result(page_id, authority, self.owner.store.get(authority.target))
             else:
                 self._respond(404)
 
@@ -1575,20 +1462,6 @@ class _Handler(BaseHTTPRequestHandler):
             if (authority is None or not authority.csrf or len(csrf) != 1
                     or not _equal(csrf[0], authority.csrf)):
                 self._respond(403)
-                return
-            if route == "c":
-                if action == "off" and form.get("later") == ["1"]:
-                    action = "later"
-                # The text the page drew, by its hash: "on" needs it, and a form naming a text no
-                # page draws (or one not current) is refused. A switch-off needs no wording.
-                shown = form.get("text")
-                language = (consent.page_language(shown[0])
-                            if shown is not None and len(shown) == 1 else None)
-                if language is None and (action == "on" or shown is not None):
-                    self._respond(400)
-                    return
-                self._consent_result(page_id, authority, action,
-                                     language if language is not None else self._language())
                 return
             plan = self.owner.store.get(authority.target)
             if plan is None or plan.state != "pending":

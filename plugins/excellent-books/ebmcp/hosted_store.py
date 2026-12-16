@@ -45,7 +45,6 @@ class Saved:
     origin: str
     companies: tuple[tuple[str, str], ...]
     gdpr: bool
-    hr: bool
     writes: bool
     client: str
     key: str
@@ -55,6 +54,7 @@ class Saved:
     approve_in_chat: bool = False
     language: str = "en"
     gdpr_hash: str = ""
+    hr: bool = False
     hr_hash: str = ""
     writes_suspended: bool = False
 

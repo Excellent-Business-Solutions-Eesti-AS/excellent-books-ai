@@ -200,13 +200,17 @@ class AuditLog:
             return prune_files(self.path, cutoff)
 
 
+def log_paths(path: Path) -> list[Path]:
+    """Current log, size backups and any interrupted rotation."""
+    return [path, *(_numbered(path, n) for n in range(1, BACKUP_COUNT + 1)),
+            path.with_name(path.name + ".rotating")]
+
+
 def prune_files(path: Path, cutoff: datetime.datetime) -> int:
     """Remove lines dated before `cutoff` from a rotated log: the file, its backups and a file
     set aside by an interrupted rotation. The caller holds the lock its writer uses. Shared by the
     audit trail and usage.py (Kaupo 2026-11-19: both keep 90 days)."""
-    paths = [path, *(_numbered(path, n) for n in range(1, BACKUP_COUNT + 1)),
-             path.with_name(path.name + ".rotating")]
-    return sum(_prune_file(candidate, cutoff) for candidate in paths)
+    return sum(_prune_file(candidate, cutoff) for candidate in log_paths(path))
 
 
 def _fsync_dir(folder: Path) -> None:
@@ -224,7 +228,7 @@ def _fsync_dir(folder: Path) -> None:
 def _dated_before(line: bytes, cutoff: datetime.datetime) -> bool:
     try:
         return datetime.datetime.fromisoformat(json.loads(line)["at"]) < cutoff
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, RecursionError):
         # Leave damaged or undated lines available for inspection.
         return False
 

@@ -159,7 +159,7 @@ def write_lifespan(app, sessions) -> None:
         # The write trail and, since Kaupo 2026-11-19 (45f review N5), the usage log: both keep
         # 90 days. Each prune swallows its own disk errors, so one never stops the other.
         audit.prune(now)
-        usage.prune(now)
+        usage.prune(now)  # Totals and cleanup share the usage writer lock.
 
     async def prune_logs():
         await asyncio.to_thread(prune_both, datetime.now(timezone.utc))
@@ -251,6 +251,7 @@ def log_servers(env) -> frozenset[str]:
     (`EBMCP_HOSTED_LOG_SERVERS`, exact host:port, empty by default). The proof is written and part
     of the hosted security gate (Task 48); a malformed list proves nothing (Task 44). A ":443"
     entry is kept as "host", like the origin check_destination returns (Sol review of PR #4 fixes)."""
+    # Name the server log in both hosted agreement texts before listing any server.
     raw = _entries(env.get("EBMCP_HOSTED_LOG_SERVERS") or "")
     if not all(entry.isascii() for entry in raw):
         return frozenset()
@@ -910,7 +911,7 @@ def restorer(store: hosted_store.HostedOAuthStore, client: standardid.Client, en
         except NotAllowed:
             store.delete_grant(grant_id)
             return None
-        if (saved.gdpr_hash, saved.hr_hash) != consent.hosted_hashes(saved.language):
+        if saved.gdpr_hash != consent.hosted_hashes(saved.language)[0]:
             store.delete_grant(grant_id)
             return None
         companies = tuple(config.Company(number, name) for number, name in saved.companies)

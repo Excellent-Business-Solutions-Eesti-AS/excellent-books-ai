@@ -17,7 +17,7 @@ adds is what no ERP right covers:
   system fields (UUID, ServerSequence, SyncFlags), packed matrices and the record's own key on
   an update are refused;
 - document approval cannot be cleared and documents cannot be marked invalid. Setting an
-  approval includes a warning in the preview. Quotations have no approval and supplier
+  approval includes a warning in the preview. Quotations have no approval. Supplier and personnel
   payments can only be saved as drafts. OKFlag, DoneFlag and OrderedFlag are refused where
   they do not approve the register (`RESERVED_APPROVALS`) and on every line;
 - a payment (IPVc, OPVc) is written only with the fields measured on pkorea (`PAYMENT_FIELDS`);
@@ -72,13 +72,14 @@ MAX_ROWS = 200
 FIELD_LIMITS = {"invc": {"Code": 20, "Name": 100, "Unittext": 10, "Group": 5, "BarCode": 20,
                          "AlternativeCode": 40}}
 # The fields that approve a document, per register, in wire order (Books' spelling). Measured on
-# pkorea 1370 (docs/2026-11-16-write-recipes.md). Quotations have no approval and supplier
+# pkorea 1370 (docs/2026-11-16-write-recipes.md). Quotations have no approval. Supplier and personnel
 # payments are draft-only in the connector. Registers without an entry use DEFAULT_APPROVAL_FIELDS.
 APPROVAL_FIELDS = {
     "ivvc": ("OKFlag",), "orvc": ("OKFlag",), "shvc": ("OKFlag",), "povc": ("OKFlag",),
     "puvc": ("OKFlag",), "vivc": ("OKFlag",), "ipvc": ("OKFlag",),
     "expvc": ("OKFlag",),                # measured 2026-12-03, write recipes section 13
     "opvc": (),
+    "ppvc": (),
     "qtvc": (),
 }
 DEFAULT_APPROVAL_FIELDS = ("okflag", "doneflag")      # casefolded
@@ -116,6 +117,8 @@ STATE_FLAG = re.compile(r"^(inv|invd|iv|or|po|pu|qt|vi|pi|ship)flag$|madeflag$|e
 NO_APPROVAL = {
     "qtvc": "a quotation is not approved in Books: it has no OK. It is accepted or "
             "turned into an order in Excellent Books itself.",
+    "ppvc": "a personnel payment is ordered and marked done in Excellent Books itself. "
+            "This connector saves it only as a draft.",
     "opvc": "a supplier payment is ordered and marked done in Excellent Books itself, because "
             "ordering it there leads to sending it to the bank. This connector saves it only "
             "as a draft.",
@@ -1498,10 +1501,6 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         if any(name.casefold() == "custtype" and str(value).strip() not in ("", "0")
                for name, value in (current or {}).items()):
             raise ChangeError(CONTACT_FIELD_REFUSAL % contact_reg_nr)
-    if privacy.is_hr(register=register) and len(lines) > privacy.PAYROLL_MAX_ROWS:
-        # The preview shows each line as it is now: more than the HR cap would be an export.
-        raise ChangeError("An HR or payroll change covers at most %d lines at once."
-                          % privacy.PAYROLL_MAX_ROWS)
     _check_controls(header, lines)
     _check_hints(register, header)
     _check_reserved(register, header, lines)
@@ -1571,12 +1570,13 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         if register.casefold() == "trvc":
             _check_manual_transaction(session, record_id, current)
         # Review 2026-11-30 MUST: an ordered payment waits for the bank; only a draft changes.
-        if register.casefold() == "opvc" and any(
+        if register.casefold() in ("opvc", "ppvc") and any(
                 str(v).strip() == "1" for k, v in current.items()
                 if k.casefold() in ("orderedflag", "doneflag")):
-            raise ChangeError("Supplier payment %s is already ordered in Excellent Books, so it "
+            kind = "Supplier" if register.casefold() == "opvc" else "Personnel"
+            raise ChangeError("%s payment %s is already ordered in Excellent Books, so it "
                               "is not changed through this connector: only a draft is. Change "
-                              "it in Excellent Books itself. Nothing was planned." % record_id)
+                              "it in Excellent Books itself. Nothing was planned." % (kind, record_id))
         if register.casefold() == "orvc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(APPROVED_ORDER_REFUSED % record_id)
         if register.casefold() == "ivvc" and str(current.get("OKFlag", "")).strip() == "1":
@@ -1586,10 +1586,6 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         if register.casefold() == "expvc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(APPROVED_EXPENSE_CLAIM_REFUSED % record_id)
         _check_required(register, header, lines, record_id, current_lines)
-        if privacy.is_hr(register=register) and len(current_lines) > privacy.PAYROLL_MAX_ROWS:
-            raise ChangeError("An HR or payroll preview covers at most %d lines at once. "
-                              "Make this change in Excellent Books itself."
-                              % privacy.PAYROLL_MAX_ROWS)
         before = {k: current.get(k, "") for k in header}
         preview["record_id"] = record_id
         preview["document_now"] = {
@@ -1620,8 +1616,6 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         preview["fields"] += [dict({"field": k}, **extra) for k, extra in shown.items()
                               if k not in header]
         if lines:
-            # "lines", not "rows": the payroll limit empties a "rows" list, and a person must
-            # see every line they approve.
             preview["lines"] = lines
     effective = _effective_credit_header(header, current) if is_invoice else {}
     planned_fields = {k.casefold() for k in header}

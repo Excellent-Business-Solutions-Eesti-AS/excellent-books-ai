@@ -11,7 +11,7 @@ import re
 import secrets
 import tempfile
 
-from . import config, control, page_texts, privacy
+from . import config, control, privacy
 
 
 @dataclass(frozen=True)
@@ -28,13 +28,6 @@ def key(cfg: config.Config) -> ConsentKey:
             single = replace(cfg.for_company(number), companies=())
             legacy.append(config.connection_id(single))
     return ConsentKey(config.consent_id(cfg), tuple(legacy))
-
-
-def hr_text(copy):
-    """The exact wording the HR window shows."""
-    points = " ".join("%d. %s: %s" % (n, copy["consent_hr_%d_head" % n],
-                                      copy["consent_hr_%d_body" % n]) for n in range(1, 5))
-    return copy["consent_hr_intro"] + " " + points
 
 
 def _digest(text: str) -> str:
@@ -64,31 +57,19 @@ def current_hashes(kind: str) -> frozenset[str]:
     """Current wording hashes for the selected app's consent records."""
     if kind == "gdpr":
         return frozenset(_digest(text) for text in plugin_gdpr_texts().values())
-    if kind == "hr":
-        return frozenset([_digest(privacy.HR_CONSENT_TEXT),
-                          *(_digest(hr_text(copy)) for copy in page_texts.TEXTS.values())])
     return frozenset()
 
 
-def page_digest(copy) -> str:
-    """The hash of the wording shown on the HR consent form."""
-    return _digest(hr_text(copy))
+# A rollback to 1.0.51 checks these HR hashes on every saved sign-in.
+_LEGACY_HR_HASH = {
+    "en": "9f516b5d2c05f600dcd78c7f721cacd08dfe5e12d7fc512b8072ea9f4d9c926d",
+    "et": "90a5e135f380f17d52ba237387cad2b879fa66b068c5dcf034a75a2e2d1eb146",
+}
 
 
 def hosted_hashes(language: str) -> tuple[str, str]:
-    """Hash the GDPR and HR wording shown at hosted sign-in."""
     return (_digest(privacy.hosted_gdpr_text(language)),
-            page_digest(page_texts.hosted_copy(language)))
-
-
-def page_language(digest: str) -> str | None:
-    """The language of the current HR consent text with this hash, if any."""
-    if not isinstance(digest, str):
-        return None
-    for language, copy in page_texts.TEXTS.items():
-        if secrets.compare_digest(page_digest(copy), digest):
-            return language
-    return None
+            _LEGACY_HR_HASH.get(language, _LEGACY_HR_HASH["en"]))
 
 
 def _store() -> Path:
