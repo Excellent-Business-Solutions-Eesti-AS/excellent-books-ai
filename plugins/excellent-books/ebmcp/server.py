@@ -1993,9 +1993,15 @@ async def describe_register(register: str = "", search: str = "",
                            "WebExcellentAPI, which this listing uses: the Books "
                            "administrator can allow it. Otherwise try again in a "
                            "few minutes."}
-        return register_fields.describe(
-            registers, register, search, standard=register_fields._standard_only(session),
-            build=getattr(session, "system_version", None))
+        standard = register_fields._standard_only(session)
+        result = register_fields.describe(registers, register, search, standard=standard,
+                                          build=getattr(session, "system_version", None))
+        miss = result.get("error") == "unknown_register" or result.get("count") == 0
+        if not standard and (miss or "header" in result) and register_fields.refresh(
+                session, older_than=0 if miss else 3600):
+            return register_fields.describe(register_fields.held(session), register, search,
+                                            standard=False, build=getattr(session, "system_version", None))
+        return result
 
     return await _erp(work, company=company, expected_connection=connection)
 

@@ -57,9 +57,10 @@ import unicodedata
 import urllib.parse
 from decimal import Decimal
 from typing import Optional
+from xml.etree import ElementTree
 
 from . import (approval, audit, config, control, dates, erp, preview_texts, privacy, register_fields,
-               report_html, unfinished_write, write_outcome)
+               remote_catalog, report_html, unfinished_write, write_outcome)
 from .money import pad as pad_money, total as money_total
 from .preview_texts import message
 
@@ -367,6 +368,50 @@ CLOSED_PATTERNS = (
     (re.compile(r"WebService|Hosting|LocalMachine|^HAL|Stats|Cloud"), _SERVER),
     (re.compile(r"Log(?!ist)|His\d*Vc$|\wArchive"), _HISTORY),
 )
+
+# Standard registers without an entry window in Books 8.5.56.1377.
+NO_ENTRY_WINDOW = frozenset("""
+aichatvc ascountryvc asinappvc aspeventsvc aspplannedupdatesvc asproductstatusvc asproductvc
+asstorevc assubmlocvc assubmissionvc at2movvc at2puvc at2respvc atvc acceptancevc
+accountrecondatavc actdisp2vc actexportvc activegroupcallvc amazonec2pricelistvc
+amazoninstancelistvc anna2contextvc annachatnodevc appstorereviewvc appstorestatvc
+approvalrequestvc autoreplylistvc autodefheadervc automatedtestsvc buqtvc bademailaddressvc
+bankrecvc banktrsetvc boletovc bouncedmailvc brazileinvtypevc buttongridvc cctxvc clinivvc
+cloutvivc cmunread2vc cocuservicevc coivvc cpdigiuploadvc csvc cubalvc cuexpvc cuivvc
+cuserviceusagevc cargreqpackvc chatfiltervc chatnamecustomervc clientsyncprogressvc couplotevc
+couponconvc credcardtransvc credmanpayplanvc creditcardparmvc custcontmodulevc custrentstatvc
+dbchangetestvc dateversionvc defjobcustvc discountstaircasevc docrowvc docvc excbrowsecolumnvc
+exckprsvc excsearchrecordvc excwebngupdatesvc easyrentvc emailvalidationvc enablerfilestatevc
+eventplacevc excaevc excurgroupvc excurtypevc excursionvc excursionrsvc favactvc giftreceiptvc
+guestrsvc hobmakevc htscompaniesregvc htsfilevc htsseenvc halfunctionvc hansaversionvc
+iapproductvc icsvc insercovc iusvc intinrsvc invbalvc invitationsvc invrsvc itempackvc
+itempricevc json_regdefvc jobrestypemtrxvc kmcountvc langformatvc loanfeesmatrixvc
+locloypointsredeemvc lookupresultvc loypointsredeemvc m4jobvc mpesatransvc machineshiftvc
+mailreadvc maintcheckcachevc mexicanpaymethodvc nutritionfactssetvc oledocvc oppvc objbalvc
+objstatvc offsernrivvc optincustomervc pbvc persvc plprogramvc privwipvc prpoinvc prsoinvc
+pagesetupvc planmessagetextvc presencemessagev1vc presencereplyv1vc pricedetailsvc printselvc
+prodpack2vc pushdevicev1vc pushmessagev1vc qtanalysisvc relistsetvc ritvc reasonvc recvervc
+receiptentryvc receivedmessagevc recentcallsvc rentresbookvc repdefvc reqtranfvc rescatvc
+reseventtypevc reseventtypersvc restdepvc restitemdepvc restpanelvc reststatrsvc retorlinkvc
+routevc royaltyexceptionvc royaltymaintvc royaltyrepvc rtlangvc rustaxexpvc rustaxpervc
+smprofilevc stvc swmvc savedllmscorevc savedskypedatavc scoredcodevc serbalvc servcuvc
+servicerequestheadervc simplewebpagevc sitevc slowfunctionsvc softfvc sortrecord3vc
+standardinviteclientvc stockusedvc subitemgroupvc subitemvc subscriptiontransvc subscriptionvc
+systaxvc systemusagesettingvc tbvc txivvivc tablelayoutvc tableviewvc talkbotpronmodelvc
+talkbotpronwordvc taxmatrixvc taxschedvc teltrunkvc termsacceptancevc timingdatavc tobeivvc urlvc
+usrowvc unokedvc usedipaddressvc vatcodevc vativmonthseqvc vebalvc veprretentionvc vmheadvc vsvc
+varmatrxentryvc variancestatusvc vehiclevc wrvc webappversionsvc webavailableapp2vc
+webngfastlinkvc webngforumcatvc webngforumfavoritesvc webngshopbasketmatrixvc windowdynvaluesvc
+windowstatevc wizardvc xsrsvc youtubechannelvc youtubevideovc rcvcv2
+""".split())
+
+# A dropped connection must not close a register our recipes write regularly.
+_RECIPE_REGISTERS = frozenset({
+    "ivvc", "vivc", "orvc", "qtvc", "opvc", "ipvc", "expvc", "actvc", "plvc", "pldefvc",
+    "trvc", "cuvc", "invc", "puvc", "shvc",
+})
+_write_crashes = set()
+
 # An invoice needs a contact marked for that side; Books refuses it otherwise, after the person
 # has already approved the preview. An activity only needs the supplied contact to exist.
 CONTACT_SIDE = {"ivvc": ("custcode", "CUType", "a customer"),
@@ -448,7 +493,45 @@ def closed_reason(register) -> Optional[str]:
     if not reason and (privacy.is_secret_register_name(name)
                        or privacy.is_secret_register_name(re.sub(r"Vc$", "", name))):
         reason = _SECRET
+    if not reason and folded in NO_ENTRY_WINDOW:
+        reason = ("{name} has no entry window in Excellent Books. Saving to it from outside "
+                  "restarts Excellent Books for all users.")
     return reason.format(name=name) if reason else None
+
+
+def _crash_marker(session, register):
+    key = session.cfg.origin.casefold() + "\n" + register.casefold()
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return config.data_dir() / ".cache" / "write-crashes" / digest
+
+
+def _remember_write_crash(session, register):
+    marker = _crash_marker(session, register)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        _write_crashes.add(marker.name)
+
+
+def _check_write_crash(session, register):
+    if register.casefold() in _RECIPE_REGISTERS:
+        return
+    marker = _crash_marker(session, register)
+    if marker.name in _write_crashes or marker.exists():
+        raise ChangeError("Excellent Books stopped during an earlier write to this register, "
+                          "so this connector does not write to it any more. The usual reason "
+                          "is that the register has no entry window. After the window is added, "
+                          "Excellent support can open it again.")
+
+
+def _own_register(register, build):
+    if register.casefold() in _RECIPE_REGISTERS:
+        return False
+    standard = remote_catalog.register_fields(build)
+    if standard is None and build != "8.5.56.1377":
+        standard = remote_catalog.register_fields("8.5.56.1377")
+    return bool(standard) and register.casefold() not in map(str.casefold, standard)
 
 
 def _flag(name: str, value: str) -> str:
@@ -493,7 +576,7 @@ def _get(session, path: str, **params):
     return response
 
 
-def _listing(session, register: str):
+def _listing(session, register: str, *, retry=True):
     """(canonical register name, its field listing) or (register, None). Case-insensitive: the
     listing is keyed by Books' own spelling, and "ivvc" must not skip the field check."""
     entry = register_fields.declared(session, register)
@@ -508,6 +591,8 @@ def _listing(session, register: str):
     for name in every:
         if name.casefold() == register.casefold():
             return name, register_fields.declared(session, name)
+    if retry and register_fields.refresh(session):
+        return _listing(session, register, retry=False)
     return register, None
 
 
@@ -604,8 +689,8 @@ def _lines(rows, update: bool) -> list:
     return out
 
 
-def _check_names(session, entry, register: str, header: dict, lines: list) -> tuple:
-    """Refuses what is not written here. Returns (header, lines) in Books' own spelling."""
+def _check_names(session, entry, register: str, header: dict, lines: list, *, retry=True) -> tuple:
+    """Return the names in Books' spelling and the listing that checked them."""
     names = list(header) + [k for line in lines for k in line if k != "line"]
     for name in names:
         if not _NAME.match(str(name)):
@@ -616,7 +701,7 @@ def _check_names(session, entry, register: str, header: dict, lines: list) -> tu
                           "this connector does not write it. Change it in Excellent Books itself."
                           % ", ".join(secret))
     if not entry:
-        if isinstance(session, erp.MyStandardSession) and config.mode() == "hosted":
+        if register_fields._standard_only(session):
             raise ChangeError("The fields for %s are unavailable on this MyStandard connection. "
                               "Nothing was planned. You can still plan new contacts, new items "
                               "and goods receipts here. Make this change in the Excellent Books "
@@ -637,6 +722,10 @@ def _check_names(session, entry, register: str, header: dict, lines: list) -> tu
                  for n in invalid_lines if n.casefold() in heads]
     unknown = [n for n in invalid_header + invalid_lines
                if n.casefold() not in heads and n.casefold() not in rows]
+    # A field the company added can also stand on the other side under a name already listed.
+    if (unknown or refusals) and retry and register_fields.refresh(session):
+        entry = register_fields.declared(session, register, fetch=False)
+        return _check_names(session, entry, register, header, lines, retry=False)
     if unknown:
         near = register_fields.closest(unknown, entry, register=register)
         refusals.append("%s has no field %s.%s%s" % (
@@ -667,7 +756,7 @@ def _check_names(session, entry, register: str, header: dict, lines: list) -> tu
     if register.casefold() == "vivc" and any(
             k.casefold() == "vatval" for line in lines for k in line):
         raise ChangeError(VIVC_LINE_VAT_REFUSED)
-    return header, lines
+    return header, lines, entry
 
 
 def too_long(register: str, fields: dict) -> list:
@@ -717,8 +806,8 @@ def _check_price_decimals(register: str, header: dict, lines=()) -> None:
                                       % (name, value, _DECIMAL_WORDS[most], advice))
 
 
-def _check_numbers_and_times(entry: dict, header: dict, lines: list) -> None:
-    """Check typed numbers and times. Rewrite whole numbers without their trailing .0."""
+def _check_numbers_and_times(entry: dict, header: dict, lines: list) -> dict:
+    """Check numbers and times and remember which zero values Books can omit on a read."""
     header_types = entry.get("types") or {}
     # An old listing has no line types; a name on both sides keeps only its header type there.
     line_types = (entry.get("line_types") if "line_types" in entry else
@@ -757,6 +846,10 @@ def _check_numbers_and_times(entry: dict, header: dict, lines: list) -> None:
         raise ChangeError("%s: give the time as 24-hour HH:MM, for example 14:30. "
                           "Excellent Books would read 2:30 PM as 02:30. Nothing was planned."
                           % ", ".join(wrong_times))
+    omitted = {"M4Int", "M4Long", "M4Set", "M4Mark"}
+    return {"header": tuple(k for k in header if header_types.get(k) in omitted),
+            "lines": tuple(sorted({k for line in lines for k in line
+                                   if k != "line" and (line_types or {}).get(k) in omitted}))}
 
 
 def _check_lengths(register: str, header: dict) -> None:
@@ -1473,6 +1566,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     if stopped:
         return stopped
     register = _register(register)
+    _check_write_crash(session, register)
     record_id = _record_id(register, record_id)
     if record_id and register.casefold() == "pldefvc" and "/" not in record_id:
         record_id = _resolve_price_list(session, record_id) or record_id
@@ -1505,7 +1599,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     _check_hints(register, header)
     _check_reserved(register, header, lines)
     _check_posting_ticks(register, header, lines)
-    header, lines = _check_names(session, entry, register, header, lines)
+    header, lines, entry = _check_names(session, entry, register, header, lines)
     _check_payment_fields(register, header, lines)
     _check_lengths(register, header)
     # Before _dates, which copies the header into a quotation's variants: the whole-number rewrite
@@ -1518,7 +1612,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         named = _effective_credit_header(header)
         if _amount(named.get("invtype")) == 3 and not _invoice_number(named.get("credinv")):
             raise ChangeError("Give CredInv as the credited invoice number in digits and plan again.")
-    _check_numbers_and_times(entry, header, lines)
+    zero_checks = _check_numbers_and_times(entry, header, lines)
     _check_price_decimals(register, header, lines)
     if not record_id:
         _check_required(register, header, lines, record_id)
@@ -1637,6 +1731,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         if record_id and len(record_id.split("/")) == 2:
             # Sol check of b9d9b7b3: a customer's own price stays as it is (measured 12-04).
             warnings.append(message("price_list_edit", list=record_id.split("/")[0], record_id=record_id))
+    if _own_register(register, getattr(session, "system_version", None)):
+        warnings.append(message("own_register", register=register))
     if warnings:
         preview["warnings"] = warnings
     build = getattr(session, "system_version", None)
@@ -1661,6 +1757,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         "system_version": build,
         "date_format": date_format,
         "date_checks": date_checks,
+        "zero_checks": zero_checks,
         **unfinished_write.plan_identity(session)}
     path = (urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/")
             + _record_path(register, record_id or None))
@@ -1992,17 +2089,54 @@ def _nothing_saved(session, register: str, status, body, before: Optional[str]) 
             and _unchanged_sequence(session, register, before))
 
 
-def _refused_nothing_saved(register: str, reply: str, lines: int, approved) -> dict:
+def _keyless_refusal(session, register: str, response, before: Optional[str]) -> Optional[str]:
+    """Return Books' messages only if the keyless reply and a fresh read confirm the baseline."""
+    if getattr(response, "status", None) != 200 or before is None:
+        return None
+    text = write_outcome._evidence_text(response.body)
+    if text is None:
+        return None
+    declaration = write_outcome._DECLARATION.match(text)
+    start = declaration.end() if declaration else 0
+    try:
+        root = ElementTree.fromstring(text[:start] + "<reply>" + text[start:] + "</reply>")
+    except (ElementTree.ParseError, LookupError, ValueError):
+        return None
+    data = [node for node in root.iter() if write_outcome._local(node.tag) == "data"]
+    if len(data) != 1 or data[0] not in root or data[0].tag != "data":
+        return None
+    doc = data[0]
+    if (doc.get("sequence") != before or doc.get("register", register) != register
+            or len(doc) != 1 or doc[0].tag != register
+            or doc[0].get("register", register) != register
+            or not doc[0].get("url", "").endswith("/" + register + "/")):
+        return None
+    messages = [node for node in root if node.tag in ("message", "error") and not len(node)]
+    for node in messages:
+        if not node.get("description", "").strip() and node.text:
+            node.set("description", node.text.strip())
+    if not any(node.get("description", "").strip() for node in messages):
+        return None
+    if not _unchanged_sequence(session, register, before):
+        return None
+    return "".join(ElementTree.tostring(node, encoding="unicode") for node in messages)
+
+
+def _refused_nothing_saved(register: str, reply: str, lines: int, approved, *, keyless=False) -> dict:
     """A refusal by shape with Books' write sequence unmoved: nothing was saved."""
     audit.record("apply_record_change", register=register, outcome="failed",
                  reason="refused_nothing_saved", lines=lines, **audit.approval_facts(approved))
     said = erp.reply_problems(reply)
+    if keyless:
+        note = "Excellent Books refused this and nothing was saved. " + write_outcome.said_note(
+            "Its messages are in erp_said.")
+    else:
+        note = NOTHING_SAVED_NOTE + write_outcome.said_note(
+            " Tell the person what Books asked for (erp_explanations, erp_said) "
+            "and plan it again with that.", " Then plan it again.")
     return {"status": write_outcome.REFUSED, "proof": write_outcome.WRITE_SEQUENCE_PROOF,
             "register": register, "erp_said": said,
-            **write_outcome.refusal_explanations(said),
-            "note": NOTHING_SAVED_NOTE + write_outcome.said_note(
-                " Tell the person what Books asked for (erp_explanations, erp_said) "
-                "and plan it again with that.", " Then plan it again.")}
+            **write_outcome.refusal_explanations(said), "note": note}
 
 
 def _unverified(register: str, reply: str, why: str, lines: int,
@@ -2105,6 +2239,7 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
     # reply: a refusal then says nothing about the first send (Sol re-check of 01c7a6c9, MUST 1).
     resent = False
     try:
+        _check_write_crash(session, register)
         try:
             _before_writing(session, planned, envelope, register, record_id, header)
         except ChangeError:
@@ -2132,6 +2267,10 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                                            form_body.encode("ascii"), headers,
                                            method=method, approved=approved)
             except erp.WriteConnectionLost as exc:
+                # Books that still answers on this sign-in did not restart: no block.
+                if (exc.dropped and not exc.books_answering
+                        and register.casefold() not in _RECIPE_REGISTERS):
+                    _remember_write_crash(session, register)
                 return dict(_unverified(register, "", "write_connection_lost", len(lines),
                                         approved=approved), note=exc.suspension_reason,
                             **write_outcome.connection_loss(exc))
@@ -2244,6 +2383,9 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
             if sequenced and not resent and _nothing_saved(session, register, status, response.body,
                                                            sequence_before):
                 return _refused_nothing_saved(register, reply, len(lines), approved)
+            if sequenced and not resent and (messages := _keyless_refusal(
+                    session, register, response, sequence_before)):
+                return _refused_nothing_saved(register, messages, len(lines), approved, keyless=True)
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
     elif not record_id and register.casefold() in OPTIONAL_KEY_PARTS:
         # Sol review of 9e7d245f, MUST 2: the key is what was sent (its parts hold no "/"),
@@ -2271,6 +2413,9 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
             if sequenced and not resent and _nothing_saved(session, register, status, response.body,
                                                            sequence_before):
                 return _refused_nothing_saved(register, reply, len(lines), approved)
+            if sequenced and not resent and (messages := _keyless_refusal(
+                    session, register, response, sequence_before)):
+                return _refused_nothing_saved(register, messages, len(lines), approved, keyless=True)
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
 
     try:
@@ -2310,6 +2455,7 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                                    "number", " under another name (%s)" % theirs if theirs
                                    else ", but not as approved"), approved=approved)
     date_checks = planned.get("date_checks", {})
+    zero_checks = planned.get("zero_checks", {})
     known_format = [planned["date_format"]] if planned.get("date_format") else []
 
     def readback_format():
@@ -2321,6 +2467,8 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
         return known_format[0]
 
     def field_saved(field, wanted, kept, side):
+        if wanted == "0" and kept in (None, "") and field in zero_checks.get(side, ()):
+            return True
         if field not in date_checks.get(side, ()):
             return _same(wanted, kept)
         if wanted == (kept or ""):

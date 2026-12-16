@@ -42,7 +42,8 @@ from typing import Optional
 import yaml
 
 from . import config, control, money, privacy, register_fields, remote_catalog, reports
-from .erp import (CompanyAccessError, HTTPException, MyStandardUnavailable, _elements, data_attrs,
+from .erp import (CompanyAccessError, HTTPException, MyStandardUnavailable, UUID_SORT_REFUSAL,
+                  _elements, data_attrs,
                   desktop_read_remaining, iter_record_lines, list_lines, list_records,
                   records_with_lines)
 
@@ -852,7 +853,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
          match: Optional[dict] = None, where: Optional[dict] = None,
          sums: Optional[list] = None, max_rows: Optional[int] = None,
          root: Optional[Path] = None, timeout: Optional[float] = None,
-         group_by: Optional[str] = None) -> dict:
+         group_by: Optional[str] = None, *, _retry=True) -> dict:
     """One register, one key, one span — filtered, totalled, grouped and truncated here.
 
     `group_by` exists because of the first speed baseline (2026-09-30): "group those by
@@ -867,6 +868,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     stopped = control.register_refusal(register)          # the signed control file's stop
     if stopped:
         return stopped
+    if str(sort).strip().casefold() == "uuid":
+        return {"error": "not_a_key", "why": UUID_SORT_REFUSAL}
     # A secret-named field is neither read nor used to narrow: a `where` or a `sort` on it would
     # recover it by bisection (Kaupo, 2026-10-04: secrets are not report material).
     secret = privacy.secret_fields(list(fields or []) + list(where or {}) + list(match or {}) +
@@ -890,6 +893,13 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
 
     if fields is not None and not list(fields):
         fields = None                   # `fields=[]` is no list at all: the defaults, not every field
+
+    # Rebuild defaults and line selection from the caller's fields after a listing change.
+    requested = fields
+
+    def retry():
+        return find(session, register, sort, range, requested, match, where, sums, max_rows,
+                    root, timeout, group_by, _retry=False)
 
     entry = load(register, root)
     notes = []
@@ -931,6 +941,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                      "each column were taken on trust." % register)
         refused = _not_declared(register, declared, explicit)
         if refused:
+            if _retry and register_fields.refresh(session):
+                return retry()
             return refused
         # A server-side filter on a LINE field was never measured: refused, not guessed at. Nor
         # on a packed matrix, a base64 blob (release review 10-05, M9).
@@ -980,6 +992,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
 
     if match:
         if entry is None and declared is None:
+            if _retry and register_fields.refresh(session):
+                return retry()
             return {"error": "cannot_filter",
                     "why": ("a server-side filter on %s cannot be checked against anything, and "
                             "the ERP IGNORES a filter naming a field the register does not have "
@@ -993,6 +1007,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                     "why": ("Use `where` to filter item lines. The ERP's server-side filters "
                             "are checked for header fields.")}
         unknown = [f for f in match if f not in readable]
+        if unknown and _retry and register_fields.refresh(session):
+            return retry()
         # A server-side filter on a LINE field was never measured: refused, not guessed at.
         unknown += [f for f in match if f in line_fields and f not in unknown]
         if unknown:
@@ -1013,6 +1029,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         missing = [f for f in dict.fromkeys(asked)
                    if f not in allowed and (f in totals or f not in readable)]
         if missing:
+            if _retry and not totals.intersection(missing) and register_fields.refresh(session):
+                return retry()
             return {"error": "unknown_field", "fields": sorted(entry["fields"]),
                     "why": _missing_why(register, entry, missing, allowed)}
 
@@ -1046,6 +1064,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if fields and entry:
         unknown = [f for f in fields if f not in readable]
         if unknown:
+            if _retry and register_fields.refresh(session):
+                return retry()
             return {"error": "unknown_field", "fields": sorted(entry["fields"]),
                     "why": ("%s has no field %s. The ERP drops an unknown name from `fields` "
                             "without saying so, which reads afterwards as a field that is empty."
@@ -1057,6 +1077,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         # caller named is refused; a default nobody named is left out, and said.
         refused = _not_declared(register, declared, explicit, entry, known)
         if refused:
+            if _retry and register_fields.refresh(session):
+                return retry()
             return refused
         have = register_fields.names(declared)
         gone = [f for f in fields or [] if f not in have]

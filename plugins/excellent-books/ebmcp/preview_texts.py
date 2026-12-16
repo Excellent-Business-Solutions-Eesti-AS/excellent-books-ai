@@ -472,6 +472,11 @@ _RECEIPT_STOCK = "The receipt is created already OK'd, so stock moves immediatel
 
 # Each pair uses the same named placeholders. Planners supply the original display precision.
 _MESSAGES = {
+    "own_register": (
+        "{register} is your company's own register. It must have an entry window in Excellent Books. "
+        "Without one, saving restarts Excellent Books for all users.",
+        "{register} on Teie ettevõtte enda register. Sellel peab Excellent Booksis olema sisestusaken. "
+        "Ilma selleta taaskäivitub Excellent Books salvestamisel kõigil kasutajatel."),
     "apply_note": _NOT_WRITTEN,
     "items_note": _ITEMS_NOT_WRITTEN,
     "hosted_apply_note": _NOT_WRITTEN,

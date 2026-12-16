@@ -1305,6 +1305,11 @@ def _check_join_fields(session, spec: dict) -> Optional[dict]:
     if declared is None:
         return None
     missing = sorted({spec["field"], "Code"} - set(declared.get("header") or []))
+    if missing and register_fields.refresh(session):
+        declared = register_fields.declared_for_read(session, register)
+        if declared is None:
+            return None
+        missing = sorted({spec["field"], "Code"} - set(declared.get("header") or []))
     if not missing:
         return None
     return {"error": "unknown_field", "register": register, "unknown": missing,

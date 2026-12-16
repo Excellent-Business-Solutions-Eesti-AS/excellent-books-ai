@@ -37,6 +37,9 @@ FORM_CONTENT_TYPE = "application/x-www-form-urlencoded; charset=UTF-8"
 MYSTANDARD_USER = "MyStandard"
 
 
+UUID_SORT_REFUSAL = ("Sorting by UUID restarts Excellent Books. Sort by the record's own key.")
+
+
 class ErpError(Exception):
     pass
 
@@ -220,11 +223,12 @@ def check_desktop_write_budget() -> None:
 class WriteConnectionLost(ErpError):
     """Books may have saved the record before the connection failed."""
 
-    def __init__(self, books_answering: bool, suspension_reason: str):
+    def __init__(self, books_answering: bool, suspension_reason: str, dropped: bool = False):
         super().__init__("Books stopped answering during the write; check in Excellent Books "
                          "whether the record was saved")
         self.books_answering = books_answering
         self.suspension_reason = suspension_reason
+        self.dropped = dropped
 
 
 # Current callers: run_report (top level) and erp_fields.allowed (the `action=action`
@@ -1014,13 +1018,15 @@ class Session:
                     raise WriteNotConnected() from None
                 if not protected or not _write_transport_lost(exc):
                     raise
+                dropped = (not isinstance(getattr(exc, "reason", exc), TimeoutError)
+                           and not _never_connected(exc) and looks_like_a_crash(exc))
             # Latch before the probe, and discard the transport exception's details.
             self.suspend_writes()
             try:
                 answering = bool(self.cookie) and self._still_signed_in(follow_redirects=False)
             except Exception:
                 answering = False
-            raise WriteConnectionLost(answering, self.write_suspension_reason)
+            raise WriteConnectionLost(answering, self.write_suspension_reason, dropped)
         raise ErpError("unreachable")
 
     # -- the two APIs ----------------------------------------------------------------------
@@ -1032,6 +1038,9 @@ class Session:
         did not answer in 120 s on the demo database.
         """
         query = ("?" + urllib.parse.urlencode(params)) if params else ""
+        for name, value in urllib.parse.parse_qsl(urllib.parse.urlsplit(path + query).query):
+            if name.strip().casefold() == "sort" and value.strip().casefold() == "uuid":
+                raise ErpError(UUID_SORT_REFUSAL)
         return self.request(self.cfg.api_base + path + query, timeout=timeout)
 
     def web_api(self, action: str, body: Optional[dict] = None, timeout: Optional[float] = None,

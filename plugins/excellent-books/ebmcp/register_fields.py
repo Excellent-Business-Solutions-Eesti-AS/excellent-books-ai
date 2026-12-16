@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from hashlib import sha256
 from pathlib import Path
@@ -54,7 +55,10 @@ PACKED = "M4PackedMatrix"   # a data type, never translated
 _memory: dict = {}          # (server, version) -> (registers or None, when, background only)
 _crashed: set = set()       # local (server, version) whose connection this report closed
 _hosted_memory = WeakKeyDictionary()  # per-session failures and lists without a known build
-_hosted_success: dict[tuple[str, str], dict] = {}
+_hosted_success: dict[tuple[str, str], tuple] = {}  # same entries as _memory
+_refresh_lock = threading.Lock()
+_attempts: dict[tuple, float] = {}
+REFRESH_INTERVAL = 600
 _CRASHED = object()         # a listing that reset the connection, scoped to its hosted session
 
 _TITLE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?: \(.*\))?$")
@@ -174,6 +178,7 @@ def forget() -> None:
     _crashed.clear()
     _hosted_memory.clear()
     _hosted_success.clear()
+    _attempts.clear()
 
 
 # -- reading the listing ----------------------------------------------------------------------
@@ -387,10 +392,13 @@ def _write_disk(path: Path, version: str, registers: dict) -> None:
             pass
 
 
-def _fetch(session, server: str, timeout=FETCH_TIMEOUT):
+def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
     """The listing, through the same two calls run_report makes (Session.run_report, which wires
     the spec with erp._wire_spec, and report_html.parse_report) — not reports.run, whose gate
-    is for the model's requests. Sent only if this ERP's own window declares both fields."""
+    is for the model's requests. Sent only if this ERP's own window declares both fields.
+
+    `again`: this server answered the same report before, so a dropped connection writes no crash
+    marker. The marker would take the held list from every customer on the build."""
     from . import report_html, reports
     from .erp import looks_like_a_crash
     # The P6 fallback holds for this automatic report too (Task 22 gate round 2, Sol SHOULD).
@@ -423,6 +431,8 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT):
         if erp_fields._is_timeout(exc):
             return erp_fields._TIMED_OUT
         if looks_like_a_crash(exc):
+            if again:
+                return _CRASHED
             reports._remember_hosted_crash(doc, session)
             if config.mode() == "hosted":
                 return _CRASHED
@@ -460,8 +470,14 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
         return held(session)
     shared_key = erp_fields._shared_key(session, version) if not local else None
     if key not in memory and shared_key in _hosted_success:
-        return _hosted_success[shared_key]
+        return _hosted_success[shared_key][0]
     registers = _read_disk(_cache_file(server, version)) if local and version else None
+    when = None
+    if registers is not None:
+        try:
+            when = _cache_file(server, version).stat().st_mtime
+        except OSError:
+            pass
     if registers is None:
         registers = _fetch(session, server, erp_fields.RETRY_TIMEOUT if retry else FETCH_TIMEOUT)
         # A re-login inside the fetch can reveal a new build: the list is that build's.
@@ -477,12 +493,53 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
         registers = None
     shared_key = erp_fields._shared_key(session, version) if not local else None
     if shared_key is not None and registers is not None:
-        _hosted_success[shared_key] = registers
+        _hosted_success[shared_key] = (registers, time.time(), False)
         memory.pop(key, None)
     else:
         background_only = local and (timed_out or (retry and registers is None))
-        memory[key] = (registers, time.time(), background_only)
+        memory[key] = (registers, time.time() if when is None else when, background_only)
     return registers
+
+
+def refresh(session, *, older_than=0) -> bool:
+    """Replace a held customer listing. Reserve the attempt before running the report."""
+    if held(session) is None or _standard_only(session):
+        return False
+    server = str(getattr(getattr(session, "cfg", None), "api_base", "") or "")
+    version = getattr(session, "system_version", None)
+    key = (server, version)
+    memory = erp_fields._memory_for(session, _memory, _hosted_memory)
+    local = memory is _memory
+    if local and (key in _crashed or _has_crash_marker(server, version)):
+        return False
+    if _build_marker(version).exists():
+        return False
+    shared = not local and erp_fields._shared_key(session, version) is not None
+    cache = _hosted_success if shared else memory
+    with _refresh_lock:
+        cached = cache.get(key)
+        now = time.time()
+        if (not cached or not cached[0] or cached[0] is _CRASHED
+                or now - cached[1] < REFRESH_INTERVAL or now - cached[1] <= older_than
+                or key in _attempts and now - _attempts[key] < REFRESH_INTERVAL):
+            return False
+        _attempts[key] = now
+    registers = _fetch(session, server, again=True)
+    build = getattr(session, "system_version", None) or version
+    if registers is _CRASHED:
+        _attempts[key] = float("inf")      # keep the held list; not read again until a restart
+        return False
+    if not _is_disk_cacheable(registers):
+        return False
+    if local and build:
+        _write_disk(_cache_file(server, build), build, registers)
+    # A re-login can reveal a different build during the report.
+    if not local and erp_fields._shared_key(session, build) is not None:
+        _hosted_success[server, build] = (registers, time.time(), False)
+        memory.pop((server, build), None)
+    else:
+        memory[server, build] = (registers, time.time(), False)
+    return True
 
 
 def held(session) -> Optional[dict]:
@@ -494,7 +551,8 @@ def held(session) -> Optional[dict]:
         registers = memory[key][0]
         return None if registers is _CRASHED else registers
     if memory is not _memory:
-        return _hosted_success.get(erp_fields._shared_key(session, key[1]))
+        cached = _hosted_success.get(erp_fields._shared_key(session, key[1]))
+        return cached[0] if cached else None
     return None
 
 
