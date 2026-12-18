@@ -1,9 +1,10 @@
 # Excellent Books MCP: guide for users
 
-Ask questions about your own Excellent Books data in plain language. There are three ways to connect, all from https://booksmcp.excellent.ee/start:
+Ask questions about your own Excellent Books data in plain language. There are four ways to connect, all from https://booksmcp.excellent.ee/start:
 
 - **Claude on the web and on your phone**: nothing to install. You sign in with MyStandard. This is the easiest way.
 - **ChatGPT on the web, desktop and phone**: nothing to install. You add the connector once in the Codex app and sign in with MyStandard.
+- **Microsoft Copilot (Copilot Studio)**: nothing to install. Someone in your company adds Excellent Books to a Copilot Studio agent once, and each colleague signs in with MyStandard.
 - **Claude Desktop** (Windows, macOS): an extension you install in Claude Desktop.
 
 Whichever way you connect, the connector signs in to Excellent Books as your own Excellent Books user and passes the answers to your AI.
@@ -130,6 +131,14 @@ The plugin runs on your own computer. In Codex, ask for the Excellent Books guid
 
 - The connection keeps two logs on this computer. The usage log holds the tool, the time, the duration, the result, the versions and the type of AI app. The change log holds the time, the register, the action, the result and, for some changes, the document number.
 - The connection does not send these logs to Excellent.
+
+## Microsoft Copilot (Copilot Studio): nothing to install
+
+Someone in your company who builds agents in Microsoft Copilot Studio adds Excellent Books to an agent once. The steps are on https://booksmcp.excellent.ee/start/en.html#copilot. Colleagues then use that agent, and each of them signs in to Excellent Books with MyStandard the first time.
+
+Keep the tool's **Authentication** at **End user**. Then each person reads Books with their own Books user. If the tool uses the maker's sign-in instead, every colleague reads Books with the maker's rights.
+
+Signing in and approving a change work as described in the first section of this guide. Nothing changes in Books without your approval.
 
 ## Claude Desktop (Windows, macOS)
 

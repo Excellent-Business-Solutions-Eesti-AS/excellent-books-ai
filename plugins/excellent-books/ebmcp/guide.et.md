@@ -1,9 +1,10 @@
 # Excellent Books MCP: kasutusjuhend
 
-Küsige oma Excellent Booksi andmete kohta tavaliste sõnadega. Ühendada saab kolmel viisil, kõik algavad lehelt https://booksmcp.excellent.ee/start:
+Küsige oma Excellent Booksi andmete kohta tavaliste sõnadega. Ühendada saab nelja viisil, kõik algavad lehelt https://booksmcp.excellent.ee/start:
 
 - **Claude veebis ja telefonis**: midagi ei paigaldata. Logite sisse MyStandardiga. See on lihtsaim viis.
 - **ChatGPT veebis, arvutis ja telefonis**: midagi ei paigaldata. Lisate ühenduse üks kord Codexi rakenduses ja logite sisse MyStandardiga.
+- **Microsoft Copilot (Copilot Studio)**: midagi ei paigaldata. Keegi Teie ettevõttest lisab Excellent Booksi Copilot Studio agendile ühe korra ja iga kolleeg logib sisse MyStandardiga.
 - **Claude Desktop** (Windows, macOS): laiendus, mille paigaldate Claude Desktopis.
 
 Ükskõik millisel viisil ühendate, ühendus logib Excellent Booksi sisse Teie enda Excellent Booksi kasutajana ja annab vastused edasi Teie tehisintellektile.
@@ -130,6 +131,14 @@ Plugin töötab Teie enda arvutis. Paluge Codexis Excellent Booksi kasutusjuhend
 
 - Ühendus peab selles arvutis kaht logi. Kasutuslogis on tööriist, aeg, kestus, tulemus, versioonid ja tehisintellekti rakenduse liik. Muudatuste logis on iga muudatuse aeg, register, toiming, tulemus ja mõne muudatuse puhul ka dokumendi number.
 - Ühendus ei saada neid logisid Excellentile.
+
+## Microsoft Copilot (Copilot Studio): midagi ei paigaldata
+
+Keegi Teie ettevõttest, kes loob Microsoft Copilot Studios agente, lisab Excellent Booksi agendile ühe korra. Juhised on lehel https://booksmcp.excellent.ee/start/?lang=et#copilot. Seejärel kasutavad kolleegid seda agenti ja igaüks logib esimesel korral Excellent Booksi sisse MyStandardiga.
+
+Jätke tööriista **Authentication** väärtuseks **End user**. Siis loeb igaüks Booksi oma Booksi kasutajaga. Kui tööriist kasutab agendi looja sisselogimist, loevad kõik kolleegid Booksi looja õigustega.
+
+Sisselogimine ja muudatuse kinnitamine käivad nii, nagu on kirjeldatud selle juhendi esimeses jaotises. Booksis ei muutu midagi ilma Teie kinnituseta.
 
 ## Claude Desktop (Windows, macOS)
 

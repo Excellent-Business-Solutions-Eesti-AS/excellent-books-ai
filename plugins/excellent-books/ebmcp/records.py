@@ -838,9 +838,9 @@ def _paged_note(paged: dict, register: str, sort: str, cap: int, budget: float) 
                  "match filters on another header field. Use disjoint filters covering every "
                  "record at that value, or ask the person to narrow the question.")
         if "after_key_range" in paged:
-            after += f" Read the later dates separately with range={paged['after_key_range']}."
+            after += f" Read the later dates separately with sort={sort}, range={paged['after_key_range']}."
     elif "continue_range" in paged:
-        after = f"Call again with range={paged['continue_range']} and add the parts."
+        after = f"Call again with sort={sort}, range={paged['continue_range']} and add the parts."
     else:
         after = ("Recalculate the original range in smaller, disjoint parts. "
                  "Use their totals in place of this partial subtotal.")
@@ -885,11 +885,21 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if (load(register, root) or {}).get("kind") == "block":
         # A settings block has one record and no key; its own reader, below.
         return read_block(session, register, load(register, root), range, timeout)
-    if not sort or not _IDENTIFIER.fullmatch(str(sort)):
+    sort = str(sort) if str(sort or "").strip() else ""      # a padded name stays refused below
+    entry = load(register, root)
+    keys = list((entry or {}).get("keys") or {})
+    if not sort and keys and not str(range or "").strip():
+        # Copilot Studio asks the person for an input its model leaves empty (Kaupo's test,
+        # 2026-12-17). Only without a range: a span is read in the key's own type, so a guessed
+        # key would answer wrongly at HTTP 200.
+        sort = entry.get("route_sort") or keys[0]
+    if not _IDENTIFIER.fullmatch(sort):
         return {"error": "no_sort",
-                "why": ("`sort` names the key the ERP ranges over and there is no default. "
-                        "Without it `range` fails, and a call carrying only a filter did not "
-                        "answer in 120 seconds on the demo database.")}
+                "why": ("`sort` names the key Excellent Books ranges over; without it a range fails "
+                        "and a filter does not answer. Choose the key yourself and call again%s. "
+                        "Do not ask the person."
+                        % (": one of " + ", ".join(keys) if keys else
+                           ", usually Code for a list such as items, SerNr for documents"))}
 
     if fields is not None and not list(fields):
         fields = None                   # `fields=[]` is no list at all: the defaults, not every field
@@ -901,7 +911,6 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         return find(session, register, sort, range, requested, match, where, sums, max_rows,
                     root, timeout, group_by, _retry=False)
 
-    entry = load(register, root)
     notes = []
     name_field = ((entry or {}).get("group_names") or {}).get(group_by)
     # Legacy line_fields can opt in through defaults. Only the caller can opt in to item_lines.

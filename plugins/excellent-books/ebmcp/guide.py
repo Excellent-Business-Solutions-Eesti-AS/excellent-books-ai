@@ -37,10 +37,11 @@ def _without_codex(source: str) -> str:
     kept, skipping = [], False
     for line in source.splitlines(keepends=True):
         if line.startswith("## "):
-            skipping = line.startswith("## ChatGPT")
-        if not skipping and not line.startswith("- **ChatGPT"):
+            skipping = line.startswith(("## ChatGPT", "## Microsoft Copilot"))
+        if not skipping and not line.startswith(("- **ChatGPT", "- **Microsoft Copilot")):
             kept.append(line)
-    return "".join(kept).replace("There are three ways to connect", "There are two ways to connect")
+    return ("".join(kept).replace("There are four ways to connect", "There are two ways to connect")
+            .replace("Ühendada saab nelja viisil", "Ühendada saab kahel viisil"))
 
 
 # The plugin's guide: the same rules as guide.md, in the plugin's own words. Kept here, not in a

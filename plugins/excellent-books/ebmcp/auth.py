@@ -901,6 +901,18 @@ def chatgpt_app_redirect(uri: str, listed) -> bool:
             and _CHATGPT_APP_REDIRECT.fullmatch(uri) is not None)
 
 
+COPILOT_REDIRECT_BASE = "https://global.consent.azure-apim.net/redirect"
+_COPILOT_REDIRECT = re.compile(re.escape(COPILOT_REDIRECT_BASE) + r"/[A-Za-z0-9_-]{1,256}")
+
+
+def copilot_redirect(uri: str, listed) -> bool:
+    """Microsoft Copilot Studio's callback, one per connector, accepted wherever its base is listed
+    (Kaupo, 2026-12-17). Only Microsoft's own consent host: other names in azure-apim.net are
+    anyone's."""
+    return (isinstance(uri, str) and COPILOT_REDIRECT_BASE in listed
+            and _COPILOT_REDIRECT.fullmatch(uri) is not None)
+
+
 @dataclass(frozen=True)
 class HostedAuthConfig:
     issuer_url: str
@@ -939,8 +951,10 @@ class HostedProvider(BooksOAuthProvider):
         if params.resource is not None and params.resource != self.cfg.resource_url:
             raise AuthorizeError("invalid_request", "The requested resource is not this server.")
         redirect_uri = str(params.redirect_uri)
-        if (redirect_uri not in self.cfg.redirect_uris and not loopback_redirect(redirect_uri)
-                and not chatgpt_app_redirect(redirect_uri, self.cfg.redirect_uris)):
+        if ((redirect_uri not in self.cfg.redirect_uris or redirect_uri == COPILOT_REDIRECT_BASE)
+                and not loopback_redirect(redirect_uri)
+                and not chatgpt_app_redirect(redirect_uri, self.cfg.redirect_uris)
+                and not copilot_redirect(redirect_uri, self.cfg.redirect_uris)):
             raise AuthorizeError("invalid_request", "The redirect URI is no longer allowed.")
         state = secrets.token_urlsafe(32)
         self.store.save_pending(state, {
@@ -991,6 +1005,8 @@ class HostedProvider(BooksOAuthProvider):
         from .hosted import CLIENT_NAME_CHARS
         pending = self.store.get_pending(state)
         client_id = pending.get("client_id") if pending else None
+        if pending and copilot_redirect(pending.get("redirect_uri"), self.cfg.redirect_uris):
+            return "Microsoft Copilot Studio"       # it registers as "Credential Manager"
         client = self.store.get_client(client_id) if client_id else None
         name = getattr(client, "client_name", None)
         return name[:CLIENT_NAME_CHARS] if isinstance(name, str) else ""

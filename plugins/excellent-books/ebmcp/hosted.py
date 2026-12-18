@@ -211,6 +211,8 @@ _DEFAULT_REDIRECTS = frozenset({
     # Verified 2026-11-19 in OpenAI's OAuth docs (stable callback for eligible issuers):
     # https://developers.openai.com/plugins/build/auth#redirect-url
     "https://chatgpt.com/connector_platform_oauth_redirect",
+    # Microsoft Copilot Studio: the base; each connector adds its own last part (auth.copilot_redirect).
+    auth.COPILOT_REDIRECT_BASE,
 })
 _HOST_PORT = re.compile(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*"
                         r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?:([0-9]{1,5})")
@@ -1435,9 +1437,11 @@ def _redirect_url(uri: str, env) -> AnyHttpUrl | None:
 
 
 def allowed_redirect(uri: str, env) -> bool:
-    if auth.loopback_redirect(uri) or auth.chatgpt_app_redirect(uri, _redirect_entries(env)):
+    listed = _redirect_entries(env)
+    if (auth.loopback_redirect(uri) or auth.chatgpt_app_redirect(uri, listed)
+            or auth.copilot_redirect(uri, listed)):
         return True
-    return uri in _redirect_entries(env) and _redirect_url(uri, env) is not None
+    return uri in listed and uri != auth.COPILOT_REDIRECT_BASE and _redirect_url(uri, env) is not None
 
 
 def redirect_origins(env) -> frozenset[str]:
@@ -1448,6 +1452,10 @@ def redirect_origins(env) -> frozenset[str]:
         if url is not None:
             parts = urlsplit(str(url))
             origins.add(f"{parts.scheme}://{parts.netloc}")
+            if uri == auth.COPILOT_REDIRECT_BASE:
+                # The browser applies form-action to every hop, and Microsoft may send it on to a
+                # regional consent host.
+                origins.add("https://*.consent.azure-apim.net")
     return frozenset(origins)
 
 

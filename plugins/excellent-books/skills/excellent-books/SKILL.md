@@ -26,7 +26,7 @@ With several companies, name it per reply or ask which, listing names.
 3. A balance or total the tool could not read is "not available", never zero. Say which part is missing and why, if the result says why.
 4. Answer in the language of the question. Keep Books' own names for registers and reports.
 5. An empty result usually means a setting, a filter or the period: say what you checked rather than "there is no data".
-6. Narrow the period or filter first. Totals page automatically. Report partial coverage and use `continue_range` when supplied. Split an overfull key value with disjoint server-side `match` filters. Add `after_key_range` for later dates. Claim a complete total only when every part is covered.
+6. Narrow the period or filter first. Totals page automatically. Report partial coverage and use `continue_range` with the same `sort` when supplied. Split an overfull key value with disjoint server-side `match` filters. Add `after_key_range` for later dates. Claim a complete total only when every part is covered.
 
 ## Passwords and settings
 

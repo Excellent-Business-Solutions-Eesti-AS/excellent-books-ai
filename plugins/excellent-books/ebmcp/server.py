@@ -33,11 +33,12 @@ import sys
 import threading
 from time import monotonic, perf_counter
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from urllib.error import HTTPError, URLError
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from . import (approval, approval_page, apps, audit, changes, claims, contacts, control,
                credentials, documents, erp_fields, guide, help_search, page_texts, preview_texts, privacy,
@@ -1568,7 +1569,9 @@ def _catalogue_age(result):
 HELP_PER_HOUR = 60
 
 
-async def product_help(question: str, language: str = "") -> dict:
+async def product_help(question: Annotated[str, Field(description=(
+                           "The how-to question, without customer data."))],
+                       language: str = "") -> dict:
     """Search Excellent's public help pages (manuals, FAQ, excellent.ee). Keep customer data out of the question.
 
     Most help pages are in Estonian (about 3,500 FAQ articles); English pages are few. For a
@@ -1602,7 +1605,9 @@ async def product_help(question: str, language: str = "") -> dict:
 
 
 @_desktop_read
-async def find_report(question: str, keywords: str = "", module: str = "", limit: int = 5,
+async def find_report(question: Annotated[str, Field(description=(
+                          "The person's report question in their own words."))],
+                      keywords: str = "", module: str = "", limit: int = 5,
                       company: str | int | None = None) -> dict:
     """Search the Excellent Books report catalogue and return matching entries with call and run cards.
 
@@ -1707,7 +1712,14 @@ def _report_run_reason(doc, live):
 
 
 @_desktop_read
-async def run_report(id: str, spec: dict, select: Optional[list] = None,
+async def run_report(id: Annotated[str, Field(description=(
+                         "Report id from find_report, such as NL/trial-balance. Never guess it."))],
+                     spec: Annotated[Optional[dict], Field(description=(
+                         "The report's filter fields, such as a period. Fill them yourself from "
+                         "find_report's run card or the report's listed fields; never ask the "
+                         "person. Leave it empty if unsure: a missing required field comes back "
+                         "named."))] = None,
+                     select: Optional[list] = None,
                      where: Optional[dict] = None, sum: Optional[list] = None,
                      group_by: str = "", max_rows: int = 200,
                      join: Optional[dict] = None, company: str | int | None = None) -> dict:
@@ -1733,6 +1745,7 @@ async def run_report(id: str, spec: dict, select: Optional[list] = None,
             The register field must match exactly — the ERP supports no ranges or wildcards here.
         company: the configured Books company code or name (required when several are configured)
     """
+    spec = spec or {}
     if credentials.contains_config([id, spec, select, where, sum, group_by, join, company]):
         return _config_refusal("run_report")
     company, connection, refusal = await asyncio.to_thread(_company_choice, company)
@@ -1801,7 +1814,17 @@ def _hr_join(join):
 
 
 @_desktop_read
-async def find_records(register: str, sort: str, range: str = "",
+async def find_records(register: Annotated[str, Field(description=(
+                           "Register code: CUVc contacts and customers, INVc items, IVVc sales "
+                           "invoices, ARVc unpaid sales invoices, APVc unpaid purchase invoices, "
+                           "ORVc sales orders. Choose it yourself."))],
+                       sort: Annotated[str, Field(description=(
+                           "Key field to sort and range by. Choose it yourself, never ask the "
+                           "person: Code for CUVc and INVc, SerNr for one document (InvoiceNr on ARVc), "
+                           "InvDate for a period of IVVc, DueDate for ARVc and APVc."))] = "",
+                       range: Annotated[str, Field(description=(
+                           "Optional span over the sort key, from:to, or one value. Leave it empty "
+                           "for everything."))] = "",
                        fields: Optional[list] = None, match: Optional[dict] = None,
                        where: Optional[dict] = None, sum: Optional[list] = None,
                        max_rows: Optional[int] = None, group_by: str = "",
@@ -1853,8 +1876,8 @@ async def find_records(register: str, sort: str, range: str = "",
 
     Args:
         register: the register code, e.g. "ARVc"
-        sort: the key to range over. Required — there is no default, and a call without one
-            can hang rather than fail.
+        sort: the key to range over. Name it whenever you give a range. Without both, a
+            catalogued register is read by its usual key; any other register needs it.
         range: OPTIONAL, and leave it out unless you want fewer records. A span over the key,
             inclusive at both ends: "from:to" ("2025-12-01:2025-12-31", "C000001:C000050"),
             "from:" (from that value to the end), ":to" (from the start up to that value), or
@@ -1907,7 +1930,13 @@ async def find_records(register: str, sort: str, range: str = "",
 
 
 @_desktop_read
-async def show_documents(register: str, numbers: list,
+async def show_documents(register: Annotated[str, Field(description=(
+                             "Register code: IVVc sales invoices, ORVc sales orders, VIVc purchase "
+                             "invoices, PUVc goods receipts, SHVc deliveries, TRVc transactions. "
+                             "Choose it yourself."))],
+                         numbers: Annotated[list, Field(description=(
+                             "One to three document numbers, such as [\"2154\"]. A TRVc number "
+                             "also needs its register (\"IVVc:2154\") or the date."))],
                          max_lines: int = documents.MAX_LINES, date: str = "",
                          company: str | int | None = None) -> dict:
     """Fetch one to three documents and render them as a page a person can read.
@@ -2218,7 +2247,14 @@ def _approve_url(plan_id: str) -> str:
     return hosted_approve.url(plan_id, {"EBMCP_ISSUER_URL": issuer})
 
 
-async def plan_goods_receipt(vendor: str, location: str, lines: list,
+async def plan_goods_receipt(vendor: Annotated[str, Field(description=(
+                                 "The supplier: contact code, VAT number, registration number or "
+                                 "exact name."))],
+                             location: Annotated[str, Field(description=(
+                                 "The stock location the goods go into."))],
+                             lines: Annotated[list, Field(description=(
+                                 "The delivered goods, one entry per line, as in the tool "
+                                 "description."))],
                              date: str = "", comment: str = "",
                              supplier_invoice_nr: str = "", company: str | int | None = None,
                              language: Literal["en", "et"] | None = None) -> dict:
@@ -2276,7 +2312,9 @@ async def plan_goods_receipt(vendor: str, location: str, lines: list,
         company=company, expected_connection=connection, language=language)
 
 
-async def plan_items(items: list, company: str | int | None = None,
+async def plan_items(items: Annotated[list, Field(description=(
+                         "The items to create, one entry each, as in the tool description."))],
+                     company: str | int | None = None,
                      language: Literal["en", "et"] | None = None) -> dict:
     """Plan new stocked items. Nothing is written until the person approves the preview.
 
@@ -2316,7 +2354,9 @@ async def plan_items(items: list, company: str | int | None = None,
         company=company, expected_connection=connection, language=language)
 
 
-async def plan_contacts(new_contacts: list, company: str | int | None = None,
+async def plan_contacts(new_contacts: Annotated[list, Field(description=(
+                            "The contacts to create, one entry each, as in the tool description."))],
+                        company: str | int | None = None,
                         language: Literal["en", "et"] | None = None) -> dict:
     """Plan contacts and added roles. The preview requires approval before saving to Books.
 
@@ -2367,7 +2407,10 @@ async def plan_contacts(new_contacts: list, company: str | int | None = None,
         company=company, expected_connection=connection, language=language)
 
 
-async def plan_record_change(register: str, fields: dict = None, rows: list = None,
+async def plan_record_change(register: Annotated[str, Field(description=(
+                                 "Register code: QTVc quotation, ORVc sales order, IVVc sales "
+                                 "invoice, CUVc contact, INVc item. Choose it yourself."))],
+                             fields: dict = None, rows: list = None,
                              record_id: str = "", company: str | int | None = None,
                              language: Literal["en", "et"] | None = None) -> dict:
     """Preview creating or changing a record in a supported register. Writes nothing.
@@ -2660,7 +2703,9 @@ def _local_write_outcome(live, outcome: dict, budget: Optional[erp_mod.DesktopWr
             "so re-planning those codes would produce no duplicate writes.")
 
 
-async def apply_approved(plan_id: str, person_approved: bool = False, confirm_code: str = "",
+async def apply_approved(plan_id: Annotated[str, Field(description=(
+                             "The plan_id a plan tool returned."))],
+                         person_approved: bool = False, confirm_code: str = "",
                          ctx: Context = None) -> dict:
     """Ask the person to approve a stored preview before writing it.
 
@@ -3084,7 +3129,8 @@ def _client_label(name) -> Optional[str]:
     return "other"
 
 
-_OAUTH_CLIENT_LABELS = {"claude.ai": "claude-ai", "chatgpt.com": "openai", "chat.openai.com": "openai"}
+_OAUTH_CLIENT_LABELS = {"claude.ai": "claude-ai", "chatgpt.com": "openai", "chat.openai.com": "openai",
+                        "global.consent.azure-apim.net": "copilot"}
 
 
 def _registered_client_label(store, client_id: str) -> str | None:
