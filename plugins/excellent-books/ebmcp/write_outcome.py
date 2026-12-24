@@ -25,6 +25,9 @@ from . import erp
 
 NOT_ATTEMPTED = "not_attempted"
 UNVERIFIED = "unverified"
+SAVED = "saved"
+ALREADY_ATTACHED = "already_attached"
+ATTACHMENT_OUTCOMES = (SAVED, ALREADY_ATTACHED, UNVERIFIED, NOT_ATTEMPTED)
 CREATED = "created"
 ABSENT = "absent"
 # Books returned a recognized refusal. Only sequence proof confirms that nothing was saved.
@@ -278,6 +281,31 @@ class ReadFailed(erp.ErpError):
 def send_failure(exc: BaseException) -> str:
     """The outcome of an exception raised while sending one approved write."""
     return NOT_ATTEMPTED if isinstance(exc, erp.NotSent) else UNVERIFIED
+
+
+def has_unverified_attachment(result: dict) -> bool:
+    return any(f["outcome"] == UNVERIFIED for f in result.get("attachments", ()))
+
+
+def attachment_status(counts: dict) -> str:
+    """Overall status for a file-only plan. A mixed plan keeps the record's own status."""
+    if counts["attach_unverified"]:
+        return UNVERIFIED
+    if counts["attach_saved"]:
+        return "updated"
+    if counts["attach_not_attempted"]:
+        return NOT_ATTEMPTED
+    return ALREADY_ATTACHED
+
+
+def attachment_counts(result: dict) -> dict:
+    """Only total Books KB and fixed outcome counts may leave the apply result for logs."""
+    entries = result.get("attachments")
+    if not entries or result.get("already_applied") or result.get("replayed"):
+        return {}
+    return {"attach_kb": sum(entry["kb"] for entry in entries),
+            **{"attach_" + bucket: sum(entry["outcome"] == bucket for entry in entries)
+               for bucket in ATTACHMENT_OUTCOMES}}
 
 
 def connection_loss(exc: erp.WriteConnectionLost) -> dict:

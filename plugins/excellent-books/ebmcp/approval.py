@@ -3,6 +3,7 @@
 Approval page handlers and the opt-in local chat branch in server.py call
 ``approve``. A restart forgets all plans.
 """
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 import hashlib
@@ -14,8 +15,9 @@ import sys
 import threading
 import time
 from typing import Optional
+from urllib.parse import quote
 
-from . import config, preview_texts, unfinished_write
+from . import attachments, config, page_texts, preview_texts, unfinished_write
 
 
 MAX_WRITES = 50
@@ -121,6 +123,54 @@ class InProgress(ApprovalError):
     code = "in_progress"
 
 
+class AttachmentError(ApprovalError):
+    message = "attachments_missing"
+
+    def __init__(self):
+        super().__init__(page_texts.TEXTS["en"][self.message])
+
+
+class AttachmentSessionEnded(AttachmentError):
+    message = "attachments_ended"
+
+
+class AttachmentLimit(AttachmentError):
+    message = "attachments_limit"
+
+
+class DuplicateAttachment(AttachmentError):
+    message = "attachments_duplicate"
+
+
+class AttachmentsBusy(AttachmentError):
+    code = "busy"
+    message = "attachments_busy"
+
+
+class UploadReservation:
+    """Own the request budget until the store takes the exact encoded body sizes."""
+
+    def __init__(self):
+        self.size = 0
+
+    def reserve(self, size):
+        if size > self.size:
+            if not attachments.HELD.reserve(size - self.size):
+                raise AttachmentsBusy()
+            self.size = size
+
+    def __enter__(self):
+        return self
+
+    def release(self):
+        if self.size:
+            attachments.HELD.release(self.size)
+            self.size = 0
+
+    def __exit__(self, *exc):
+        self.release()
+
+
 class Finished(ApprovalError):
     code = "finished"
 
@@ -145,6 +195,7 @@ class Plan:
     _approval_id: Optional[str] = field(default=None, repr=False)
     _via: Optional[str] = field(default=None, repr=False)
     _next_write: int = field(default=0, repr=False)
+    _created_id: Optional[str] = field(default=None, repr=False)
 
     @property
     def preview_deadline(self) -> float:
@@ -156,6 +207,7 @@ class ClosedPlan:
     """The status of a hosted preview after its document and write data are discarded."""
     plan_id: str
     status: str
+    preview_language: Optional[str] = field(default=None, kw_only=True)
 
     @property
     def state(self) -> str:
@@ -168,7 +220,6 @@ class DonePlan(ClosedPlan):
     a repeated apply_approved answers it instead of writing again (Kaupo, 2026-12-01)."""
     outcome: dict
     register: Optional[str]
-    preview_language: Optional[str] = None
 
 
 def plan_register(plan: Plan) -> Optional[str]:
@@ -176,6 +227,27 @@ def plan_register(plan: Plan) -> Optional[str]:
     return plan.payload.get("register") or {
         "items": "INVc", "contacts": "CUVc", "goods_receipt": "PUVc"
     }.get(plan.envelope.kind)
+
+
+_CREATED_TARGET = "&register=doupload&id={created}&regname="
+
+
+def file_triple(session, slot, f, *, allow_login=True):
+    """Only an unnumbered create has a None target. Keep the marker off the wire."""
+    target = slot["record_id"]
+    method, path, body = session.attach_triple(
+        slot["register"], "{created}" if target is None else target, f, allow_login=allow_login)
+    if target is None:
+        encoded = _CREATED_TARGET.replace("{created}", quote("{created}", safe=""))
+        if method != "POST" or path.count(encoded) != 1:
+            raise ApprovalError("The upload does not match the preview.")
+        path = path.replace(encoded, _CREATED_TARGET)
+    return method, path, body
+
+
+def page_slots(plan: Plan) -> list[int]:
+    return [s["slot"] for s in plan.payload.get("attach", ())
+            if s["route"] == "page" and s["sha256"] is None]
 
 
 _APPROVED_KEY = object()
@@ -188,8 +260,10 @@ class Approved:
     approval_id: str
     waited_s: float
     _store: "PlanStore" = field(repr=False, compare=False)
+    _upload_deadline: Optional[float] = field(repr=False, compare=False)
 
-    def __init__(self, envelope, plan_id, approval_id, waited_s, *, _key=None, _store=None):
+    def __init__(self, envelope, plan_id, approval_id, waited_s, *, _key=None, _store=None,
+                 _upload_deadline=None):
         if _key is not _APPROVED_KEY:
             raise TypeError("Only PlanStore.begin can create an Approved object.")
         object.__setattr__(self, "envelope", envelope)
@@ -197,6 +271,17 @@ class Approved:
         object.__setattr__(self, "approval_id", approval_id)
         object.__setattr__(self, "waited_s", waited_s)
         object.__setattr__(self, "_store", _store)
+        object.__setattr__(self, "_upload_deadline", _upload_deadline)
+
+    def upload_window_open(self) -> bool:
+        return self._upload_deadline is None or self._store._clock() < self._upload_deadline
+
+    def check_upload_window(self) -> None:
+        from . import erp
+
+        erp.check_desktop_write_budget()
+        if not self.upload_window_open():
+            raise erp.DesktopWriteDeadline()
 
     def live(self) -> bool:
         return self._store._live(self)
@@ -216,6 +301,17 @@ class Approved:
     def take_next(self, method: str, path: str, body: str, *, cfg=None) -> bool:
         return self._store.take_next(self, method, path, body, cfg=cfg)
 
+    def created_upload_id(self) -> Optional[str]:
+        """Only a placeholder upload uses the key proven during this apply."""
+        return self._store._created_upload_id(self)
+
+    def take_next_created(self, method: str, path: str, body: str, created_id: str, *, cfg=None) -> bool:
+        """The argument must agree with the store's proof. It cannot establish one."""
+        if type(created_id) is not str or not created_id:
+            return False
+        return self._store._consume_next(self, method, path, body, sending=True, cfg=cfg,
+                                         created_id=created_id)
+
     def skip_next(self, method: str, path: str, body: str) -> bool:
         return self._store.skip_next(self, method, path, body)
 
@@ -227,11 +323,16 @@ class PlanStore:
     ``max_plans``: how many plans it holds before evicting one (hosted: per connection).
     """
 
+    uncertain_seconds = None  # Local recovery still requires the unfinished-write check.
+
     def __init__(self, clock=time.monotonic, wall_clock=time.time, max_plans=MAX_PLANS):
         self._clock = clock
         self._wall = wall_clock
         self._max_plans = max_plans
         self._plans: dict[str, Plan | ClosedPlan] = {}
+        self._held_files: dict[str, int] = {}
+        self._uncertain_uploads: dict[bytes, float] = {}
+        self._file_sessions = {}  # Only until the pick. Never copy a session into a snapshot.
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         # Plugin and local mode (server.py): `plan -> bool`, does the plan belong to the
@@ -284,9 +385,39 @@ class PlanStore:
 
     def _close(self, plan: Plan, state: str) -> Plan | ClosedPlan:
         """Called with the lock held when a plan is declined or expires."""
-        closed = self._closed_plan(plan, state)
-        self._plans[plan.plan_id] = closed
+        closed = self._retire(self._closed_plan(plan, state))
         self._changed.notify_all()
+        return closed
+
+    def _expire_files(self) -> None:
+        """Under the store lock. An idle local store may still own expired reservations."""
+        for pid in list(self._held_files):
+            self._expire(self._plans[pid])
+
+    def expire_files(self):
+        with self._changed:
+            self._expire_files()
+
+    def reserve_upload(self, reservation, length):
+        """Cover both the request and the parser's file copies before reading."""
+        self.expire_files()
+        # A full-size pick plus form headers uses views instead of a second buffer.
+        reservation.reserve(2 * min(length, attachments.MAX_PLAN_BYTES))
+
+    def _release_files(self, plan_id: str) -> None:
+        self._file_sessions.pop(plan_id, None)
+        if size := self._held_files.pop(plan_id, 0):
+            attachments.HELD.release(size)
+
+    def _retire(self, closed: Plan | ClosedPlan) -> Plan | ClosedPlan:
+        """Drop upload bodies before returning their budget. Hosted drops the entire envelope."""
+        if isinstance(closed, Plan) and closed.plan_id in self._held_files:
+            writes = closed.envelope.writes
+            start = len(writes) - len(closed.payload["attach"])
+            writes = writes[:start] + tuple((method, path, "") for method, path, _ in writes[start:])
+            closed = replace(closed, envelope=replace(closed.envelope, writes=writes))
+        self._plans[closed.plan_id] = closed
+        self._release_files(closed.plan_id)
         return closed
 
     def _closed_plan(self, plan: Plan, state: str) -> Plan | ClosedPlan:
@@ -317,18 +448,34 @@ class PlanStore:
         if plan.state == "expired":
             raise Expired("This preview or approval expired; make a new preview.")
 
-    def issue(self, envelope: Envelope, payload: dict) -> str:
+    def issue(self, envelope: Envelope, payload: dict, *, file_session=None, reservation=None) -> str:
         # Copy before eviction so a failed copy cannot remove an existing plan.
         envelope, payload = deepcopy(envelope), deepcopy(payload)
+        slots = payload.get("attach", ())
+        start = len(envelope.writes) - len(slots)
+        # Upload strings hold exactly one character per wire byte.
+        size = sum(len(body)
+                   for slot, (_, _, body) in zip(slots, envelope.writes[start:]) if slot["size"])
         with self._changed:
             self._may_add()
-            if len(self._plans) >= self._max_plans:
-                del self._plans[self._victim()]
+            victim = self._victim() if len(self._plans) >= self._max_plans else None
             plan_id = "pl_" + secrets.token_urlsafe(12)
             while plan_id in self._plans:
                 plan_id = "pl_" + secrets.token_urlsafe(12)
-            self._plans[plan_id] = Plan(plan_id, envelope, payload, _created_at=self._clock(),
-                                        _created_wall=self._wall())
+            plan = Plan(plan_id, envelope, payload, _created_at=self._clock(), _created_wall=self._wall())
+            if size:
+                self._expire_files()
+                if reservation is None:
+                    reservation = UploadReservation()
+                reservation.reserve(size)
+                reservation.size -= size
+                self._held_files[plan_id] = size
+            if victim is not None:
+                del self._plans[victim]
+                self._release_files(victim)
+            if file_session is not None:
+                self._file_sessions[plan_id] = file_session
+            self._plans[plan_id] = plan
             self._changed.notify_all()
             return plan_id
 
@@ -357,8 +504,83 @@ class PlanStore:
             plan = self._plans.get(plan_id)
             return deepcopy(self._expire(plan)) if plan is not None else None
 
-    def approve(self, plan_id, digest: str, acknowledged: bool, *, via: Optional[str] = None,
-                unfinished_marker: str | None = None) -> None:
+    def fill_files(self, plan_id: str, files: dict[int, attachments.AttachedFile]) -> str:
+        """Bind every page slot once. Approve with the returned digest."""
+        self._check_owner(plan_id)
+        with UploadReservation() as reservation:
+            plan, session = self._snapshot(plan_id)
+            filled, size = self._filled(plan, session, files, reservation)
+            digest = filled.envelope.digest()
+            with self._changed:
+                self._check_current(plan, session)
+                self._plans[plan_id] = filled
+                self._take_files(plan_id, reservation, size)
+            return digest
+
+    def _snapshot(self, plan_id):
+        # Store entries are replaced, never edited. Keep the original for the final identity check.
+        with self._changed:
+            self._expire_files()
+            plan = self._require(plan_id)
+            self._raise_terminal(plan)
+            return plan, self._file_sessions.get(plan_id)
+
+    def _check_current(self, plan, session):
+        current = self._require(plan.plan_id)
+        self._raise_terminal(current)
+        if current is not plan:
+            raise ApprovalError("The approval does not match the preview.")
+        if session is not None and not session.cookie:
+            raise AttachmentSessionEnded()
+
+    def _take_files(self, pid, reservation, size):
+        if size:
+            self._held_files[pid] = self._held_files.get(pid, 0) + size
+            reservation.size -= size
+            del self._file_sessions[pid]
+
+    @staticmethod
+    def _filled(plan, session, files, reservation):
+        """Build a private candidate without holding a store or connection lock."""
+        indices = page_slots(plan)
+        if (plan.state != "pending" or not indices or not isinstance(files, dict)
+                or set(indices) != files.keys()
+                or any(type(i) is not int or not isinstance(f, attachments.AttachedFile)
+                       or not (isinstance(f.data, bytes) or
+                               isinstance(f.data, memoryview) and f.data.readonly and f.data.format == "B")
+                       or not isinstance(f.name, str)
+                       or not f.size for i, f in files.items())):
+            raise AttachmentError()
+        if session is None or not session.cookie:
+            raise AttachmentSessionEnded()
+        files = {i: f.picked() for i, f in files.items()}
+        if any(not f.stored_name for f in files.values()):
+            raise AttachmentError()
+        slots = deepcopy(plan.payload["attach"])
+        raw = sum(s["size"] or 0 for s in slots) + sum(f.size for f in files.values())
+        if len(slots) > attachments.MAX_FILES or raw > attachments.MAX_PLAN_BYTES:
+            raise AttachmentLimit()
+        preview = json.loads(plan.envelope.preview)
+        for i, f in files.items():
+            preview["attachments"][i].update(file_name=f.stored_name, size=f.size, kb=f.kb)
+        if attachments.duplicate_slots(preview["attachments"]):
+            raise DuplicateAttachment()
+        size = sum(attachments.upload_size(f) for f in files.values())
+        reservation.reserve(size)
+        writes = list(plan.envelope.writes)
+        start = len(writes) - len(slots)
+        for i in indices:
+            slot, f = slots[i], files[i]
+            triple = file_triple(session, slot, f, allow_login=False)
+            if writes[start + i] != (*triple[:2], f"pending-file-slot:{i}"):
+                raise ApprovalError("The upload does not match the preview.")
+            writes[start + i] = triple
+            slot.update(size=f.size, sha256=f.sha256)
+        envelope = replace(plan.envelope, writes=tuple(writes), preview=json.dumps(
+            preview, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+        return replace(plan, envelope=envelope, payload=dict(plan.payload, attach=slots)), size
+
+    def _check_owner(self, plan_id):
         current = self.get(plan_id)
         if current is not None and current.state == "pending":
             owner = self.owner_state(current)
@@ -366,24 +588,49 @@ class PlanStore:
                 raise OwnerUnknown("The connector settings could not be read; nothing changed.")
             if owner is False:
                 raise ConnectionChanged("This preview belongs to another Books connection.")
-        with self._changed:
-            plan = self._require(plan_id)
-            self._raise_terminal(plan)
-            if plan.state == "executing":
-                raise InProgress("This plan is executing.")
-            if digest != plan.envelope.digest():
-                raise ApprovalError("The approval does not match the preview.")
-            if plan.envelope.needs_ack and acknowledged is not True:
-                raise ApprovalError("Acknowledge the ledger or stock warning first.")
-            if plan.state == "approved":
-                return  # A repeated click must not renew an approval's lifetime.
-            approved = replace(
-                plan, state="approved", _approved_at=self._clock(),
-                _approved_wall=self._wall(), _approval_id="ap_" + secrets.token_urlsafe(12),
-                _via=via)
-            self._before_approval(plan, unfinished_marker)
-            self._plans[plan_id] = approved
-            self._changed.notify_all()
+
+    def approve(self, plan_id, digest: str, acknowledged: bool = False, *, via: Optional[str] = None,
+                unfinished_marker: str | None = None, files=None, reservation=None,
+                guard=nullcontext) -> None:
+        self._check_owner(plan_id)
+        plan, session = self._snapshot(plan_id)
+        if plan.state == "executing":
+            raise InProgress("This plan is executing.")
+        if digest != plan.envelope.digest():
+            raise ApprovalError("The approval does not match the preview.")
+        if plan.envelope.needs_ack and acknowledged is not True:
+            raise ApprovalError("Acknowledge the ledger or stock warning first.")
+        if via == "chat" and (files or any(s["route"] == "page"
+                                           for s in plan.payload.get("attach", ()))):
+            raise ApprovalError("Choose the files on the approval page.")
+        if page_slots(plan) and not files:
+            raise AttachmentError()
+        with (UploadReservation() if reservation is None else nullcontext(reservation)) as budget:
+            candidate, size = (self._filled(plan, session, files, budget) if files else (plan, 0))
+            # The submitted digest covers the original preview. Checking its exact store entry
+            # again binds this POST to it, even if another click completed during preparation.
+            with guard(), self._changed:
+                if not plan.payload.get("attach"):
+                    current = self._require(plan_id)
+                    if (current.state in ("approved", "executing")
+                            and current.envelope is plan.envelope):
+                        # The same immutable envelope won the page/chat race. Keep its
+                        # original approval ID, method and expiry.
+                        return
+                self._check_current(plan, session)
+                if plan.state == "approved":
+                    return  # A repeated click must not renew an approval's lifetime.
+                self._approve_plan(candidate, via, unfinished_marker)
+                self._take_files(plan_id, budget, size)
+                self._changed.notify_all()
+
+    def _approve_plan(self, plan, via, unfinished_marker):
+        approved = replace(
+            plan, state="approved", _approved_at=self._clock(),
+            _approved_wall=self._wall(), _approval_id="ap_" + secrets.token_urlsafe(12),
+            _via=via)
+        self._before_approval(plan, unfinished_marker)
+        self._plans[plan.plan_id] = approved
 
     def _before_approval(self, plan: Plan, unfinished_marker: str | None) -> None:
         """A local store may require an additional acknowledgement before approving."""
@@ -410,10 +657,12 @@ class PlanStore:
             if plan.state != "approved":
                 raise NotApproved("This plan has not been approved.")
             self._may_begin()
+            deadline = (self._clock() + DESKTOP_CALL_BUDGET_SECONDS
+                        if plan.payload.get("attach") else None)
             approved = Approved(
                 envelope=deepcopy(plan.envelope), plan_id=plan_id,
                 approval_id=plan._approval_id, waited_s=plan._approved_at - plan._created_at,
-                _key=_APPROVED_KEY, _store=self)
+                _key=_APPROVED_KEY, _store=self, _upload_deadline=deadline)
             self._plans[plan_id] = replace(plan, state="executing")
             self._changed.notify_all()
             return approved
@@ -429,7 +678,7 @@ class PlanStore:
                 raise NotApproved("Only an executing plan can finish.")
             if plan._approval_id != approved.approval_id:
                 raise NotApproved("This approval does not belong to the executing plan.")
-            self._plans[plan.plan_id] = self._done_plan(plan, deepcopy(outcome))
+            self._retire(self._done_plan(plan, deepcopy(outcome)))
             self._after_finish(plan, outcome)
             self._changed.notify_all()
 
@@ -467,13 +716,35 @@ class PlanStore:
     def _live(self, approved: Approved) -> bool:
         # The plan and approval deadlines were enforced at ``begin``. A timer that cut a
         # running batch would leave writes 1..k sent and k+1.. refused: a half-written batch,
-        # worse than finishing it. No execution budget from ``begin`` either: the plan asks
-        # for none, MAX_WRITES bounds the batch, and the executors re-check connection,
+        # worse than finishing it. Only uploads have a separate deadline from ``begin``.
+        # MAX_WRITES bounds the batch, and the executors re-check connection,
         # consent and Books build before every record (``server._execution_check``, Task 14).
         with self._changed:
             plan = self._plans.get(approved.plan_id)
             return (plan is not None and plan.state == "executing"
                     and plan._approval_id == approved.approval_id)
+
+    def upload_uncertain(self, key: bytes, *, listed=False) -> str | dict | None:
+        """A later slot or plan may see a stale list after a lost upload reply."""
+        with self._lock:
+            deadline = self._uncertain_uploads.get(key)
+            if deadline is None:
+                return None
+            remaining = deadline - self._clock()
+            if listed or remaining <= 0:
+                del self._uncertain_uploads[key]
+                return None
+            if self.uncertain_seconds is None:
+                return "An earlier upload is still unconfirmed. Check in Excellent Books."
+            retry = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self._wall() + remaining))
+            return preview_texts.message("attach_uncertain", time=retry)
+
+    def remember_upload(self, key: bytes) -> None:
+        with self._lock:
+            now = self._clock()
+            if self.uncertain_seconds is not None:
+                self._uncertain_uploads = {k: t for k, t in self._uncertain_uploads.items() if t > now}
+            self._uncertain_uploads[key] = now + (self.uncertain_seconds or float("inf"))
 
     def _identity_matches(self, approved: Approved, identity: tuple) -> bool:
         if not isinstance(approved, Approved) or approved._store is not self:
@@ -484,20 +755,62 @@ class PlanStore:
                     and identity == (plan.envelope.server, plan.envelope.company,
                                      plan.envelope.books_user))
 
+    def _confirm_created(self, approved: Approved, record_id: str) -> bool:
+        """Called once by the record executor after read-back, before the first file."""
+        with self._changed:
+            plan = self._plans.get(approved.plan_id)
+            if (not isinstance(plan, Plan) or plan.state != "executing"
+                    or plan._approval_id != approved.approval_id or approved._store is not self
+                    or plan.envelope.kind != "record_change" or plan.payload.get("record_id") != ""
+                    or plan.envelope.operation not in ("create", "approve")
+                    or plan._created_id is not None or not record_id or record_id == "{created}"):
+                return False
+            slots = plan.payload.get("attach")
+            if (not slots or not plan._next_write
+                    or plan._next_write != len(plan.envelope.writes) - len(slots)
+                    or any(w[0] != "POST" for w in plan.envelope.writes[:plan._next_write])
+                    or any(s["record_id"] not in (None, record_id) for s in slots)):
+                return False
+            self._plans[plan.plan_id] = replace(plan, _created_id=record_id)
+            return True
+
+    def _created_upload_id(self, approved: Approved) -> Optional[str]:
+        with self._changed:
+            plan = self._plans.get(approved.plan_id)
+            if (isinstance(plan, Plan) and plan._approval_id == approved.approval_id
+                    and plan._created_id and plan.payload["attach"][0]["record_id"] is None):
+                return plan._created_id
+            return None
+
     def peek_next(self, approved: Approved, method: str, path: str, body: str) -> bool:
         if not isinstance(approved, Approved) or approved._store is not self:
             return False
         with self._changed:
             return self._is_next(self._plans.get(approved.plan_id), approved,
-                                 (method, path, body))
+                                 (method, path, body), peeking=True)
 
     @staticmethod
-    def _is_next(plan, approved: Approved, triple: tuple) -> bool:
+    def _is_next(plan, approved: Approved, triple: tuple, *, peeking=False, skipping=False,
+                 created_id=None) -> bool:
         """Called with the lock held."""
-        return (plan is not None and plan.state == "executing"
-                and plan._approval_id == approved.approval_id
-                and plan._next_write < len(plan.envelope.writes)
-                and triple == plan.envelope.writes[plan._next_write])
+        if (plan is None or plan.state != "executing" or plan._approval_id != approved.approval_id
+                or plan._next_write >= len(plan.envelope.writes)):
+            return False
+        expected = plan.envelope.writes[plan._next_write]
+        if skipping:
+            return triple == expected
+        method, path, body = expected
+        slots = plan.payload.get("attach", ())
+        index = plan._next_write - (len(plan.envelope.writes) - len(slots))
+        if index >= 0 and plan.envelope.kind == "record_change" and plan.payload.get("record_id") == "":
+            if not plan._created_id:
+                return False
+            if slots[index]["record_id"] is None:
+                if (method != "POST" or path.count(_CREATED_TARGET) != 1
+                        or path.count("{created}") != 1 or (not peeking and created_id != plan._created_id)):
+                    return False
+                return triple == (method, path.replace("{created}", quote(plan._created_id, safe="")), body)
+        return created_id is None and "{created}" not in path and triple == expected
 
     def take_next(self, approved: Approved, method: str, path: str, body: str, *, cfg=None) -> bool:
         return self._consume_next(approved, method, path, body, sending=True, cfg=cfg)
@@ -507,15 +820,23 @@ class PlanStore:
         return self._consume_next(approved, method, path, body)
 
     def _consume_next(self, approved: Approved, method: str, path: str, body: str,
-                      *, sending=False, cfg=None) -> bool:
+                      *, sending=False, cfg=None, created_id=None) -> bool:
         if not isinstance(approved, Approved) or approved._store is not self:
             return False
         with self._changed:
             plan = self._plans.get(approved.plan_id)
-            if not self._is_next(plan, approved, (method, path, body)):
+            if not self._is_next(plan, approved, (method, path, body), skipping=not sending,
+                                 created_id=created_id):
                 return False
             if sending:
+                # Preparing a large upload or checking policy can use the time left after dedupe.
+                # A late upload can still be skipped and the record result can still be finished.
+                upload = plan._next_write >= len(plan.envelope.writes) - len(plan.payload.get("attach", ()))
+                if upload:
+                    approved.check_upload_window()
                 self._before_send(plan, cfg)
+                if upload:
+                    approved.check_upload_window()  # The local marker includes an fsync.
             self._plans[plan.plan_id] = replace(plan, _next_write=plan._next_write + 1)
             return True
 
@@ -563,7 +884,7 @@ class LocalPlanStore(PlanStore):
                 outcome = {"status": "unverified", "note": note}
                 if plan._via == "chat":
                     outcome["via"] = plan._via
-                self._plans[plan.plan_id] = replace(plan, state="done", outcome=outcome)
+                self._retire(replace(plan, state="done", outcome=outcome))
                 self._after_finish(plan, outcome)
                 self._changed.notify_all()
 

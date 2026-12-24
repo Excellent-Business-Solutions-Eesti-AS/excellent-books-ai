@@ -50,17 +50,23 @@ with an empty document, so an update is proved only by reading the record back.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import os
 import re
+import sys
 import unicodedata
 import urllib.parse
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+from time import monotonic
 from typing import Optional
 from xml.etree import ElementTree
 
-from . import (approval, audit, config, control, dates, erp, preview_texts, privacy, register_fields,
-               remote_catalog, report_html, unfinished_write, write_outcome)
+from . import (approval, apps, attachments, audit, config, control, credentials, dates, erp, preview_texts, privacy,
+               register_fields, remote_catalog, report_html, unfinished_write, write_outcome)
+from .attachments import AttachedFile
 from .money import pad as pad_money, total as money_total
 from .preview_texts import message
 
@@ -207,53 +213,52 @@ BLANK_NOT_STORED = ("The last step sent the valid-until date blank, and Excellen
 # sent through its API but leaves every amount at full price, on orders, quotations and invoices.
 WHOLE_DISCOUNT_IGNORED = frozenset({"orvc", "qtvc", "ivvc"})
 WHOLE_DISCOUNT_REFUSED = ("%s (a discount on the whole document) is kept by Excellent Books when sent "
-                          "through its API, but the amounts stay at full price (measured "
-                          "2026-12-03). Put the discount on each line instead, as vRebate (per "
+                          "through its API, but the amounts stay at full price. "
+                          "Put the discount on each line instead, as vRebate (per "
                           "cent). Nothing was planned.")
 APPROVED_ORDER_REFUSED = ("Sales order %s is approved (OK) in Excellent Books, and Books takes no "
-                          "change to an approved order through its API (measured 2026-12-03: a "
-                          "quantity and the customer's order number were both refused). Change it "
+                          "change to an approved order through its API. Change it "
                           "in Excellent Books itself. Nothing was planned.")
-CREDIT_NOTE_ROUTE = ("Plan a credit note here in IVVc with InvType 3, CredInv set to the credited "
-                     "invoice number, and positive quantities and prices. You can also use Create "
+CREDIT_NOTE_ROUTE = ("For a whole credit note in IVVc, use from_record=\"IVVc:<invoice number>\" "
+                     "if no credit note exists. For partial credit, use InvType 3, CredInv set to the "
+                     "invoice number and rows with positive quantities and prices. You can also use Create "
                      "Credit Note in the original invoice's Operations menu in Excellent Books.")
 
 # Measured on pkorea 2026-12-03 (write recipes section 15): Books' API answers 1102 to every change
 # of an OK'd sales invoice, its comment included, although the window lets the comment be changed
 # (Kaupo, 2026-12-03; IVVc 360 InvComment via the API: 1102).
-APPROVED_INVOICE_REFUSED = ("Sales invoice %s is approved (OK) in Excellent Books, and Books' API "
-                            "refuses every change to an approved invoice, its comment included "
-                            "(measured 2026-12-03). The comment can still be changed in the "
-                            "invoice window in Excellent Books. Nothing was planned. "
-                            + CREDIT_NOTE_ROUTE)
+APPROVED_INVOICE_REFUSED = ("Sales invoice %s is confirmed. A confirmed invoice is not changed through "
+                            "the connector. An amount is corrected with a credit note. " + CREDIT_NOTE_ROUTE
+                            + " The comment can still be changed in the invoice window in Excellent Books. "
+                            "Nothing was planned.")
 # Measured on pkorea 2026-12-03 (write recipes section 16): a VAT amount on a purchase invoice
 # line, sent with the invoice total, made Books store a header VAT of 2,400,000.16 and its OK post
 # 2,399,976.16 of input VAT (VIVc 173); with mixed lines the total itself came out wrong (VIVc 177).
 VIVC_LINE_VAT_REFUSED = ("VATVal on a purchase invoice line is not sent through this connector: "
                          "Excellent Books computes each line's VAT from its VAT code (VATCode), "
-                         "and a VAT amount given on a line made Books post a wrong VAT amount "
-                         "(measured 2026-12-03). Leave VATVal off the lines. The supplier's own "
+                         "and a VAT amount given on a line made Books post a wrong VAT amount. "
+                         "Leave VATVal off the lines. The supplier's own "
                          "VAT total goes on the invoice itself, as VATVal: Books takes it as "
                          "given and adds it to the lines for the total. Nothing was planned.")
 # Books' API answers 1102 to every change of an OK'd purchase invoice, its comment included
 # (VIVc 172 and 215, 2026-12-03), although the window lets the comment be changed (Kaupo).
 APPROVED_PURCHASE_INVOICE_REFUSED = (
     "Purchase invoice %s is approved (OK) in Excellent Books, and Books' API refuses every change "
-    "to an approved purchase invoice, its comment included (measured 2026-12-03). The comment can "
+    "to an approved purchase invoice, its comment included. The comment can "
     "still be changed in the purchase invoice window in Excellent Books. Any other correction is "
     "made in Excellent Books; a supplier's credit note is entered as a new purchase invoice with "
     "negative amounts. Nothing was planned.")
 # Books answers 1102 for a Comment or line Sum change (write recipes section 21).
 APPROVED_EXPENSE_CLAIM_REFUSED = (
     "Expense claim %s is approved (OK) in Excellent Books, and Books refuses every change to an "
-    "approved claim, its comment included (measured 2026-12-04). A correction is made in Excellent "
+    "approved claim, its comment included. A correction is made in Excellent "
     "Books, or as a new claim with a negative line. Nothing was planned.")
 DONE_ACTIVITY_REFUSED = (
     "Activity %s is done (OK) in Excellent Books, and Books refuses every change to a done "
-    "activity and cannot reopen it (measured 2026-12-04). Change it in Excellent Books, or "
+    "activity and cannot reopen it. Change it in Excellent Books, or "
     "plan a new activity. Nothing was planned.")
 UPDATE_REFUSED = ("%s of an existing %s is not changed through this connector: Excellent Books "
-                  "refuses that change through its API in every date form (measured 2026-11-18). "
+                  "refuses that change through its API in every date form. "
                   "Set it in Excellent Books itself. Nothing was planned.")
 DATE_TYPE = "M4Date"            # register_fields type of a real date field (sent as ISO)
 # What Books itself sets on a PATCH, so the read-back after an approval does not name it as
@@ -459,7 +464,7 @@ class VivcBuildUnverified(ChangeError):
     code = "vivc_build_unverified"
 
 
-VIVC_VERIFIED_BUILDS = ("8.5.56.1370", "8.5.56.1377")  # 1377: live VIVc gates on pkorea 2026-11-27
+VIVC_VERIFIED_BUILDS = ("8.5.56.1370", "8.5.56.1377", "8.5.56.1381")  # 1377: live VIVc gates on pkorea 2026-11-27
 
 
 def vivc_build_reason(register: Optional[str], build: Optional[str],
@@ -481,6 +486,46 @@ def approval_fields(register) -> tuple:
     return DEFAULT_APPROVAL_FIELDS if found is None else tuple(f.casefold() for f in found)
 
 
+_NO_WINDOW = ("{name} has no entry window in Excellent Books. Saving to it from outside "
+              "restarts Excellent Books for all users.")
+
+
+# Resolve attachment targets without requiring a field listing for attachment-only plans.
+_UPLOAD_NAMES = {name.casefold(): name for name in attachments.UPLOAD_REGISTERS}
+
+# Keep the case-sensitive field-write rules intact and fold their access and secret checks here.
+_ATTACH_WRITE_PATTERNS = tuple(
+    re.compile(pattern.pattern, pattern.flags | re.I)
+    for pattern, reason in CLOSED_PATTERNS
+    if reason in (_SECRET, _ACCESS) and pattern not in privacy.SECRET_REGISTER_PATTERNS
+)
+
+
+def attach_refusal(register, *, language=None) -> str | None:
+    """Files need an accessible record with an entry window and Books upload support."""
+    name = str(register or "").strip()
+    folded = name.casefold()
+    if privacy.is_explicitly_blocked(folded):
+        return privacy.refusal(name)["why"]
+    if privacy.is_hr(folded):
+        return privacy.HR_NOT_AVAILABLE
+    if folded.endswith("block"):
+        return _SETTINGS.format(name=name)
+    if folded in NO_ENTRY_WINDOW:
+        return _NO_WINDOW.format(name=name)
+    # Uppercase preserves the API match in APIRecordVc. Adding IGNORECASE to
+    # API(?![a-z]) would reject the match whenever any letter follows API.
+    if (privacy.is_blocked(folded.upper())
+            or CLOSED.get(folded) in (_SECRET, _ACCESS)
+            or any(pattern.search(folded) for pattern in _ATTACH_WRITE_PATTERNS)
+            or privacy.is_secret_register_name(folded)
+            or privacy.is_secret_register_name(folded.removesuffix("vc"))):
+        return f"{name} is a secret register. Choose another register."
+    if folded not in _UPLOAD_NAMES:
+        return preview_texts.attachment_tool_message(preview_texts.message("attach_unsupported"), language)
+    return None
+
+
 def closed_reason(register) -> Optional[str]:
     """Why `register` is never written here, or None. Pinned by a test."""
     name = str(register or "").strip()
@@ -494,8 +539,7 @@ def closed_reason(register) -> Optional[str]:
                        or privacy.is_secret_register_name(re.sub(r"Vc$", "", name))):
         reason = _SECRET
     if not reason and folded in NO_ENTRY_WINDOW:
-        reason = ("{name} has no entry window in Excellent Books. Saving to it from outside "
-                  "restarts Excellent Books for all users.")
+        reason = _NO_WINDOW
     return reason.format(name=name) if reason else None
 
 
@@ -577,7 +621,7 @@ def _get(session, path: str, **params):
 
 
 def _listing(session, register: str, *, retry=True):
-    """(canonical register name, its field listing) or (register, None). Case-insensitive: the
+    """Return {} for a missing register and None for an unavailable listing. Case-insensitive: the
     listing is keyed by Books' own spelling, and "ivvc" must not skip the field check."""
     entry = register_fields.declared(session, register)
     if entry:
@@ -593,13 +637,19 @@ def _listing(session, register: str, *, retry=True):
             return name, register_fields.declared(session, name)
     if retry and register_fields.refresh(session):
         return _listing(session, register, retry=False)
-    return register, None
+    return register, {} if every else None
 
 
-def _register(register) -> str:
+def _register(register, *, attaching=False, writing_fields=True, language=None) -> str:
     name = str(register or "").strip()
     if not _NAME.match(name):
         raise ChangeError("%r is not a register name." % name)
+    if attaching:
+        name = _UPLOAD_NAMES.get(name.casefold(), name)
+        if reason := attach_refusal(name, language=language):
+            raise ChangeError(reason)
+        if not writing_fields:
+            return name
     if privacy.is_explicitly_blocked(name):
         raise ChangeError(privacy.refusal(name)["why"])
     reason = closed_reason(name)
@@ -633,6 +683,18 @@ def _record_id(register: str, record_id) -> str:
                 or has_control(rid) or set(rid) == {"."}):
         raise ChangeError("%r is not a record number or code." % rid)
     return rid
+
+
+def _created_file_id(register: str, encoded: str) -> str:
+    """Validate Books' lookup key before building even the first read-back path."""
+    try:
+        key = urllib.parse.unquote(encoded.removesuffix("/"), errors="strict")
+        # Check controls before _record_id strips surrounding whitespace.
+        if not has_control(key) and "{created}" not in key:
+            return _record_id(register, key)
+    except (ChangeError, UnicodeDecodeError):
+        pass
+    return ""
 
 
 def _record_path(register: str, record_id: str | None = None) -> str:
@@ -700,6 +762,11 @@ def _check_names(session, entry, register: str, header: dict, lines: list, *, re
         raise ChangeError("%s is a stored secret (password, token, key or payment card data) and "
                           "this connector does not write it. Change it in Excellent Books itself."
                           % ", ".join(secret))
+    if entry == {}:
+        own = (" A register the company added itself is changed in Excellent Books or in the Books connector "
+               "on the person's computer." if register_fields._standard_only(session) else "")
+        raise ChangeError(f"Excellent Books lists no register named {register}. "
+                          f'Find the code with describe_register(search="..."), then plan again.{own}')
     if not entry:
         if register_fields._standard_only(session):
             raise ChangeError("The fields for %s are unavailable on this MyStandard connection. "
@@ -730,7 +797,8 @@ def _check_names(session, entry, register: str, header: dict, lines: list, *, re
         near = register_fields.closest(unknown, entry, register=register)
         refusals.append("%s has no field %s.%s%s" % (
             register, ", ".join(sorted(set(unknown))),
-            " Nearest names: %s." % ", ".join(near) if near else "",
+            " Nearest names: %s." % ", ".join(near) if near else
+            f' describe_register(register="{register}") lists its fields.',
             " This connection checks the standard fields of this Excellent Books version: a field "
             "the company added itself is changed in Excellent Books or in the Books connector on "
             "the person's computer." if register_fields._standard_only(session) else ""))
@@ -846,10 +914,13 @@ def _check_numbers_and_times(entry: dict, header: dict, lines: list) -> dict:
         raise ChangeError("%s: give the time as 24-hour HH:MM, for example 14:30. "
                           "Excellent Books would read 2:30 PM as 02:30. Nothing was planned."
                           % ", ".join(wrong_times))
-    omitted = {"M4Int", "M4Long", "M4Set", "M4Mark"}
-    return {"header": tuple(k for k in header if header_types.get(k) in omitted),
+
+    def omitted(kind):
+        return kind in ("M4Set", "M4Mark") or _NUMBER_TYPE.fullmatch(kind or "") is not None
+
+    return {"header": tuple(k for k in header if omitted(header_types.get(k))),
             "lines": tuple(sorted({k for line in lines for k in line
-                                   if k != "line" and (line_types or {}).get(k) in omitted}))}
+                                   if k != "line" and omitted((line_types or {}).get(k))}))}
 
 
 def _check_lengths(register: str, header: dict) -> None:
@@ -931,13 +1002,12 @@ def _check_payment_fields(register: str, header: dict, lines: list) -> None:
     other += [k for line in lines for k in line
               if k != "line" and str(k).casefold() not in rows]
     if other:
-        raise ChangeError(
-            "%s is not written on a payment (%s) through this connector: only the fields "
-            "measured on a test server are (%s; on its lines %s). A payment's other status "
-            "fields may send or change it in ways not checked. Change it in Excellent Books "
-            "itself. Nothing was planned." % (
-                ", ".join(sorted(set(other))), register, ", ".join(allowed["header"]),
-                ", ".join(allowed["lines"])))
+        def names(fields):
+            return ", ".join(fields[:-1]) + " and " + fields[-1]
+
+        kind = "A supplier payment draft" if register.casefold() == "opvc" else "An incoming payment"
+        raise ChangeError(f"{kind} takes {names(allowed['header'])}, and on its lines {names(allowed['lines'])}. "
+                          f"Not written here: {', '.join(sorted(set(other)))}. Nothing was planned.")
 
 
 AMOUNT_DIGITS = 12                # under a trillion: 999,999,999,999.99 at most
@@ -1195,12 +1265,16 @@ def credit_note_warnings(session, header, lines, current=None, current_lines=Non
     unavailable = message("credit_unavailable", invoice=number)
     currency = invoice.get("CurncyCode", "").casefold()
     planned_currency = effective.get("curncycode", "").casefold()
-    if currency and planned_currency and currency != planned_currency:
-        return [message("credit_currency_mismatch", invoice=number)]
+    differ = currency and planned_currency and currency != planned_currency
+    if differ:
+        unavailable = message("credit_currency_mismatch", invoice=number)
     try:
-        still_open = _credit_open_amount(session, number, currency, planned_currency)
-        if still_open is None:
-            return [unavailable]
+        still_open = None if differ else _credit_open_amount(session, number, currency, planned_currency)
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+        raise
+    except Exception:  # an advisory read can fail without blocking the plan
+        still_open = None
+    try:
         credits, echo = _credit_read(
             session, "IVVc", "/IVVc", lines=True, sort="CredInv", range=span,
             limit=CREDIT_HISTORY_LIMIT, fields="SerNr,InvType,CredInv,OKFlag,Invalid,Sum4,ArtCode,Quant")
@@ -1223,6 +1297,8 @@ def credit_note_warnings(session, header, lines, current=None, current_lines=Non
         if "Sum4" in note:
             entry["total"] = note["Sum4"]
         history.append(entry)
+    if still_open is None:      # nothing to compare with: the earlier credit notes still count
+        return ([message("credit_earlier", invoice=number, history=history)] if history else []) + [unavailable]
     summary = {"invoice": number, "open": pad_money(format(still_open, "f"))}
     if history:
         summary["history"] = history
@@ -1338,7 +1414,7 @@ def _check_hints(register: str, header: dict) -> None:
                                   "again with %s." % (register, name, better, better))
 
 
-def _read_whole(session, register: str, record_id: str) -> tuple:
+def _read_whole(session, register: str, record_id: str, *, created_with_files=False) -> tuple:
     """(the record's header, {line: fields}, its raw XML) or (None, {}, ""). A record that is
     not the one asked for is None too: a path the ERP read as the whole register must not stand
     in for it.
@@ -1352,6 +1428,15 @@ def _read_whole(session, register: str, record_id: str) -> tuple:
         return None, {}, ""
     for raw, (header, lines) in zip(erp._elements(response.body, register),
                                     erp.records_with_lines(response.body, register)):
+        if created_with_files:
+            # Use judge_create's normalization for the lookup and the subsequent proof.
+            if register.casefold() not in COMPOSITE_KEYS:
+                for name in ("SerNr", "Code"):
+                    if name in header:
+                        header[name] = write_outcome._clean(header[name])
+            if register.casefold() == "pldefvc" and header.get("StartDate"):
+                header["StartDate"] = dates.to_wire(
+                    "StartDate", header["StartDate"], lambda: _fresh_date_format(session), date_only=True)
         if register.casefold() in ("plvc", "pldefvc"):
             # Part by part, never the joined text (Sol review 2026-12-03): "<list>/<item>" is
             # the price for everyone, never a customer's own price.
@@ -1401,8 +1486,14 @@ def _check_manual_transaction(session, record_id: str, header: dict) -> None:
                           "Excellent Books, or plan a new correcting journal entry." % record_id)
 
 
+def _preview_name(record):
+    name = record and record.get("Name")
+    if name and not has_control(name):
+        return privacy.mask_private_keys(name)[0]
+
+
 def _check_contact(session, register: str, header: dict, current=None, *,
-                   read_currency=False) -> Optional[str]:
+                   read_currency=False, preview=None) -> Optional[str]:
     side = CONTACT_SIDE.get(register.casefold())
     if not side:
         return
@@ -1414,8 +1505,8 @@ def _check_contact(session, register: str, header: dict, current=None, *,
     if not code:
         return
     # One key value is a range on the index, never a filter (CLAUDE.md, measured up to 100x).
-    fields = ",".join(part for part in ("Code", flag, "CurncyCode" if read_currency else None)
-                      if part)
+    fields = ",".join(part for part in ("Code", flag, "CurncyCode" if read_currency else None,
+                                       "Name" if preview is not None else None) if part)
     response = _get(session, "/CUVc", fields=fields, sort="Code",
                     range="%s:%s" % (code, code))
     found = [r for r in erp.list_records(response.body if response else b"", "CUVc")
@@ -1425,12 +1516,74 @@ def _check_contact(session, register: str, header: dict, current=None, *,
             raise ChangeError("Excellent Books has no contact with the code %s. Use the code of an "
                               "existing customer or supplier (find_records on CUVc). Nothing was "
                               "planned." % code)
-        raise ChangeError("There is no contact with the code %s." % code)
+        raise ChangeError(f"Excellent Books has no contact with the code {code}. CustCode takes the code, "
+                          "not the name. Find it with find_records on CUVc.")
     if flag and str(found[0].get(flag) or "") != "1":
-        raise ChangeError("The contact %s is not marked as %s, so Excellent Books would refuse "
-                          "this invoice. Tick it on the contact card first (or ask to change "
-                          "the contact), then plan the invoice again." % (code, word))
+        entry = json.dumps({"code": code, "role": "customer"}, ensure_ascii=False)
+        raise ChangeError(f"The contact {code} is not marked as {word}. "
+                          f"plan_contacts with {entry} adds the Customer tick. Then plan the invoice again.")
+    if preview is not None and (name := _preview_name(found[0])):
+        preview["contact_name"] = name
     return found[0].get("CurncyCode") if read_currency else None
+
+
+def _read_card(session, register, code, fields="Code,Name", *, timeout=None):
+    """Return a preview card, {} for an empty answer, or None for an inconclusive read."""
+    try:
+        span = f"{code}:{code}"
+        response = _get(session, "/" + register, sort="Code", range=span, fields=fields, timeout=timeout)
+        records = write_outcome.checked_records(response, register)
+        if not records:
+            echo = erp.data_attrs(response.body)
+            if (echo.get("register", register) != register or echo.get("sort", "Code") != "Code"
+                    or echo.get("range") not in (code, span)):
+                return None
+            return {}
+        return next((record for record in records if record.get("Code") == code), None)
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+        raise
+    except Exception:
+        return None
+
+
+def _preview_rows(session, preview, lines, warnings):
+    codes = dict.fromkeys(line["ArtCode"] for line in lines if line.get("ArtCode"))
+    cards = {}
+    if len(codes) <= 30:
+        deadline = monotonic() + 10
+        for code in codes:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            cards[code] = _read_card(session, "INVc", code, "Code,Name,PriceFactor", timeout=remaining)
+        missing = [code for code, card in cards.items() if card == {} and re.fullmatch(r"[\w ./-]+", code)]
+        if len(missing) == 1:
+            warnings.append(message("unknown_item_code", code=missing[0]))
+        elif missing:
+            warnings.append(message("unknown_item_codes", codes=missing[:10], more=max(0, len(missing) - 10)))
+        if monotonic() >= deadline:
+            cards.clear()   # Never show partial names or a total after the deadline.
+        names = {code: name for code, card in cards.items() if (name := _preview_name(card))}
+        if names:
+            # A code is data. As a dictionary key it could look like a secret field.
+            preview["item_names"] = {str(line["line"]): names[line["ArtCode"]] for line in lines
+                                     if line.get("ArtCode") in names}
+
+    items = [line for line in lines if line.get("ArtCode") or "Quant" in line or "Price" in line]
+    if preview["register"].casefold() in ("ivvc", "orvc", "qtvc") and any(
+            line.get("ArtCode") and not line.get("Price") for line in items):
+        preview["price_note"] = message("row_without_price")
+        return
+    # A discount, or a price for several units (PriceFactor), makes quantity x price another sum.
+    if not items or any(word in key.casefold() for line in items for key in line
+                        for word in ("reb", "disc", "pricefactor")):
+        return
+    if any(not cards.get(code) or _amount(cards[code].get("PriceFactor") or 1) not in (0, 1) for code in codes):
+        return
+    if all(_WIRE_NUMBER.fullmatch(line.get(key, "")) for line in items for key in ("Quant", "Price")):
+        total = money_total(Decimal(line["Quant"]) * Decimal(line["Price"]) for line in items)
+        if total.adjusted() < AMOUNT_DIGITS:
+            preview["rows_total"] = str(total.quantize(Decimal("0.01"), ROUND_HALF_UP))
 
 
 def _code_key(header: dict) -> Optional[str]:
@@ -1450,7 +1603,7 @@ def _resolve_price_list(session, code: str) -> Optional[str]:
     return _composite_id("PLDefVc", found[0]) if len(found) == 1 else None
 
 
-def _price_warnings(session, header: dict) -> list:
+def _price_warnings(session, header: dict, preview=None) -> list:
     """A customer's own price is used only on that customer's own price list (measured
     2026-12-04: on another list Books ignored it and the quotation took the base price)."""
     customer, price_list = (str(header.get(k) or "").strip() for k in ("CustCode", "PLCode"))
@@ -1466,6 +1619,8 @@ def _price_warnings(session, header: dict) -> list:
         return []           # a warning that cannot be read never blocks the plan
     if not found:
         return []
+    if preview is not None and (name := _preview_name(found[0])):
+        preview["contact_name"] = name
     own = str(found[0].get("PLCode") or "").strip()
     if own == price_list:
         return []
@@ -1559,13 +1714,196 @@ def _check_contact_fields(header: dict, lines: list) -> Optional[str]:
     return found
 
 
+_PLAN_LIMIT = "The files in one plan can total at most 50 MB."
+_INLINE_LIMIT = "For files over 100 KB, use the approval page or a local path."
+_PATH_CHANGED = "The file changed since the preview. Nothing was sent. Plan the change again."
+PATH_UNAVAILABLE = "A local path is unavailable here. Choose the file on the approval page."
+_DEVICE = re.compile(r"con|conin\$|conout\$|prn|aux|nul|(?:com|lpt)[1-9¹²³]", re.I)
+_PRIVATE_KEY = re.compile(rb"-----BEGIN [^-\r\n]*PRIVATE KEY-----")
+_JSON_SETTING = re.compile(rb'"(?:%s)"\s*:' % "|".join(credentials.CONFIG_KEYS).encode("ascii"), re.I)
+
+
+def _check_path_name(raw: str) -> None:
+    """Reject network paths and Windows devices without consulting the filesystem."""
+    name = raw.replace("\\", "/")
+    if name.startswith(("//", "/??/", "/dev/")) or "\0" in name:
+        raise ChangeError(PATH_UNAVAILABLE)
+    # Only a drive letter may precede a colon. Reject URLs and alternate data streams.
+    tail = re.sub(r"^[A-Za-z]:(?=/)", "", name)
+    parts = tail.casefold().split("/")
+    if ":" in tail or any(_DEVICE.fullmatch(part.split(".", 1)[0].rstrip()) for part in parts):
+        raise ChangeError(PATH_UNAVAILABLE)
+    leaf = parts[-1].rstrip(" .")
+    if (any(part.rstrip(" .") == ".ssh" for part in parts)
+            or leaf in {".env", config.PLUGIN_SETTINGS_NAME} or leaf.startswith(".env.")
+            or leaf.endswith((".pem", ".key", ".ppk", ".p12", ".pfx"))
+            or leaf.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"))
+            or "credential" in leaf):
+        raise ChangeError(PATH_UNAVAILABLE)
+
+
+def _path_for_comparison(path: Path) -> Path:
+    """macOS realpath can keep the caller's spelling on a case-insensitive volume."""
+    if sys.platform in ("darwin", "win32"):
+        return Path(str(path).casefold())
+    return path
+
+
+def _connector_link(path: Path, roots) -> bool:
+    """Resolving a hard link does not reveal the original settings or key filename."""
+    if path.stat().st_nlink < 2:
+        return False
+    for protected in (config.ENV_FILE, config.plugin_settings_file()):
+        if protected.is_file() and os.path.samefile(path, protected):
+            return True
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for entry in root.iterdir():
+            try:
+                _check_path_name(entry.name)
+            except ChangeError:
+                if entry.is_file() and os.path.samefile(path, entry):
+                    return True
+    return False
+
+
+def _local_path(raw: str) -> Path:
+    try:
+        mode = config.mode()
+        if mode not in ("plugin", "local") or any(
+                key.startswith("OIDC_") and os.environ[key].strip() for key in os.environ):
+            raise ChangeError(PATH_UNAVAILABLE)
+        _check_path_name(raw)
+        path = Path(raw).resolve(strict=True)
+        _check_path_name(str(path))
+        roots = (config.data_dir(), config.PROJECT_ROOT,
+                 *(config.plugin_data_dir(folder) for folder in apps.FOLDER.values()))
+        candidate = _path_for_comparison(path)
+        if (any(candidate.is_relative_to(_path_for_comparison(root.resolve())) for root in roots)
+                or candidate == _path_for_comparison(config.ENV_FILE)
+                or _connector_link(path, roots)):
+            raise ChangeError(PATH_UNAVAILABLE)
+        return path
+    except (OSError, RuntimeError, ValueError):
+        raise ChangeError(PATH_UNAVAILABLE) from None
+
+
+def _path_file(path: Path, limit: int, too_large: str, reservation=None) -> AttachedFile:
+    try:
+        if not path.is_file():
+            raise ChangeError("Choose a readable local file or use the approval page.")
+        size = path.stat().st_size
+        if size > limit:
+            raise ChangeError(too_large)
+        if reservation is not None:
+            reservation.reserve(reservation.size + attachments.planned_size(path.name, size))
+        # Bound the read even if another process replaces or extends the file after stat.
+        with path.open("rb") as stream:
+            data = stream.read(size + 1)
+    except (OSError, ValueError):
+        raise ChangeError("Could not read the local file. Choose it on the approval page.") from None
+    if len(data) > size:
+        raise ChangeError("The file changed while it was being read. Try again when it stops changing.")
+    if not data:
+        raise ChangeError("Choose a non-empty file on the approval page.")
+    _check_file_content(data)
+    return AttachedFile(path.name, data)
+
+
+def _check_file_content(data: bytes, refusal: str = PATH_UNAVAILABLE) -> None:
+    # Also recognise ASCII configuration keys in UTF-16 and in otherwise binary files.
+    content = data.replace(b"\0", b"")
+    if (_PRIVATE_KEY.search(content) or _JSON_SETTING.search(content)
+            or credentials.looks_like_config(content.decode("latin-1"))):
+        raise ChangeError(refusal)
+
+
+def reread_path_file(slot: dict) -> AttachedFile:
+    """Recheck the planned local file before any upload."""
+    path = _local_path(slot["path"])
+    if str(path) != slot["path"]:
+        raise ChangeError(_PATH_CHANGED)
+    f = _path_file(path, slot["size"], _PATH_CHANGED)
+    if f.size != slot["size"] or f.sha256 != slot["sha256"]:
+        raise ChangeError(_PATH_CHANGED)
+    return f
+
+
+def _inline_bytes(encoded: str) -> bytes:
+    encoded = "".join(encoded.split())
+    encoded = re.sub(r"^data:[^;,]+;base64,", "", encoded, flags=re.I)
+    if len(encoded) > 4 * ((attachments.MAX_INLINE_BYTES + 2) // 3):
+        raise ChangeError(_INLINE_LIMIT)
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise ChangeError("Give valid base64 or choose the file on the approval page.") from None
+    if len(data) > attachments.MAX_INLINE_BYTES:
+        raise ChangeError(_INLINE_LIMIT)
+    if not data:
+        raise ChangeError("Give base64 for a non-empty file or choose one on the approval page.")
+    _check_file_content(data, "This file appears to contain connector settings or a private key. "
+                              "Choose a different file on the approval page.")
+    return data
+
+
+def _plan_files(session, register, record_id, attach, preview, payload, reservation) -> tuple:
+    if len(attach) > attachments.MAX_FILES:
+        raise ChangeError(f"Attach at most {attachments.MAX_FILES} files in one plan.")
+    remaining = attachments.MAX_PLAN_BYTES
+    writes, slots, shown = [], [], []
+    for number, entry in enumerate(attach):
+        slot = dict(slot=number, register=register, record_id=record_id)
+        if not isinstance(entry, dict) or not all(isinstance(v, str) for v in entry.values()):
+            raise ChangeError("Each attachment needs a file_name or path with text values.")
+        if entry.keys() == {"path"}:
+            route = "path"
+            path = _local_path(entry["path"])
+            f = _path_file(path, remaining, _PLAN_LIMIT, reservation)
+            slot["path"] = str(path)
+        elif entry.keys() == {"file_name", "base64"}:
+            route = "inline"
+            f = AttachedFile(entry["file_name"], _inline_bytes(entry["base64"]))
+            reservation.reserve(reservation.size + attachments.upload_size(f))
+        elif entry.keys() == {"file_name"}:
+            route = "page"
+            f = AttachedFile(entry["file_name"], b"")
+        else:
+            raise ChangeError("Give file_name with optional base64, or path alone.")
+        if not f.stored_name:
+            raise ChangeError("Give a file name that Excellent Books can store.")
+        remaining -= f.size
+        if remaining < 0:
+            raise ChangeError(_PLAN_LIMIT)
+        write = approval.file_triple(session, slot, f)
+        pending = route == "page"
+        if pending:
+            write = (*write[:2], f"pending-file-slot:{number}")
+        writes.append(write)
+        slots.append(dict(slot, route=route, sha256=None if pending else f.sha256,
+                          size=None if pending else f.size))
+        shown.append(dict(slot=number, route=route, file_name=f.stored_name,
+                          kb=None if pending else f.kb))
+        if route == "path":
+            shown[-1]["path"] = slot["path"]
+    if attachments.duplicate_slots(shown):
+        raise ChangeError(preview_texts.attachment_tool_message(message("attach_duplicate"), payload["preview_language"]))
+    payload["attach"] = slots
+    preview["attachments"] = shown
+    return tuple(writes)
+
+
 def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
-         record_id=None, *, language: str | None = None) -> dict:
+         record_id=None, *, language: str | None = None, attach=None) -> dict:
     """Checks the change and returns its preview and plan_id. Writes nothing."""
     stopped = control.register_refusal(register, write=True)   # before the listing is read
     if stopped:
         return stopped
-    register = _register(register)
+    if attach is not None and not isinstance(attach, list):
+        raise ChangeError("Give attach as a list of files.")
+    attach_only = bool(attach) and not fields and not rows
+    register = _register(register, attaching=bool(attach), writing_fields=not attach_only, language=language)
     _check_write_crash(session, register)
     record_id = _record_id(register, record_id)
     if record_id and register.casefold() == "pldefvc" and "/" not in record_id:
@@ -1577,13 +1915,31 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     if len(lines) > MAX_ROWS:
         raise ChangeError("%d lines is more than this connector writes at once (%d). Import a "
                           "file in Excellent Books instead." % (len(lines), MAX_ROWS))
+    if attach_only and not record_id:
+        raise ChangeError("Give the number or code of an existing record to attach files.")
+    if attach_only:
+        current, current_lines, raw = _read_whole(session, register, record_id)
+        if current is None:
+            raise ChangeError("No %s record %s was found." % (register, record_id))
+        preview = {"status": "planned", "register": register, "action": "update",
+                   "record_id": record_id, "note": approval.APPLY_NOTE,
+                   "document_now": {"header": _public_fields(current, register),
+                                    "lines": {n: _public_fields(v, register)
+                                              for n, v in current_lines.items()}}}
+        payload = {"register": register, "record_id": record_id, "preview_language": language,
+                   "header": (), "lines": (), "variants": (), "before": (), "line_before": (),
+                   "document_header": current, "document_lines": current_lines,
+                   "system_version": getattr(session, "system_version", None),
+                   **unfinished_write.plan_identity(session)}
+        return _issue_change(session, store, preview, payload, (), attach,
+                             fingerprint(current, current_lines, raw), approving=False)
     if not header and not lines:
         raise ChangeError("There is nothing to write: give at least one field.")
     contact_reg_nr = register.casefold() == "cuvc" and _check_contact_fields(header, lines)
     register, entry = _listing(session, register)
     # Again on Books' own spelling: the listing may resolve "excautotaskvc" to a name a
     # case-sensitive W1 pattern closes (Task 22 gate round 4, Sol MUST).
-    _register(register)
+    _register(register, attaching=bool(attach), language=language)
     if reason := vivc_build_reason(register, getattr(session, "system_version", None), session):
         raise VivcBuildUnverified(reason)
     current, current_lines, current_raw = None, {}, ""
@@ -1643,6 +1999,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
                               "changed through this connector. Change it in Excellent Books "
                               "itself. Nothing was planned.")
     key = [k for k in header if k.casefold() in KEY_FIELDS]
+    if attach and not record_id and any(not header[k].strip() for k in key):
+        raise ChangeError("A record number or code cannot be blank when attaching files.")
     if record_id and key:
         raise ChangeError("%s is the record's own number or code and is not changed through "
                           "this connector." % ", ".join(key))
@@ -1717,9 +2075,14 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     use_default_currency = (_amount(effective.get("invtype")) == 3 and setting_customer
                             and "curncycode" not in planned_fields)
     default_currency = _check_contact(session, register, header, current,
-                                      read_currency=use_default_currency)
+                                      read_currency=use_default_currency,
+                                      preview=preview if (is_invoice or is_activity) and not record_id else None)
     warnings = payment_warnings(session, register, lines, current if record_id else None,
                                 current_lines if record_id else None)
+    if not record_id and register.casefold() == "opvc":
+        warnings.append(message("payment_draft"))
+    if not record_id and register.casefold() == "cuvc" and not planned_fields & {"cutype", "vetype"}:
+        warnings.append(message("contact_default"))
     if is_invoice:
         credit_header = dict(header, CurncyCode=default_currency) if default_currency else header
         warnings += credit_note_warnings(session, credit_header, lines, current, current_lines)
@@ -1727,22 +2090,33 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         warnings += _expense_warnings(lines, current_lines if record_id else None)
     if register.casefold() == "plvc":
         warnings = list(warnings or []) + _price_warnings(
-            session, current if record_id else header)
+            session, current if record_id else header, preview=None if record_id else preview)
+        if not record_id and (item := header.get("ArtCode")):
+            if name := _preview_name(_read_card(session, "INVc", item)):
+                preview["item_name"] = name
         if record_id and len(record_id.split("/")) == 2:
             # Sol check of b9d9b7b3: a customer's own price stays as it is (measured 12-04).
             warnings.append(message("price_list_edit", list=record_id.split("/")[0], record_id=record_id))
     if _own_register(register, getattr(session, "system_version", None)):
         warnings.append(message("own_register", register=register))
-    if warnings:
-        preview["warnings"] = warnings
     build = getattr(session, "system_version", None)
     if reason := vivc_build_reason(register, build, session):
         raise VivcBuildUnverified(reason)
+    contact = {"orvc": "custcode", "qtvc": "custcode", "povc": "vecode", "vivc": "vecode"}.get(register.casefold())
+    code = next((v for k, v in header.items() if k.casefold() == contact), "")
+    if not record_id and code and (name := _preview_name(_read_card(session, "CUVc", code))):
+        preview["contact_name"] = name
+    if not record_id and lines and register.casefold() in ("ivvc", "orvc", "qtvc", "povc"):
+        _preview_rows(session, preview, lines, warnings)
+    if warnings:
+        preview["warnings"] = warnings
     if approving:
         preview["warning"] = (payment_warning(register, header)
                               if register.casefold() in PAYMENT_REGISTERS else APPROVE_WARNING)
         if is_activity and header.get("OKFlag") == "1":
             preview["warning"] = ACTIVITY_DONE_WARNING
+    elif not record_id and register.casefold() == "trvc":
+        preview["warning"] = message("journal_saved")
     preview["note"] = approval.APPLY_NOTE
     payload = {
         "register": register, "record_id": record_id, "preview_language": language,
@@ -1761,22 +2135,66 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         **unfinished_write.plan_identity(session)}
     path = (urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/")
             + _record_path(register, record_id or None))
+    writes = tuple(("PATCH" if record_id else "POST", path,
+                    _form(variant, [(r["line"], _fields_of(r)) for r in lines],
+                          approval_fields(register),
+                          register.casefold() in APPROVAL_FIELDS,
+                          BEFORE_LINES.get(register.casefold(), frozenset())).decode("ascii"))
+                   for variant in variants)
+    return _issue_change(session, store, preview, payload, writes, attach,
+                         fingerprint(current, current_lines, current_raw) if record_id else "",
+                         approving=approving)
+
+
+def _check_attachment_access(session, register, target, language):
+    # An auto-numbered create has no ID yet. Probe the read route with zero only.
+    # Apply always reads the actual record again immediately before deduplication.
+    try:
+        session.attach_list(register, target or "0")
+    except erp.AttachmentAccessDenied:
+        raise ChangeError(preview_texts.attachment_tool_message(message("attach_access"), language)) from None
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+        raise                                   # the same answers every other read gives
+    except Exception:
+        # An inconclusive probe must not discard a field change. Apply always checks
+        # the list again and skips the upload if it cannot verify duplicates.
+        return
+
+
+def _issue_change(session, store, preview, payload, writes, attach, before, *, approving):
+    with approval.UploadReservation() as reservation:
+        return _issue_reserved(session, store, preview, payload, writes, attach, before, approving, reservation)
+
+
+def _issue_reserved(session, store, preview, payload, writes, attach, before, approving, reservation):
+    register, record_id = payload["register"], payload["record_id"]
+    if attach:
+        target = record_id
+        if not record_id:
+            header = dict(payload["header"])
+            if register.casefold() in OPTIONAL_KEY_PARTS:
+                target = _composite_id(register, header)
+            else:
+                key = _code_key(header)
+                target = header[key] if key else None
+        _check_attachment_access(session, register, target, payload["preview_language"])
+        store.expire_files()
+        writes += _plan_files(session, register, target, attach, preview, payload, reservation)
     envelope = approval.Envelope(
         kind="record_change", server=session.cfg.origin, company=session.cfg.company,
         books_user=session.usercode or session.cfg.user,
         operation="approve" if approving else "update" if record_id else "create",
         target="%s %s" % (register, record_id or "(new)"),
-        writes=tuple(("PATCH" if record_id else "POST", path,
-                      _form(variant, [(r["line"], _fields_of(r)) for r in lines],
-                            approval_fields(register),
-                            register.casefold() in APPROVAL_FIELDS,
-                            BEFORE_LINES.get(register.casefold(), frozenset())).decode("ascii"))
-                     for variant in variants),
-        before=fingerprint(current, current_lines, current_raw) if record_id else "",
+        writes=writes, before=before,
         preview=json.dumps(preview, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
         needs_ack=approving)
-    preview["plan_id"] = store.issue(envelope, payload)
-    return preview_texts.tool_preview(preview, language)
+    if attach:
+        picks = any(slot["route"] == "page" for slot in payload["attach"])
+        preview["plan_id"] = store.issue(envelope, payload, file_session=session if picks else None,
+                                         reservation=reservation)
+    else:
+        preview["plan_id"] = store.issue(envelope, payload)
+    return preview_texts.tool_preview(preview, payload["preview_language"])
 
 
 def _fresh_date_format(session):
@@ -2180,10 +2598,11 @@ def _before_writing(session, planned: dict, envelope: approval.Envelope,
                           "confirmed. Nothing was written. Plan the change again.")
     # Check the plan's contact first. The full fingerprint then proves the document still
     # names that contact, with no further ERP read between the document check and dispatch.
-    if register.casefold() == "ivvc":
+    writing_fields = not planned.get("attach") or bool(header or planned["lines"])
+    if writing_fields and register.casefold() == "ivvc":
         _check_contact(session, register, header, planned["document_header"])
     if record_id:
-        if register.casefold() == "trvc":
+        if writing_fields and register.casefold() == "trvc":
             _check_manual_transaction(session, record_id, planned["document_header"])
         current, current_lines, raw = _read_whole(session, register, record_id)
         if current is None:
@@ -2207,14 +2626,157 @@ def execute(session, approved: approval.Approved, plan: approval.Plan, *, still_
             or approved.envelope.kind != "record_change"):
         return {"error": "refused", "why": "A live approval for this plan and connection is required."}
     try:
-        return _execute(session, approved, plan, still_allowed)
+        return _execute(session, approved, still_allowed)
     except ChangeError as exc:
         return {"error": exc.code, "why": str(exc)}
 
 
-def _execute(session, approved: approval.Approved, plan: approval.Plan, still_allowed) -> dict:
+def _execute(session, approved: approval.Approved, still_allowed) -> dict:
+    # Do not let a caller's mutable payload choose the record read back for a create.
+    plan = approved._store.get(approved.plan_id)
+    if not isinstance(plan, approval.Plan) or plan.envelope != approved.envelope:
+        return {"error": "refused", "why": "A live approval for this plan and connection is required."}
+    if plan.payload.get("from_record"):
+        from . import conversions
+        return conversions.execute(session, approved, plan)
+    slots = plan.payload.get("attach")
+    writes = approved.envelope.writes
+    if not slots:
+        return _execute_record(session, approved, plan, still_allowed, writes)
+
+    forms, uploads = writes[:-len(slots)], writes[-len(slots):]
+    # Keep one audit line, including the record executor's refusal evidence and counts.
+    with audit.capture_executor() as facts:
+        try:
+            result = _execute_record(session, approved, plan, still_allowed, forms)
+        except ChangeError as exc:
+            result = {"error": exc.code, "why": str(exc)}
+            facts["outcome"] = "refused"
+    saved = "error" not in result and (not forms or (
+        result.get("status") in ("updated", "created") and not result.get("not_saved")))
+    if saved and not plan.payload["record_id"]:
+        saved = (result.get("status") == "created"
+                 and approved._store._confirm_created(approved, result["record_id"]))
+        if saved:
+            slots = [dict(slot, record_id=result["record_id"]) for slot in slots]
+    stop = None if saved else result.pop("_attachment_stop", "The record change was not confirmed.")
+    preview = json.loads(approved.envelope.preview)["attachments"]
+    entries = []
+    for slot, triple, shown in zip(slots, uploads, preview, strict=True):
+        f = attachments.StoredFile(shown["file_name"], shown["kb"])
+        # Keep only a fingerprint of the duplicate check, never the name or file bytes.
+        identity = (plan.payload["connection"], slot["register"].casefold(), slot["record_id"],
+                    f.stored_name, f.kb)
+        key = hashlib.sha256(json.dumps(identity).encode()).digest()
+        try:
+            if stop:
+                outcome, why = write_outcome.NOT_ATTEMPTED, stop
+            else:
+                outcome, why = _apply_file(session, approved, slot, triple[2], f, key, still_allowed)
+        except erp.SignInAgain as exc:
+            expired = isinstance(exc, erp.CallerTokenExpired)
+            stop = "The sign-in token expired." if expired else "Sign in to Excellent Books again."
+            result["error"] = "token_expired" if expired else "sign_in_again"
+            outcome, why = write_outcome.send_failure(exc), stop
+        except erp.NotSent as exc:
+            # A dispatch refusal may already have consumed its triple. Stop the rest too.
+            stop = write_outcome.not_sent_why(exc)
+            outcome, why = write_outcome.NOT_ATTEMPTED, stop
+        if outcome == write_outcome.UNVERIFIED:
+            approved._store.remember_upload(key)
+        if outcome in (write_outcome.NOT_ATTEMPTED, write_outcome.ALREADY_ATTACHED):
+            if not approved.skip_next(*triple) and not stop:
+                stop = write_outcome.NOT_SENT
+        entry = {"slot": slot["slot"], "outcome": outcome, "kb": shown["kb"]}
+        if isinstance(why, dict) and why.get("msg") == "attach_uncertain":
+            entry["retry_after"] = why["args"]["time"]
+            why = preview_texts.attachment_tool_message(why, plan.payload.get("preview_language"))
+        if why:
+            entry["why"] = why
+        entries.append(entry)
+    result["attachments"] = entries
+    result.setdefault("register", plan.payload["register"])
+    if not forms:
+        result["attachments_only"] = True
+    counts = write_outcome.attachment_counts(result)
+    if saved:
+        if counts["attach_unverified"]:
+            facts["outcome"] = "unverified"
+        elif counts["attach_not_attempted"]:
+            facts["outcome"] = "stopped"
+        else:
+            facts["outcome"] = "ok"
+        if not forms:
+            result["status"] = write_outcome.attachment_status(counts)
+        if counts["attach_already_attached"]:
+            result["note"] = (result.get("note", "") + " Excellent Books already lists the files "
+                              "marked already_attached with the same name and size in KB.").strip()
+    audit.record("apply_record_change", register=plan.payload["register"],
+                 **facts, **counts, **audit.approval_facts(approved))
+    return result
+
+
+def unsent_attachments(envelope: approval.Envelope) -> list[dict]:
+    """A session failure can happen before the executor gets the plan."""
+    return [dict(slot=f["slot"], kb=f["kb"], outcome=write_outcome.NOT_ATTEMPTED)
+            for f in json.loads(envelope.preview)["attachments"]]
+
+
+def _apply_file(session, approved, slot, body, f, key, still_allowed):
+    """A failed list read blocks a blind upload. After dispatch it leaves the file uncertain."""
+    register, record_id = slot["register"], slot["record_id"]
+    approved.check_upload_window()
+    if slot["route"] == "path":
+        try:
+            reread_path_file(slot)  # Verify the path and hash, then release the local copy.
+        except ChangeError as exc:
+            return write_outcome.NOT_ATTEMPTED, str(exc)
+    try:
+        before = session.attach_list(register, record_id)
+    except erp.SignInAgain as exc:
+        raise erp.attachment_sign_in_error(exc, sent=False) from exc
+    except Exception:
+        return write_outcome.NOT_ATTEMPTED, "Could not read the attachment list to check for duplicates."
+    listed = attachments.judge(before, before, f) == write_outcome.ALREADY_ATTACHED
+    if why := approved._store.upload_uncertain(key, listed=listed):
+        return write_outcome.NOT_ATTEMPTED, why
+    if listed:
+        return write_outcome.ALREADY_ATTACHED, None
+    if still_allowed is not None:
+        try:
+            allowed = still_allowed()
+        except erp.SignInAgain as exc:
+            raise erp.attachment_sign_in_error(exc, sent=False) from exc
+        except Exception:
+            allowed = False
+        if not allowed:
+            raise erp.WritePolicyRefused("Writing is no longer allowed.")
+    approved.check_upload_window()
+    try:
+        response = session.attach_upload(approved, register, record_id, body)
+    except (erp.SignInAgain, erp.NotSent):
+        raise
+    except Exception:
+        return write_outcome.UNVERIFIED, None
+    if response is None or response.status in (401, 403):
+        return write_outcome.UNVERIFIED, None
+    try:
+        after = session.attach_list(register, record_id)
+    except erp.SignInAgain as exc:
+        raise erp.attachment_sign_in_error(exc, sent=True) from exc
+    except Exception:
+        return write_outcome.UNVERIFIED, None
+    return attachments.judge(before, after, f), None
+
+
+_CREATE_RESENT = ("The create request was sent twice. The first request may have created a record. "
+                  "Check in Excellent Books.")
+
+
+def _execute_record(session, approved, plan, still_allowed, forms) -> dict:
     planned, envelope = plan.payload, approved.envelope
     register, record_id = planned["register"], planned["record_id"]
+    created_with_files = not record_id and bool(planned.get("attach"))
     header = dict(planned["header"])
     lines = [(number, dict(fields)) for number, fields in planned["lines"]]
     headers = {"Content-Type": erp.FORM_CONTENT_TYPE}
@@ -2248,9 +2810,11 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
             raise ErpRefused(write_outcome.before_write_why(
                 exc, "Excellent Books could not be reached to check the record before "
                      "writing. Nothing was written. Plan the change again."))
+        if not forms:
+            return {"register": register, "record_id": record_id}
         if reason := vivc_build_reason(register, getattr(session, "system_version", None), session):
             raise VivcBuildUnverified(reason)
-        for index, (method, path, form_body) in enumerate(envelope.writes):
+        for index, (method, path, form_body) in enumerate(forms):
             try:
                 erp.check_desktop_write_budget()
                 if index and still_allowed is not None and not still_allowed():
@@ -2293,6 +2857,14 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
             reply = response.text
             status = getattr(response, "status", 200)
             resent = resent or bool(getattr(response, "resent", False))
+            if created_with_files and resent:
+                # Even a successful second reply leaves the first create unresolved.
+                result = _unverified(register, "", "create_resent", len(lines), _CREATE_RESENT,
+                                     approved=approved)
+                if status >= 400:
+                    result["http_status"] = status
+                    result["erp_said"] = write_outcome.access_refusal(status, response.body) or []
+                return dict(result, _attachment_stop=_CREATE_RESENT)
             if status >= 400:
                 said = write_outcome.access_refusal(status, response.body)
                 if said is not None:     # the allowlisted access-rights refusal, by message only
@@ -2320,10 +2892,10 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                                    approved=approved)
             refused = bool(text_field) and write_outcome.refused_on(
                 status, reply, FALLBACK_ERROR, text_field, update=bool(record_id))
-            if not (refused and index + 1 < len(envelope.writes)):
+            if not (refused and index + 1 < len(forms)):
                 break
     finally:
-        for later in envelope.writes[index:]:
+        for later in forms[index:]:
             if approved.peek_next(*later):
                 approved.skip_next(*later)
     if refused:
@@ -2362,6 +2934,17 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
     code_key = _code_key(header)
     made = None
     keyed_by_what_was_sent = False
+    if not record_id and (created_with_files or register.casefold() in OPTIONAL_KEY_PARTS):
+        # Hosted mode filters reply_problems. Check Books' own messages in the raw reply,
+        # never a record field. A duplicate can echo our code, name and other values.
+        if (re.search(r"""<error\b[^>]*\bcode=['"](1547|1545)['"]""", reply)
+                or re.search(r"""<message\b[^>]*already registered""", reply, re.I)
+                or (created_with_files and reply.strip().casefold() == "already registered")):
+            kind = {"plvc": "price", "pldefvc": "price list"}.get(register.casefold(), "record")
+            return _unverified(register, reply, "identity_not_confirmed", len(lines),
+                               "Excellent Books answered that this %s is already registered: the "
+                               "one there may be someone else's. Check it in Excellent Books." % kind,
+                               approved=approved)
     if not record_id and register.casefold() == "trvc":
         if write_outcome.refused_on(status, response.body, "1011", "DebVal"):
             if resent or not _unchanged_sequence(session, register, sequence_before):
@@ -2388,25 +2971,19 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                 return _refused_nothing_saved(register, messages, len(lines), approved, keyless=True)
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
     elif not record_id and register.casefold() in OPTIONAL_KEY_PARTS:
-        # Sol review of 9e7d245f, MUST 2: the key is what was sent (its parts hold no "/"),
-        # never the reply's URL; "Already registered" means the record is someone else's.
-        # The raw reply, not reply_problems: hosted mode withholds Books' wording, and the
-        # measured price duplicate carries no code; a price list's is 1545 (measured 12-04).
-        # Only Books' own <message>/<error>, never the record's text (Sol re-check of 35d339a2).
-        if (re.search(r"""<error\b[^>]*\bcode=['"](1547|1545)['"]""", reply)
-                or re.search(r"""<message\b[^>]*already registered""", reply, re.I)):
-            return _unverified(register, reply, "identity_not_confirmed", len(lines),
-                               "Excellent Books answered that this %s is already registered: the "
-                               "one there may be someone else's. Check it in Excellent Books."
-                               % ("price" if register.casefold() == "plvc" else "price list"),
-                               approved=approved)
+        # The key is what was sent (its parts hold no "/"), never the reply's URL.
         record_id = _composite_id(register, header)
         keyed_by_what_was_sent = True
     elif not record_id:
         made = _URL.search(reply)
         if made and made.group(1).casefold() == register.casefold():
             # Books ends a code-keyed URL with "/" (PLVc, measured 2026-12-03); a key never does.
-            record_id = urllib.parse.unquote(made.group(2).rstrip("/"))
+            if created_with_files:
+                record_id = _created_file_id(register, made.group(2))
+                if not record_id:
+                    return _unverified(register, reply, "invalid_record_id", len(lines), approved=approved)
+            else:
+                record_id = urllib.parse.unquote(made.group(2).rstrip("/"))
         elif code_key:
             record_id = header[code_key]          # a code-keyed register: look for that code
         else:
@@ -2419,7 +2996,8 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
 
     try:
-        stored, stored_lines = _read(session, register, record_id)
+        stored, stored_lines, _ = _read_whole(session, register, record_id,
+                                              created_with_files=created_with_files)
     except Exception:
         # Not knowing is not "not there": a failed read never says nothing was made.
         return _unverified(register, reply, "read_back_failed", len(lines), approved=approved)
@@ -2439,6 +3017,18 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
                             "with that.", " Then plan it again.")}
     if stored is None:
         return _unverified(register, reply, "not_read_back", len(lines), approved=approved)
+    if created_with_files:
+        # A reply URL only locates the read. Require the exact key in that read, including
+        # every composite part. A matching Code cannot stand in for a different SerNr.
+        if register.casefold() in COMPOSITE_KEYS or register.casefold() in OPTIONAL_KEY_PARTS:
+            proven = _composite_id(register, stored)
+        elif code_key:
+            proven = stored.get(code_key)
+        else:
+            proven = stored.get("SerNr") or stored.get("Code")
+        if (not proven or write_outcome._clean(proven) != record_id
+                or planned["attach"][0]["record_id"] not in (None, record_id)):
+            return _unverified(register, reply, "identity_not_confirmed", len(lines), approved=approved)
     if created and code_key:
         # Books answers HTTP 200 "Already registered" for a code another user made in between,
         # stores nothing and echoes our values: the record read back must carry our code AND
@@ -2467,7 +3057,7 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
         return known_format[0]
 
     def field_saved(field, wanted, kept, side):
-        if wanted == "0" and kept in (None, "") and field in zero_checks.get(side, ()):
+        if kept in (None, "") and field in zero_checks.get(side, ()) and _amount(wanted) == 0:
             return True
         if field not in date_checks.get(side, ()):
             return _same(wanted, kept)
@@ -2532,6 +3122,16 @@ def _execute(session, approved: approval.Approved, plan: approval.Plan, still_al
               "not_saved": not_saved,
               "note": "The record and its lines were read back from Excellent Books after "
                       "writing."}
+    if envelope.operation == "approve" and approval_saved:
+        result["confirmed"] = True
+    elif created:
+        # Only known documents have a confirmation state. Payment drafts are completed in Books.
+        # Most companies never confirm a sales order, so nothing is said there.
+        flags = APPROVAL_FIELDS.get(register.casefold()) if register.casefold() != "orvc" else None
+        if register.casefold() in ("opvc", "ppvc"):
+            flags = ("DoneFlag",)
+        if flags and not any(_same("1", stored.get(field)) for field in flags):
+            result["confirmed"] = False
     if (blank or blank_default) and created:
         # Said from the read-back, not from what was sent (Sol review 2026-11-18, SHOULD).
         kept = str(stored.get(text_field) or "").strip()

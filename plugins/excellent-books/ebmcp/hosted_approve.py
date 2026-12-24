@@ -1,15 +1,18 @@
-"""Browser authority for hosted write approvals, held in memory."""
+"""Hosted browser pages for approvals and short-lived file links."""
 from __future__ import annotations
 
 import hmac
 import logging
+import math
 import re
 import secrets
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
+from html import escape
 from threading import Lock
 from typing import Literal, Optional
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
@@ -27,9 +30,9 @@ STRIKES = 10
 STRIKE_SECONDS = 900
 HANDOFF_SECONDS = 60
 NONCE_SECONDS = 900
-REFRESH_SECONDS = 3
+REFRESH_SECONDS = 10
 _ATTACH = "/approve/attach"
-_PRIVATE_PATHS = (_ATTACH, "/auth/books", standardid.CALLBACK_PATH)
+_PRIVATE_PATHS = (_ATTACH, "/auth/books", standardid.CALLBACK_PATH, "/file/")
 _HEADERS = approval_page.HEADERS
 
 
@@ -366,9 +369,13 @@ def add_attach_route(mcp_server, sessions: hosted.BooksSessions, approvers: Appr
     issuer_host = urlsplit(str(AnyHttpUrl(hosted._issuer(env)))).netloc
     allow_unforwarded = hosted._dev(env)
 
-    def refused() -> HTMLResponse:
-        return HTMLResponse("<!doctype html><html lang=en><title>Sign in again</title>"
-                            "<p>Please sign in again.</p></html>", status_code=400, headers=_HEADERS)
+    def refused(request: Request) -> HTMLResponse:
+        language = page_texts.language_from_header(request.headers.get("accept-language", ""))
+        copy = page_texts.hosted_copy(language)
+        parts = approval_page._page_start(language, copy["signin_title"], local=True,
+                                          intro=copy["signin_link_expired"])
+        return HTMLResponse("".join(parts) + approval_page._LOCAL_END, status_code=400,
+                            headers=_HEADERS)
 
     @mcp_server.custom_route(_ATTACH, methods=["GET"])
     async def attach(request: Request) -> Response:
@@ -376,7 +383,7 @@ def add_attach_route(mcp_server, sessions: hosted.BooksSessions, approvers: Appr
         # An invalid first attempt burns the token (plan Step 3; opus review of 45b, NIT 4).
         def burned():
             approvers.redeem(token, None)
-            return refused()
+            return refused(request)
         # Starlette adds HEAD to GET routes automatically.
         if request.method != "GET":
             approvers.redeem(token, None)
@@ -388,20 +395,56 @@ def add_attach_route(mcp_server, sessions: hosted.BooksSessions, approvers: Appr
             return burned()
         handoff = approvers.redeem(token, read_nonce_cookie(request.headers, env))
         if handoff is None:
-            return refused()
+            return refused(request)
         if not sessions.holds(handoff.grant_id):
-            return refused()
+            return refused(request)
         fresh = approvers.attach(read_approver_cookies(request.headers, env, approvers),
                                  handoff.grant_id, "signin", handoff=handoff)
         response = RedirectResponse(handoff.redirect, status_code=303, headers=_HEADERS)
         set_approver_cookies(response, fresh, env)
-        response.headers.append("set-cookie", _nonce_cookie("", env, 0))
+        # Let the nonce expire. Continue and refresh can deliver the same one-use code.
         return response
 
 
 _APPROVE = "/approve"
 _DECLINE_ALL = "decline-all"
 _FORM_LIMIT = 4096
+
+
+def file_page(file, language: str) -> str:
+    title = page_texts.translated(language, "file.title")
+    button = escape(page_texts.translated(language, "file.download"))
+    parts = approval_page._page_start(language, title, local=True)
+    parts.append(
+        f'<section class="card"><p><bdi>{escape(file.name)}</bdi> ({file.kb} KB)</p>'
+        f'<form method="post"><div class="buttons"><button class="primary" type="submit">'
+        f'{button}</button></div></form></section></main></div></body></html>')
+    return "".join(parts)
+
+
+def add_file_route(mcp_server, links: hosted.FileLinks) -> None:
+    headers = {**_HEADERS, "Content-Security-Policy": approval_page._LOCAL_CSP,
+               "X-Content-Type-Options": "nosniff"}
+
+    @mcp_server.custom_route("/file/{token}", methods=["GET", "POST"])
+    async def download(request: Request) -> Response:
+        item = links.get(request.path_params["token"])
+        if item is None:
+            language = page_texts.language_from_header(request.headers.get("accept-language"))
+            message = "".join(f'<p lang={lang}>{escape(page_texts.translated(lang, "file.unavailable"))}</p>'
+                              for lang in (("en", "et") if language in page_texts.TEXTS else (language,)))
+            return HTMLResponse("<!doctype html><meta charset=utf-8><title>404</title>" + message,
+                                status_code=404, headers=headers)
+        file = item.file
+        if request.method != "POST":
+            return HTMLResponse(file_page(file, item.language), headers=headers)
+        name = file.stored_name.rstrip(" .") or "file"
+        fallback = re.sub(r"[^a-zA-Z0-9._ -]", "_", name)
+        disposition = f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(name, safe="")}'
+        content_type = "application/pdf" if file.data[:5] == b"%PDF-" else "application/octet-stream"
+        usage.record_later("file_download", file_count=1, file_kb=file.kb)
+        return Response(file.data, headers={**headers, "Content-Type": content_type,
+                                            "Content-Disposition": disposition})
 
 
 def _inbox_url(env) -> str:
@@ -414,6 +457,12 @@ def url(plan_id: str, env) -> str:
 
 def _timestamp(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _valid_for(state, seconds, copy):
+    minutes = math.ceil(seconds / 60)
+    kind = "preview" if state == "pending" else "approval"
+    return copy[kind + ("_one" if minutes == 1 else "_many")].format(minutes=minutes)
 
 
 def _deadline(plan: approval.Plan) -> tuple[str, str]:
@@ -450,30 +499,50 @@ def _blocked(stopped, copy):
     return stopped["why"]
 
 
-async def _read_approval_form(request: Request) -> tuple[int, dict[str, str]]:
+async def _read_approval_form(request: Request, store, reservation):
+    types = request.headers.getlist("content-type")
+    multipart = approval_page.is_multipart(types)
+    limit = approval_page.MULTIPART_LIMIT if multipart else _FORM_LIMIT
     lengths = request.headers.getlist("content-length")
     if lengths:
         if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
-            return 400, {}
+            return 400, {}, {}
         length = lengths[0].lstrip("0")
-        if len(length) > 4 or (length and int(length) > _FORM_LIMIT):
-            return 413, {}
-    body = bytearray()
+        if len(length) > len(str(limit)) or (length and int(length) > limit):
+            return 413, {}, {}
+    if multipart:
+        if not lengths or "transfer-encoding" in request.headers:
+            return 400, {}, {}
+        limit = int(length or "0")
+        store.reserve_upload(reservation, limit)
+    body = bytearray(limit) if multipart else bytearray()
+    received = 0
     try:
         async for chunk in request.stream():
-            if len(body) + len(chunk) > _FORM_LIMIT:
-                return 413, {}
-            body.extend(chunk)
-        types = request.headers.getlist("content-type")
+            if received + len(chunk) > limit:
+                return 413, {}, {}
+            body[received:received + len(chunk)] = chunk
+            received += len(chunk)
+        if multipart:
+            if received != limit:
+                return 400, {}, {}
+            form, files = await run_in_threadpool(approval_page.read_multipart, types[0], body)
+            if form.keys() - {"csrf", "digest", "ack"}:
+                return 400, {}, {}
+            return 200, form, files
         if (len(types) != 1 or types[0].split(";", 1)[0].strip().lower()
                 != "application/x-www-form-urlencoded"):
-            return 400, {}
+            return 400, {}, {}
         pairs = parse_qsl(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True,
                           errors="strict", max_num_fields=3)
     except (ValueError, ClientDisconnect):
-        return 400, {}
+        return 400, {}, {}
     form = dict(pairs)
-    return (200, form) if len(pairs) == len(form) else (400, {})
+    return (200, form, {}) if len(pairs) == len(form) else (400, {}, {})
+
+
+class _AuthorityLost(Exception):
+    pass
 
 
 class _ApprovalEndpoint:
@@ -525,7 +594,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
         return decline_all_url, approvers.csrf(cookies, _DECLINE_ALL, "")
 
     def show_plan(cookies, conn, plan, language, query_language, *, message=None, stopped=None,
-                  status=200):
+                  status=200, expired_status=410):
         language = approval_page.plan_page_language(plan, query_language, language)
         copy = page_texts.hosted_copy(language)
         if isinstance(plan, approval.DonePlan):
@@ -538,27 +607,34 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             message = "hosted_approval_expired" if plan.status == "approval_expired" else plan.state
         if isinstance(plan, approval.ClosedPlan):
             return HTMLResponse(approval_page.render_message(message, language=language, copy=copy),
-                                status_code=410 if plan.state == "expired" else status,
+                                status_code=expired_status if plan.state == "expired" else status,
                                 headers=_HEADERS)
         if plan.state == "done" and (plan.outcome or {}).get("error") == "audit_unavailable":
             message = "hosted_audit_unavailable"
         elif plan.state != "pending":
             message = "hosted_approved" if plan.state == "approved" else plan.state
         waiting = plan.state == "pending"
+        age = int((time.time() - conn.signed_in_at) / 60)
+        age_key = "signed_in_now" if age <= 0 else "signed_in_one" if age == 1 else "signed_in_many"
         who = [
             ("hosted_client", conn.client[:hosted.CLIENT_NAME_CHARS] or copy["hosted_client_unknown"]),
-            ("hosted_signin_time", _timestamp(conn.signed_in_at)),
+            ("hosted_signin_time", copy[age_key].format(minutes=age)),
         ]
+        valid_for = ""
         if plan.state in ("pending", "approved"):
-            who.append(_deadline(plan))
+            valid_for = _valid_for(plan.state, conn.plans._seconds_left(plan), copy)
+        headers = _HEADERS
+        if waiting and not stopped and approval.page_slots(plan):
+            headers = {**headers, "Content-Security-Policy": approval_page.picker_csp(
+                headers["Content-Security-Policy"])}
         return HTMLResponse(approval_page.render_plan(
             plan, url(plan.plan_id, env), language=language, copy=copy, message=message,
             csrf=approvers.csrf(cookies, plan.plan_id, plan.envelope.digest()) if waiting else None,
-            who=who, queued=queued(approvers.connections(cookies), copy, language, plan.plan_id),
+            who=who, valid_for=valid_for, queued=queued(approvers.connections(cookies), copy, language, plan.plan_id),
             refresh=str(REFRESH_SECONDS) if plan.state in ("approved", "executing") else None,
             blocked=_blocked(stopped, copy), decline_all=decline_all_form(cookies) if waiting else None,
             hosted=True, query_language=query_language,
-        ), status_code=status, headers=_HEADERS)
+        ), status_code=status, headers=headers)
 
     async def handle(request: Request) -> Response:
         headers = request.headers
@@ -639,7 +715,8 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             if isinstance(latest, approval.ClosedPlan):
                 return show_plan(cookies, conn, latest, language, query_language)
             plan = latest
-            page = show_plan(cookies, conn, plan, language, query_language, stopped=stopped)
+            page = await run_in_threadpool(show_plan, cookies, conn, plan, language, query_language,
+                                           stopped=stopped)
             # WHEN it was first drawn: the call's click phase starts there, not when its poller
             # next looks (Sol re-check of 186d2fc, finding 3). A refresh keeps the first time.
             # Stamped once the page exists, never before the policy check (Sol re-check of
@@ -651,11 +728,39 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             return refused(403)
         if headers.getlist("sec-fetch-site") not in ([], ["same-origin"]):
             return refused(403)
-        status, form = await _read_approval_form(request)
-        if status != 200:
-            return refused(status)
-        if cookies is None:
-            return refused(403)
+        upload = None
+        if approval_page.is_multipart(headers.getlist("content-type")):
+            if action != "approve":
+                return refused(400)
+            if cookies is None:
+                return refused(403)
+            upload = approvers.find(cookies, plan_id)
+            if upload is None:
+                return refused(403, "attachments_ended")
+            conn, plan, _ = upload
+            if isinstance(plan, approval.ClosedPlan):
+                return show_plan(cookies, conn, plan, language, query_language,
+                                 status=409, expired_status=409)
+            if plan.state in ("approved", "executing"):
+                return answered(403, used_plan=plan)
+            if plan.state != "pending" or not approval.page_slots(plan):
+                return refused(400)
+        with approval.UploadReservation() as reservation:
+            try:
+                status, form, files = await _read_approval_form(
+                    request, upload[0].plans if upload else None, reservation)
+            except approval.AttachmentsBusy as exc:
+                return message(exc.message, 503, plan=upload[1])
+            if status != 200:
+                return refused(status)
+            if cookies is None:
+                return refused(403)
+            return await run_in_threadpool(submit, cookies, plan_id, action, form, files,
+                                           reservation, language, query_language, refused,
+                                           answered, message)
+
+    def submit(cookies, plan_id, action, form, files, reservation, language, query_language,
+               refused, answered, message):
         token = form.get("csrf", "")
         if action == _DECLINE_ALL:
             connections = approvers.connections(cookies)
@@ -677,7 +782,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
 
         found = approvers.find(cookies, plan_id)
         if found is None:
-            return refused(404, "gone")
+            return refused(404, "attachments_ended" if files else "gone")
         conn, plan, via = found
         if isinstance(plan, approval.ClosedPlan):
             # The old form proves its own digest via CSRF; the plan no longer has one.
@@ -689,6 +794,15 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             return refused(403)
         if not hmac.compare_digest(digest.encode(), form.get("digest", "").encode()):
             return refused(400)
+        location = url(plan_id, env) + approval_page.language_query(query_language)
+
+        def chat_approved(current):
+            return (action == "approve" and isinstance(current, approval.Plan)
+                    and current.state in ("approved", "executing") and current._via == "chat"
+                    and not current.payload.get("attach") and current.envelope.digest() == digest)
+
+        if chat_approved(plan):
+            return RedirectResponse(location, status_code=303, headers=_HEADERS)
         if plan.state != "pending":
             return answered(409, used_plan=plan if action == "approve" else None)
 
@@ -697,46 +811,61 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             return show_plan(cookies, conn, plan, language, query_language, status=400,
                              message="ack_required" + approval_page._ack_kind(plan.envelope))
 
-        stopped = None
-        transition = None
-        if action == "approve" and not conn.plans.draining():
-            # Refresh outside all connection and plan locks. Recheck held policy and browser
-            # authority after the wait, just before the store changes state.
-            await run_in_threadpool(control.may_write, hosted=True)
-        with sessions.hold_connection(conn) as live:
-            if not live:
-                return refused(404, "gone")
-            if not approvers.csrf_ok(cookies, plan_id, digest, token):
+        @contextmanager
+        def guard():
+            # Only the final authority and policy checks and the store swap share this lock.
+            with sessions.hold_connection(conn) as live:
+                if not live:
+                    raise _AuthorityLost(404)
+                if not approvers.csrf_ok(cookies, plan_id, digest, token):
+                    raise _AuthorityLost(403)
+                latest = conn.plans.get(plan_id)
+                if latest is None:
+                    raise _AuthorityLost(404)
+                if latest.state != "pending":
+                    raise approval.ApprovalError()
+                if action == "approve":
+                    stopped = _write_refusal(conn, latest)
+                    if stopped is not None:
+                        raise hosted.PlanRefused(stopped)
+                yield
+
+        try:
+            if action == "approve":
+                if not conn.plans.draining():
+                    control.may_write(hosted=True)
+                conn.plans.approve(plan_id, digest, acknowledged, via=via, files=files,
+                                   reservation=reservation, guard=guard)
+                transition = "approved"
+            else:
+                with guard():
+                    conn.plans.decline(plan_id)
+                transition = "declined"
+        except _AuthorityLost as exc:
+            if exc.args[0] == 403:
                 return refused(403)
+            return refused(404, "attachments_ended" if files else "gone")
+        except approval.AttachmentError as exc:
+            status = 503 if isinstance(exc, approval.AttachmentsBusy) else 400
+            return message(exc.message, status, plan=plan)
+        except approval.ApprovalError as exc:
             latest = conn.plans.get(plan_id)
             if latest is None:
                 return refused(404, "gone")
-            if latest.state == "pending":
-                try:
-                    if action == "approve":
-                        stopped = _write_refusal(conn, latest)
-                        if stopped is None:
-                            conn.plans.approve(plan_id, form["digest"], acknowledged, via=via)
-                            transition = "approved"
-                    else:
-                        conn.plans.decline(plan_id)
-                        transition = "declined"
-                except hosted.Draining as exc:
-                    stopped = {"error": exc.code, "why": str(exc)}
-                except approval.Expired:
-                    latest = conn.plans.get(plan_id)
-                except approval.ApprovalError:
-                    return answered(409)
-        if transition is not None:
-            usage.hosted_plan(transition)
-        if latest is None:
-            return refused(404, "gone")
-        if isinstance(latest, approval.ClosedPlan) or stopped is not None:
+            if chat_approved(latest):
+                return RedirectResponse(location, status_code=303, headers=_HEADERS)
+            if isinstance(exc, hosted.Draining):
+                stopped = {"error": exc.code, "why": str(exc)}
+            elif isinstance(exc, hosted.PlanRefused):
+                stopped = exc.refusal
+            elif isinstance(latest, approval.ClosedPlan):
+                stopped = None
+            else:
+                return answered(409, used_plan=latest if action == "approve"
+                                and latest.state != "pending" else None)
             return show_plan(cookies, conn, latest, language, query_language, status=409,
                              stopped=stopped)
-        if latest.state != "pending":
-            return answered(409, used_plan=latest if action == "approve" else None)
-        location = url(plan_id, env) + approval_page.language_query(query_language)
+        usage.hosted_plan(transition)
         return RedirectResponse(location, status_code=303, headers=_HEADERS)
 
     endpoint = _ApprovalEndpoint(handle)

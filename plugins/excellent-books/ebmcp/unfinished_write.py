@@ -163,7 +163,7 @@ def _save(path: Path, data: dict) -> None:
 
 def begin(plan, cfg):
     """Persist before dispatch and hold the connection lock through the plan's read-back."""
-    from .erp import WritePolicyRefused, rest_register
+    from .erp import WritePolicyRefused, write_register
 
     if cfg is None or config.connection_id(cfg) != settings_connection(plan):
         raise WritePolicyRefused("The Books connection changed before dispatch. Nothing was sent.")
@@ -174,11 +174,11 @@ def begin(plan, cfg):
         if _read(path, connection) is not None:
             raise WritePolicyRefused("An earlier write may not have finished. Check it in "
                                      "Excellent Books before approving another change.")
-        registers = sorted({rest_register(write[1], cfg.api_base) for write in plan.envelope.writes}
-                           - {None})
+        registers = {write_register(write, cfg.api_base) for write in plan.envelope.writes}
+        registers.update(slot["register"] for slot in plan.payload.get("attach", ()))
         envelope = plan.envelope
         count = len(plan.payload["lines"]) if envelope.kind == "goods_receipt" else len(envelope.writes)
-        _save(path, {"connection": connection, "registers": registers,
+        _save(path, {"connection": connection, "registers": sorted(registers - {None}),
                      "server": envelope.server, "company": envelope.company,
                      "books_user": envelope.books_user, "kind": envelope.kind, "count": count,
                      "started_at": datetime.now(timezone.utc).isoformat()})
@@ -192,12 +192,13 @@ def verified(plan, outcome: dict) -> bool:
     from . import write_outcome
 
     if (outcome.get("write_suspension_reason") or outcome.get("unverified")
+            or write_outcome.has_unverified_attachment(outcome)
             or outcome.get("not_found_after_create") or outcome.get("posted") == "unverified"):
         return False
     status = outcome.get("status")
     if status is not None:
         if status == write_outcome.REFUSED:
-            return (plan.envelope.kind == "record_change"
+            return (plan.envelope.kind in ("record_change", "goods_receipt")
                     and outcome.get("proof") == write_outcome.WRITE_SEQUENCE_PROOF)
         return status in ("created", "updated", "not_saved", "not_attempted")
     if plan.envelope.kind == "goods_receipt":

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import types
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from typing import Optional
@@ -274,8 +275,8 @@ MYSTANDARD_REPORTS_OFF = (
 # 2026-11-27 (gdb + HalCallStack on pkorea 4455): these reports end with HansaWorld's
 # AutomatedSalesOrderly usage counter, whose save into company 0 kills Books ("holding wrong DV")
 # when the report runs over a MyStandard sign-in. MainRn and ResRn skip the counter for web runs
-# (RepSpec.Media mtHttp); MainRn only from build 1370. The fix in the reports goes to 3_dev;
-# until a customer's build has it, these run names stay off on MyStandard sessions.
+# (RepSpec.Media mtHttp); MainRn only from build 1370. Books build 1381 has the product fix
+# (ESTSTD-2011); before it these run names stay off on MyStandard sessions.
 # The second line onwards: the OAuth sweep of every catalogue report on pkorea 4455 (plain 1370,
 # 2026-11-27); each one restarted Books with "holding wrong DV". docs/2026-11-27-oauth-report-sweep.md
 MYSTANDARD_COUNTER_RUN_NAMES = frozenset({"TrialRn", "TransRn", "VAT2Rn", "MBARn", "AccListRn",
@@ -286,9 +287,10 @@ MYSTANDARD_COUNTER_RUN_NAMES = frozenset({"TrialRn", "TransRn", "VAT2Rn", "MBARn
                                           "AllCompaniesCorrRn"})
 MYSTANDARD_COUNTER_BEFORE_1370 = frozenset({"MainRn"})
 MYSTANDARD_COUNTER_REFUSAL = (
-    "This report restarts Excellent Books when it runs over a MyStandard sign-in, so the hosted "
-    "connector does not run it and nothing was sent. Other reports work here. This one works in "
-    "the Excellent Books connector on the person's computer (the Claude Desktop extension or the "
+    "This report restarts this Excellent Books version when it runs over a MyStandard sign-in, so "
+    "the hosted connector does not run it and nothing was sent. Other reports work here. This one "
+    "works here from Excellent Books build 8.5.56.1381. Until that update it works in the "
+    "Excellent Books connector on the person's computer (the Claude Desktop extension or the "
     "Codex plugin), or in Excellent Books itself."
 )
 
@@ -296,11 +298,13 @@ MYSTANDARD_COUNTER_REFUSAL = (
 def mystandard_counter_report(run_names, build) -> bool:
     """True when one of the run names ends with the counter on this Books build."""
     folded = {remote_catalog.fold(n) for n in run_names}
-    blocked = {remote_catalog.fold(n) for n in MYSTANDARD_COUNTER_RUN_NAMES}
+    blocked = set()
     text = str(build)
     # An unknown or malformed build ("9", "", None) is the oldest (Astra review of 0285856d).
     number = (tuple(int(part) for part in text.split("."))
               if re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", text) else ())
+    if number < (8, 5, 56, 1381):
+        blocked |= {remote_catalog.fold(n) for n in MYSTANDARD_COUNTER_RUN_NAMES}
     if number < (8, 5, 56, 1370):
         blocked |= {remote_catalog.fold(n) for n in MYSTANDARD_COUNTER_BEFORE_1370}
     return bool(folded & blocked)
@@ -365,6 +369,25 @@ def gate(doc: dict, session=None) -> Optional[dict]:
     return None
 
 
+def setting_labels(doc: dict) -> dict:
+    """The report settings safe to offer on a run card or in a refusal."""
+    blocked = {box(name) for name in boxes(ACTION_FLAGS, doc) | boxes(WRITE_REACHING_FLAGS, doc)}
+
+    def label(value):
+        text = str(value or "").replace("_", "").strip()
+        return "" if text.lower().startswith("unverified") else text
+
+    labels = {}
+    for name, field in (doc.get("spec") or {}).items():
+        if box(name) in blocked:
+            continue
+        field = field if isinstance(field, dict) else {}
+        options = ", ".join(f"{key} {label(value)}".strip()
+                            for key, value in (field.get("options") or {}).items())
+        labels[name] = ": ".join(part for part in (label(field.get("label")), options) if part)
+    return labels
+
+
 def check_given(doc: dict, given: dict) -> None:
     """The refusals that need no ERP: a field the catalogue does not declare, a box that makes
     the report act. Raises `SpecError`. The tool checks before login, and `_run` checks
@@ -372,8 +395,11 @@ def check_given(doc: dict, given: dict) -> None:
     declared = doc.get("spec") or {}
     unknown = sorted(k for k in given if k not in declared)
     if unknown:
-        raise SpecError("unknown field(s) %s. This report accepts: %s"
-                        % (", ".join(unknown), ", ".join(sorted(declared)) or "no fields"))
+        accepted = ", ".join(f"{name}: {label}" if label else name
+                             for name, label in sorted(setting_labels(doc).items()))
+        question = len(given) == 1 and given[unknown[0]] == "?"
+        prefix = "" if question else "unknown field(s) %s. " % ", ".join(unknown)
+        raise SpecError(prefix + "This report accepts: " + (accepted or "no fields"))
 
     def ticked(table):
         blocked = {box(name) for name in boxes(table, doc)}
@@ -550,6 +576,9 @@ def unverified(doc: dict, given: dict, session) -> dict:
     off_build = off_its_build(doc, session)
     if off_build:
         return {"error": "fields_unverified", "id": doc.get("id"), "why": off_build}
+    failure = erp_fields.listing_failure(session)
+    if failure and failure.tells_now():
+        failure.raise_error()       # an earlier call's failure: the text below says when it is tried again
     reason = UNVERIFIED_LIST
     needed = ["%s (%s)" % ((f.get("label") or n).replace("_", ""), n)
               for n, f in (doc.get("spec") or {}).items() if isinstance(f, dict) and f.get("required")]
@@ -632,6 +661,7 @@ _CONTAINS = "contains:"
 # value asked for, so `<=2026-09-30 15:38` includes 15:38:54 and `2026-09-30 15:38` is the
 # whole minute (the server log, S8).
 _ISO = re.compile(r"^\d{4}-\d\d-\d\d(?: \d{1,2}(?::\d{0,2}){0,2})?$")   # "…15:3" = 15:30-15:39
+_MONTH = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])(?![^-])")
 
 # Any report: the rows of one answer stay under this many characters of JSON, below what an MCP
 # client accepts. Measured 2026-09-30: max_rows=20000 on the server log made 1,977,940 chars,
@@ -655,7 +685,7 @@ def check_where(where: Optional[dict]) -> None:
 
 def postprocess(records: list, select: Optional[list] = None, where: Optional[dict] = None,
                 sums: Optional[list] = None, group_by: Optional[str] = None,
-                max_rows: int = 200) -> dict:
+                max_rows: int = 200, *, prepared_where=None) -> dict:
     """Filter, total, group and truncate parsed report rows.
 
     `totals` and `groups` cover every row that matched `where`, not only the page returned —
@@ -671,8 +701,8 @@ def postprocess(records: list, select: Optional[list] = None, where: Optional[di
     for name in (sums or []):
         _require_column(name, columns, "sum")
 
-    matching = [r for r in records
-                if all(_matches(r.get(field), condition) for field, condition in (where or {}).items())]
+    matches = prepared_where or _prepare_where(where)
+    matching = [r for r in records if matches(r)]
 
     totals = {name: _total(matching, name) for name in (sums or [])}
     groups = _grouped(matching, group_by, sums or []) if group_by else []
@@ -708,7 +738,9 @@ def _require_column(name: str, columns: list, where_used: str) -> None:
 
 
 def _total(records: list, column: str) -> float:
-    return round(sum(n for n in (_as_number(r.get(column)) for r in records) if n is not None), 2)
+    # Decimal addition keeps the finest input precision without exposing float rounding noise.
+    values = (_as_number(r.get(column)) for r in records)
+    return float(sum(Decimal(str(n)) for n in values if n is not None))
 
 
 def _grouped(records: list, column: str, sums: list) -> list:
@@ -806,6 +838,107 @@ def _matches(cell, condition) -> bool:
     return str(cell).strip().lower() == text.lower()
 
 
+def _prepare_where(where):
+    """Share the same predicates between the page boundary and the final rows."""
+    tests = [(field, _prepare_condition(value)) for field, value in (where or {}).items()]
+    return lambda row, zero_fields=(): all(test(row.get(field), field in zero_fields)
+                                           for field, test in tests)
+
+
+def _prepare_condition(condition):
+    """Index plain alternatives. Only explicit operators need individual comparisons."""
+    from .report_html import has_leading_zero
+
+    def code(text):
+        return has_leading_zero(text) and text.lstrip("-").isdecimal()
+
+    words, numbers, dates, operators = set(), set(), {}, []
+
+    def add(value):
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                add(item)
+            return
+        text = str(value).strip()
+        if text.lower().startswith(_CONTAINS):
+            part = text[len(_CONTAINS):].strip().lower()
+            operators.append(lambda cell, _: part in ("" if cell is None else str(cell)).lower())
+        elif text.startswith(_COMPARISONS):
+            operators.append(_prepare_comparison(text))
+        elif _ISO.match(text):
+            dates.setdefault(len(text), set()).add(text)
+        else:
+            words.add(text.lower())
+            if not code(text) and (number := _as_number(text)) is not None:
+                numbers.add(number)
+
+    add(condition)
+
+    def matches(cell, blank_zero=False):
+        text = str(cell).strip()
+        if text.lower() in words or (cell is None and "" in words):
+            return True
+        if blank_zero and (cell is None or not text) and 0 in numbers:
+            return True
+        if numbers and not code(text) and _as_number(cell) in numbers:
+            return True
+        if dates and _ISO.match(text) and any(text[:n] in values for n, values in dates.items()):
+            return True
+        return any(test(cell, blank_zero) for test in operators)
+
+    return matches
+
+
+def _prepare_comparison(text):
+    import operator
+    op = next(prefix for prefix in _COMPARISONS if text.startswith(prefix))
+    compare = {">=": operator.ge, "<=": operator.le, "!=": operator.ne,
+               ">": operator.gt, "<": operator.lt, "=": operator.eq}[op]
+    raw = text[len(op):].strip()
+    if op not in ("=", "!=") and _MONTH.fullmatch(raw):       # ">=2026-03": whole months
+        return lambda cell, _: bool(_MONTH.match(str(cell).strip())) and compare(str(cell).strip()[:7], raw)
+    if _ISO.match(raw):
+        return lambda cell, _: bool(pair := _iso_pair(cell, raw)) and compare(*pair)
+    if op == "=" and not raw:
+        return lambda cell, _: cell is None or not str(cell).strip()
+    wanted = _as_number(raw)
+    folded = raw.lower()
+
+    def matches(cell, blank_zero=False):
+        if blank_zero and wanted is not None and (cell is None or not str(cell).strip()):
+            return compare(0, wanted)
+        if op in ("=", "!="):
+            same = _code_equality(cell, raw)
+            if same is not None:
+                return same if op == "=" else not same
+            if wanted is None:
+                return cell is not None and compare(str(cell).strip().lower(), folded)
+        got = _as_number(cell)
+        if op == "!=" and got is None:
+            return cell is not None and bool(str(cell).strip())
+        return wanted is not None and got is not None and compare(got, wanted)
+
+    return matches
+
+
+def table_answer(answer, max_rows, *, full_table=False, et=False):
+    """Keep the summary visible even when the client cuts the end of the JSON."""
+    groups = answer.get("groups")
+    if groups and not full_table:
+        total = len(groups)
+        answer["groups_total"] = total
+        shown = fit_budget({"rows": groups[:max_rows]})["rows"]
+        answer["groups"] = shown
+        if len(shown) < total:
+            answer["truncated"] = True
+            answer["notes"].append(f"Näitan {len(shown)} rühma {total} rühmast." if et else
+                                   f"Showing {len(shown)} of {total} groups. Narrow the selection to see more.")
+    for key in ("rows", "groups"):
+        if key in answer:
+            answer[key] = answer.pop(key)
+    return answer
+
+
 def fit_budget(shaped: dict, narrow: str = "where or select") -> dict:
     """Cut `rows` to RESULT_CHARS of JSON, keeping the first ones. Totals and groups are left
     alone — they already cover every matching row — and `budget_note` says what happened."""
@@ -860,17 +993,30 @@ _ACCESS_DENIED = (
 )
 
 
+LANGUAGES = {"en": "ENG", "et": "EST", "ru": "RUS", "fi": "FIN",
+             "lv": "LAT", "lt": "LIT", "no": "NOR", "sv": "SWE"}
+
+
+def language_refusal(language: str) -> Optional[dict]:
+    if language != "" and language not in LANGUAGES:
+        return {"error": "bad_language", "why": "Choose a report language from " + ", ".join(LANGUAGES)}
+    return None
+
+
 def run(doc: dict, session, spec: dict, select: Optional[list] = None,
         where: Optional[dict] = None, sums: Optional[list] = None,
         group_by: Optional[str] = None, max_rows: int = 200,
-        timeout: float = 60.0, join: Optional[dict] = None, raw: bool = False) -> dict:
+        timeout: float = 60.0, join: Optional[dict] = None, raw: bool = False,
+        language: str = "", *, full_table=False) -> dict:
     """`_run`, and a failure after sending names the client's defaults that went with it: a
     timeout with the Detailed mode ticked by default is narrowed by that box, not the period."""
     if COMPANY_UNPROVEN and _company(session) != "1":   # P6 fallback, before any HTTP
         return {"error": "company_unproven", "id": doc.get("id"), "why": COMPANY_UNPROVEN}
+    if refused := language_refusal(language):
+        return refused
     seen: dict = {}
     result = _run(doc, session, spec, select, where, sums, group_by, max_rows, timeout, join, raw,
-                  seen)
+                  seen, language=language, full_table=full_table)
     if result.get("error") and seen.get("sending"):
         added = client_defaults(doc, spec or {}, seen.get("allowed"))
         if added:
@@ -987,7 +1133,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
          where: Optional[dict] = None, sums: Optional[list] = None,
          group_by: Optional[str] = None, max_rows: int = 200,
          timeout: float = 60.0, join: Optional[dict] = None, raw: bool = False,
-         seen: Optional[dict] = None, *, probe_field: Optional[str] = None) -> dict:
+         seen: Optional[dict] = None, *, probe_field: Optional[str] = None, language: str = "",
+         full_table=False) -> dict:
     """Gate, build, call, parse, shape. Every failure comes back as a payload the model can
     act on, never as an exception and never as the ERP's own wording.
 
@@ -996,7 +1143,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     row budget. The gate, the crash memory and the error handling are the same."""
     from . import report_html
     from .erp import (VERSION_CHANGED, CompanyAccessError, ErpError, HTTPException,
-                      RestApiNotAllowed, SignInAgain, VersionChanged, version_text)
+                      RestApiNotAllowed, SignInAgain, VersionChanged, books_unreachable,
+                      supports_1381, version_text)
 
     refusal = gate(doc, session)
     if refusal:
@@ -1035,7 +1183,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         if probe_field is not None:
             error = "probe_build_mismatch" if isinstance(exc, VersionChanged) else "probe_date_lookup_failed"
             return {"error": error}
-        if isinstance(exc, HTTPException):
+        if isinstance(exc, HTTPException) or (
+                _hosted() and (books_unreachable(exc) or erp_fields._is_timeout(exc))):
             raise
         # Reading the date format, not running the report: never a crash to remember.
         return {"error": "unreachable", "id": doc.get("id"),
@@ -1049,12 +1198,15 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         return ", ".join("%s (%s)" % ((doc["spec"][name].get("label") or name).replace("_", ""), name)
                          for name in names)
     added = client_defaults(doc, spec or {}, allowed)
+    left_out = {}
     if added:
         reader_notes.append(DEFAULTS_NOTE % _labelled(added))
     elif allowed is None:
         left_out = client_defaults(doc, spec or {}, frozenset(doc.get("spec") or {}))
         if left_out:
             reader_notes.append(DEFAULTS_UNCONFIRMED % _labelled(left_out))
+    # Keep the instructions about defaults out of Excel. Later reader notes can be data warnings.
+    chat_notes = reader_notes.copy()
     if log_reader:
         from . import server_log
         # The size is a field the connector writes itself, after build_spec: it goes out only
@@ -1086,16 +1238,20 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         return {"error": "probe_usercode_unresolved"}
     if seen is not None:
         seen["sending"] = True
+    lang = LANGUAGES[language] if language and supports_1381(now_on) else ""
+    if language and not lang:
+        reader_notes.append("The requested language was not applied. It requires Books 8.5.56.1381 or newer.")
+    options = {"lang": lang} if lang else {}
     try:
         if log_reader:
-            got = server_log.read(session, doc, sent, timeout)
+            got = server_log.read(session, doc, sent, timeout, **options)
             bound = server_log.lower_bound((where or {}).get("Time"))
             first_kb = None
             bigger = server_log.reread_size(got.kb, got.report, bound) if "long1" in sent else None
             if bigger:
                 first_kb, first_seconds = got.kb, got.seconds
                 sent = dict(sent, long1=bigger)
-                got = server_log.read(session, doc, sent, timeout)
+                got = server_log.read(session, doc, sent, timeout, **options)
                 got.seconds += first_seconds
             report, response = got.report, types.SimpleNamespace(seconds=got.seconds)
             reader_notes += [n for n in (server_log.reuse_note(got),
@@ -1103,7 +1259,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                              if n]
         else:
             response = session.run_report(doc["window_class"], doc["repname"], sent,
-                                          timeout=timeout)
+                                          timeout=timeout, **options)
             if getattr(response, "status", 200) != 200:
                 if probe_field is not None:
                     if response.status in (401, 403):
@@ -1115,7 +1271,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                 failed = report_html.ReportError("the ERP answered HTTP %d" % response.status)
                 failed.status = response.status
                 raise failed
-            report = report_html.parse_report(response.body)
+            report = report_html.parse_report(response.body, ledger=doc["repname"] in ("ARRn", "APRn"),
+                                              statement=doc["repname"] in ("APS2Rn", "ARS2Rn"))
             if probe_field is not None and not re.fullmatch(
                     rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?<report(?:\s[^>]*)?>.*</report>\s*",
                     response.body, re.DOTALL):
@@ -1168,11 +1325,12 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
             if seen is not None:
                 seen["sending"] = False
             return {"error": "unreachable", "id": doc.get("id"), "why": str(exc)}
-        if isinstance(exc, TimeoutError):
+        if isinstance(exc, TimeoutError) or _hosted() and erp_fields._is_timeout(exc):
             return {"error": "too_slow", "id": doc.get("id"),
-                    "why": ("the report was still running after %g s. Most statistics reports "
-                            "scan the whole customer or item register whatever period is asked "
-                            "for, so this is usually scope rather than load." % timeout),
+                    "why": ("The report did not finish in %g s. A shorter period rarely helps. "
+                            "Narrow it with its own filters (an item, item group or customer in the run card's "
+                            "other_fields) and run it once more. If it is already narrow, tell the person "
+                            "to run it in Excellent Books." % timeout),
                     "advice": _how_to_narrow(doc)}
         if _looks_like_a_crash(exc):
             if probe_field is None or _hosted():
@@ -1183,10 +1341,16 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                             f"server restart looks from here. It will not be run again on {scope} "
                             "on this Books build. " + ("It needs a developer." if _hosted()
                                                        else CRASH_LIFT))}
+        if _hosted() and books_unreachable(exc):
+            raise
         error = "transport_error" if probe_field is not None else "unreachable"
         return {"error": error, "id": doc.get("id"), "why": safe_reason(exc)[:200]}
 
     records = report.records()
+    if full_table and any(report.sections):     # an Excel row has no heading above it
+        for row, section in zip(records, report.sections):
+            # A total row has no code: the last heading above it is not its section.
+            row.setdefault("Section", section if next(iter(row.values()), None) not in (None, "") else "")
     # Every private key is withheld from the WHOLE parsed report before anything narrows it: a
     # key printed one line per row loses its BEGIN and END rows to a join or a filter, and
     # server._finish could no longer tell its body lines from data (Task 22 gate, Sol SHOULD;
@@ -1202,7 +1366,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         if stopped:
             return stopped
         try:
-            records, joined_note = _join(session, records, join, _columns(records))
+            join_options = {"require_complete": True} if full_table else {}
+            records, joined_note = _join(session, records, join, _columns(records), **join_options)
         except SpecError as exc:
             return {"error": "bad_spec", "id": doc.get("id"), "why": str(exc)}
         except control.Stopped as exc:
@@ -1221,22 +1386,35 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     # The log arrives newest first. A lower Time bound asks for what happened FROM that time,
     # so it pages forward from the bound, oldest first; without one the newest page stays.
     page_from_bound = log_reader and bound is not None
-    if log_reader:
+    if full_table:
+        max_rows = len(records)
+    elif log_reader:
         max_rows, cap_note = server_log.cap_rows(max_rows)
         reader_notes += [cap_note] if cap_note else []
     try:
+        matches = _prepare_where(where)
         shaped = postprocess(records, select=select, where=where, sums=sums, group_by=group_by,
+                             prepared_where=matches,
                              max_rows=(len(records) or 1) if page_from_bound else max_rows)
+        if (sums or group_by) and report.layout == "sectioned" and len(report.keys()) >= 2:
+            account, label = report.keys()[:2]
+            if any(r.get(account) in ("", None) and r.get(label) and matches(r) for r in records):
+                reader_notes.append("This report prints its own subtotal rows; they are in this sum. "
+                                    "Read the printed total row, or filter to the rows with an account number.")
         # The HR cap judges the whole report: a join narrows rows like a `where` does.
         shaped["row_count_before_where"] = before_join
         if page_from_bound:
             unreached = not server_log.reached(report, bound)
+            if full_table and unreached:
+                return {"error": "partial_read",
+                        "why": "The log did not reach the requested time. Narrow the period."}
             keep = min(max_rows, server_log.UNREACHED_ROWS) if unreached else max_rows
             shaped["rows"] = shaped["rows"][-keep:][::-1] if keep > 0 else []
             shaped["truncated"] = shaped["row_count_total"] > len(shaped["rows"])
             reader_notes.append(server_log.unreached_note(bound, len(shaped["rows"])) if unreached
                                 else server_log.forward_note(bound))
-        shaped = fit_budget(shaped)
+        if not full_table:
+            shaped = fit_budget(shaped)
         if keys_withheld:
             shaped["private_keys_withheld"] = keys_withheld
         if "budget_note" in shaped:
@@ -1245,6 +1423,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         # The guard already names every valid column; raised through the MCP tool it would
         # reach the model as a stack trace instead.
         return {"error": "bad_spec", "id": doc.get("id"), "why": str(exc)}
+    if full_table:
+        shaped["chat_notes"] = chat_notes
     shaped.update({
         "id": doc.get("id"),
         "repname": doc.get("repname"),
@@ -1255,11 +1435,35 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         "empty": report.empty,
         "sections": list(dict.fromkeys(report.sections))[:20] if report.sections else [],
         "footer": report.footer,
-        "notes": ([joined_note] if joined_note else []) + reader_notes + _notes(doc, report, shaped),
+        "notes": ([joined_note] if joined_note else []) + reader_notes + _notes(doc, report, shaped, lang),
     })
-    if report.block_footers:
+    if report.layout in ("ledger", "statement") and not full_table and len(report.block_footers) > 20:
+        shaped["notes"].append('Contact subtotals (block_footers) were left out. Download Excel for all of them, '
+                               'or%s use group_by "%s" with sum on the balance column. The footer covers the whole '
+                               'report as printed.' % ((", except in History,", "Block code")
+                                                       if report.layout == "ledger" else ("", shaped["header"][0])))
+    elif report.block_footers:
         shaped["block_footers"] = report.block_footers
-    return shaped
+        if report.layout in ("ledger", "statement"):
+            note = ("The block_footers hold each contact's subtotal. The footer holds the grand total "
+                    "for the whole report as printed." if report.layout == "statement" else
+                    "The block_footers include contact subtotals and any separate prepayments. "
+                    "The block_footers and footer cover the whole report as printed.")
+            shaped["notes"].append(note)
+            chat_notes.append(note)
+    if full_table:
+        if added:
+            shaped["client_defaults"] = list(added)
+        if left_out:
+            shaped["missing_defaults"] = [(doc["spec"][k].get("label") or k).replace("_", "") for k in left_out]
+        if report.block_details_left_out:
+            shaped["block_details_left_out"] = report.block_details_left_out
+        titles = doc.get("title") or {}
+        shaped["title"] = report.title or titles.get(language) or titles.get("en") or doc["id"]
+        labels = report.names or report.header
+        if labels:
+            shaped["headings"] = dict(zip(shaped["header"][-len(labels):], labels))
+    return table_answer(shaped, max_rows, full_table=full_table)
 
 
 # -- joining to a register the report cannot filter on ---------------------------------------
@@ -1317,7 +1521,7 @@ def _check_join_fields(session, spec: dict) -> Optional[dict]:
                     "header field(s) %s needed for the join." % (register, ", ".join(missing)))}
 
 
-def _join(session, records: list, spec: dict, columns: list) -> tuple:
+def _join(session, records: list, spec: dict, columns: list, *, require_complete=False) -> tuple:
     """Restrict rows to those whose `column` matches a record in another register.
 
     A sales report has no country filter, because country lives on the customer. So the codes
@@ -1340,6 +1544,8 @@ def _join(session, records: list, spec: dict, columns: list) -> tuple:
     if response.status != 200:
         raise ErpError("HTTP %s" % response.status)
     joined = list_records(response.body, register)
+    if require_complete and len(joined) >= _JOIN_LIMIT:
+        raise SpecError("The join lookup reached its limit. Narrow the register filter.")
     if not joined:
         if reply_problems(response.body, structured=True):
             raise ErpError("Excellent Books returned an error.")
@@ -1374,15 +1580,13 @@ def _how_to_narrow(doc: dict) -> str:
 
     A required field cannot narrow anything — it was already sent — so it is left out.
     """
+    offered = setting_labels(doc)       # never a box the next call would refuse
     optional = [(name, f.get("label") or name)
-                for name, f in (doc.get("spec") or {}).items() if not f.get("required")]
+                for name, f in (doc.get("spec") or {}).items() if name in offered and not f.get("required")]
     if not optional:
-        return ("This report declares no optional filters, so the only lever is a shorter "
-                "period — or it may simply be too large to run over an API.")
+        return "This report has no optional filters. A shorter period rarely helps."
     listed = ", ".join("%s (%s)" % (name, label) for name, label in optional[:8])
-    return ("Narrow it with one of the report's own filters and run it again: %s. "
-            "A shorter period helps too, but on this report scope usually matters more."
-            % listed)
+    return "Available filters: " + listed
 
 
 def _looks_like_a_crash(exc: Exception) -> bool:
@@ -1390,9 +1594,17 @@ def _looks_like_a_crash(exc: Exception) -> bool:
     return looks_like_a_crash(exc)
 
 
-def _notes(doc: dict, report, shaped: dict) -> list:
-    notes = ["Column labels come back in the API user's own language, not the language asked "
-             "for, so the table is read by position."]
+LABELS_NOTE = ("Headings are in the Books user's language. Pass language=\"en\" for English headings "
+               "(Books 8.5.56.1381 or newer).")
+LANGUAGE_NOTE = "Headings may be in English if this language is not installed on the Books server."
+
+
+def _notes(doc: dict, report, shaped: dict, lang: str = "") -> list:
+    notes = []
+    if not lang:
+        notes.append(LABELS_NOTE)
+    elif lang != "ENG":
+        notes.append(LANGUAGE_NOTE)
     if report.empty:
         notes.append("The report ran and returned no table. That usually means a definition or "
                      "setting it depends on is missing, not that there is no data — this "
@@ -1405,18 +1617,27 @@ def _notes(doc: dict, report, shaped: dict) -> list:
         # why: books_find_report sends it straight to run_report (S1), so this is where it learns.
         for pitfall in (doc.get("pitfalls") or [])[:4]:
             notes.append("Pitfall: %s" % _first_sentence(pitfall, 240))
-    elif shaped["row_count_total"] and report.width <= 2:
+    elif shaped["row_count_total"] and report.width <= 2 and all(len(r) <= 2 for r in report.rows):
         notes.append("This looks like the report's own title block rather than data: a narrow "
                      "result with very few rows is what an unfilled report prints.")
-    if report.block_footers:
-        notes.append("Block code and Block name come from each block heading. For Activities, "
-                     "Contacts, they give the customer code and name. The block_footers and "
-                     "footer cover the whole report as printed.")
+    guidance = []
+    if report.layout == "ledger":
+        guidance.append("Block code and Block name identify the contact. Payments and credit notes have rows "
+                        "of their own, under their own numbers, right after their invoice. In History the "
+                        "balance is a running one: only the last row before the next invoice counts, so do "
+                        "not sum that column. Sum each currency separately.")
+    elif report.block_footers and report.layout != "statement":
+        guidance.append("Block code and Block name come from each block heading. For Activities, "
+                        "Contacts, they give the customer code and name. The block_footers and "
+                        "footer cover the whole report as printed.")
         if report.block_details_left_out:
-            notes.append("%d detail lines the report printed under the customers and activities "
-                         "(contact card details, activity text) are not in these rows. Read a "
-                         "customer's card with find_records on CUVc, an activity's text as the "
-                         "line field Text of ActVc." % report.block_details_left_out)
+            guidance.append("%d detail lines the report printed under the customers and activities "
+                            "(contact card details, activity text) are not in these rows. Read a "
+                            "customer's card with find_records on CUVc, an activity's text as the "
+                            "line field Text of ActVc." % report.block_details_left_out)
+    notes.extend(guidance)
+    if "chat_notes" in shaped:
+        shaped["chat_notes"].extend(guidance)
     if shaped["truncated"]:
         notes.append("Showing %d of %d rows; the totals cover all of them."
                      % (len(shaped["rows"]), shaped["row_count_total"]))

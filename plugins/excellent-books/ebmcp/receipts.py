@@ -24,9 +24,9 @@ update, which was wrong; only POST had been tried. Nothing in this module uses P
 a goods receipt is created complete and correcting a posted one is a business decision rather
 than a field edit, but it exists and it is how a mistake gets repaired.
 
-**`PONr=0` is mandatory.** Omitted, or sent as `-1` the way `PUVcRecordDuplicate` does
+**`PONr=0` is mandatory without a purchase order.** Omitted, or sent as `-1` the way `PUVcRecordDuplicate` does
 internally, the create is refused with `Erroneous date. Check Order Date.`
-(`error code=20855 field='PONr'`). Only `0` creates. The refusal names a date and the cause is a
+(`error code=20855 field='PONr'`). The refusal names a date and the cause is a
 purchase-order number, which is the sort of thing that costs an afternoon if it is not written
 down.
 
@@ -46,10 +46,11 @@ import threading
 import time
 import urllib.parse
 import weakref
-from decimal import Decimal, InvalidOperation
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Callable, Optional
 
-from . import (approval, audit, changes, contacts, control, dates, erp, preview_texts, privacy, unfinished_write,
+from . import (approval, audit, changes, contacts, control, dates, documents, erp, preview_texts, privacy, unfinished_write,
                write_outcome)
 from .erp import FORM_CONTENT_TYPE, reply_problems
 from .money import total as money_total
@@ -57,6 +58,7 @@ from .money import total as money_total
 # A spreadsheet longer than this is a bulk import, not a conversation. Refused, never truncated:
 # a silently shortened goods receipt is a stock discrepancy nobody goes looking for.
 MAX_LINES = 200
+LOCATION_REQUIRED = "Give the stock location for this receipt. Find the code with find_records on LocationVc."
 MAX_BATCH = 50
 # What `plan_items` may set on a new item, as (preview key, INVc field, length). The lengths are
 # the register definition's (Code M4Code 20, Name M4Str 100, Unittext M4Str 10, Group M4Code 5,
@@ -90,7 +92,7 @@ UNVERIFIED_NOTE = (DESKTOP_UNVERIFIED_NOTE.removesuffix(".") + "; erp_messages a
 _ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # Registers this module touches. Named so the privacy gate has something to check against.
-REGISTERS = ("PUVc", "INVc", "ItemStatusVc")
+REGISTERS = ("PUVc", "INVc", "ItemStatusVc", "POVc", "BaseCurBlock")
 
 # ItemStatusVc carries one row per location PLUS a total row whose Location is this literal.
 # Summing every row double-counts; measured 38.00 for the total against P1 1.00 and PL 37.00.
@@ -176,7 +178,7 @@ def _is_closed(item) -> bool:
     return _clean(item.get("Terminated")) == "1"
 
 
-def resolve_item(items: list, token) -> dict:
+def resolve_item(items: list, token, *, code_only=False) -> dict:
     """One spreadsheet cell to exactly one item, or a refusal that names the problem.
 
     Order is Books `Code`, then `BarCode`, then `AlternativeCode` / `EUCodex`, then `Name`
@@ -193,9 +195,11 @@ def resolve_item(items: list, token) -> dict:
         raise PlanError("A line has no item reference at all.")
     folded = needle.casefold()
 
-    for field, label in (("Code", "code"), ("BarCode", "barcode"),
-                         ("AlternativeCode", "alternative_code"), ("EUCodex", "eu_code")):
-        hits = [it for it in items if _clean(it.get(field)) and _clean(it.get(field)) == needle]
+    fields = (("Code", "code"), ("BarCode", "barcode"),
+              ("AlternativeCode", "alternative_code"), ("EUCodex", "eu_code"))
+    for field, label in fields[:1] if code_only else fields:
+        hits = ([it for it in items if _clean(it.get(field)).casefold() == folded] if code_only
+                else [it for it in items if _clean(it.get(field)) == needle])
         if len(hits) == 1:
             return {"code": _clean(hits[0].get("Code")), "name": _clean(hits[0].get("Name")),
                     "matched_on": label, "closed": _is_closed(hits[0])}
@@ -204,6 +208,9 @@ def resolve_item(items: list, token) -> dict:
                             % (needle, len(hits), label,
                                ", ".join(_clean(h.get("Code")) for h in hits)))
 
+    if code_only:
+        raise PlanError("This company has more than 20,000 items, so an item is found by its code "
+                        f"only. Not found: {needle}. Find the code with find_records on INVc.")
     hits = [it for it in items if _clean(it.get("Name")).casefold() == folded]
     if len(hits) == 1:
         return {"code": _clean(hits[0].get("Code")), "name": _clean(hits[0].get("Name")),
@@ -214,9 +221,211 @@ def resolve_item(items: list, token) -> dict:
     raise NoMatch("%r matches no item by code, barcode, alternative code or name." % needle)
 
 
+@dataclass(frozen=True)
+class _OrderRow:
+    index: int
+    item: str
+    ordered: Decimal
+    received: Decimal
+    price: Decimal
+    total: Optional[Decimal]
+    discount: str
+    supplier_unit: bool = False
+
+    @property
+    def left(self):
+        return self.ordered - self.received
+
+
+@dataclass(frozen=True)
+class _PurchaseOrder:
+    number: str
+    vendor: str
+    currency: str
+    includes_vat: bool
+    rows: tuple[_OrderRow, ...]
+    digest: str
+
+
+def _order_amount(value, field):
+    # Keep balance arithmetic exact in the default Decimal context, even for 200 input lines.
+    number = _decimal(value)
+    if number is None or number < 0 or number.adjusted() > 15 or number.as_tuple().exponent < -10:
+        raise PlanError(f"Cannot verify {field} for this purchase order. Check it in Excellent Books.")
+    return number
+
+
+def _supplier_unit(quantity, extra):
+    """The order row is priced or counted in the supplier's own unit: what the price is per is unmeasured."""
+    return (any(_decimal(extra[f] or "1") not in (0, 1) for f in ("PriceFactor", "PIFactor"))
+            or bool(extra["VEQuant"]) and _decimal(extra["VEQuant"]) != _decimal(quantity))
+
+
+def _order_fields(element, fields):
+    result = {}
+    for field in fields:
+        nodes = element.findall(field)
+        if len(nodes) > 1 or (nodes and len(nodes[0])):
+            raise PlanError(f"Could not verify {field} for this purchase order.")
+        result[field] = element.findtext(field, "").strip()
+    return result
+
+
+def _read_order(session, number):
+    """Keep Books' original row numbers, including gaps left by comments or completed rows."""
+    if not isinstance(number, str) or not re.fullmatch("[1-9][0-9]*", number):
+        raise PlanError("Give a positive purchase order number.")
+    if not documents._link_allowed("POVc"):
+        raise PlanError("Cannot read purchase orders in this company.")
+    reply = session.rest_get("/POVc/" + number, timeout=TIMEOUT)
+    if reply.status == 404:
+        raise PlanError(f"Purchase order {number} was not found.")
+    root = erp.link_data(reply, session.cfg.company)
+    records = root.findall(".//POVc")
+    if len(records) != 1 or root.get("register", "POVc") != "POVc":
+        raise PlanError(f"Could not find a unique purchase order {number}.")
+    record, = records
+    header = _order_fields(record, ("SerNr", "OKFlag", "Closed", "Invalid", "VECode", "CurncyCode", "InclVAT"))
+    if header["SerNr"] != number:
+        raise PlanError(f"Could not verify purchase order {number}.")
+    if header["OKFlag"] != "1":
+        raise PlanError(f"Purchase order {number} is not confirmed.")
+    if header["Closed"] not in ("", "0") or header["Invalid"] not in ("", "0"):
+        raise PlanError(f"Purchase order {number} is closed or invalid.")
+    if not header["VECode"]:
+        raise PlanError(f"Purchase order {number} has no supplier.")
+    rows, seen = [], set()
+    for element in record.findall("rows/row"):
+        key = element.get("rownumber", "")
+        if not re.fullmatch("0|[1-9][0-9]*", key) or key in seen:
+            raise PlanError(f"Cannot identify the rows of purchase order {number}.")
+        seen.add(key)
+        row = _order_fields(element, ("ArtCode", "Quant", "Shipd1", "Price", "vRebate", "Sum"))
+        extra = _order_fields(element, ("VEQuant", "PriceFactor", "PIFactor"))
+        # Books leaves a zero out: no Shipd1 before the first receipt, no Price on a free row.
+        row.update({field: "0" for field in ("Quant", "Shipd1", "Price") if element.find(field) is None})
+        if element.find("Sum") is None and (rebate := _decimal(row["vRebate"])):
+            # A zero total is left out. Any other missing total follows from the discount.
+            row["Sum"] = str(_cents((_decimal(row["Quant"]) or 0) * (_decimal(row["Price"]) or 0)
+                                    * (100 - rebate) / 100))
+        if not row["ArtCode"]:
+            if row["Quant"] and _decimal(row["Quant"]) != 0:
+                raise PlanError(f"Purchase order {number} has a quantity without an item.")
+            continue
+        rows.append(_OrderRow(int(key), row["ArtCode"], _order_amount(row["Quant"], "Quant"),
+                              _order_amount(row["Shipd1"], "Shipd1"), _order_amount(row["Price"], "Price"),
+                              _decimal(row["Sum"]), row["vRebate"],
+                              _supplier_unit(row["Quant"], extra)))
+    # Bind the whole source to approval, including rows omitted from a partial delivery.
+    fragments = erp._elements(reply.body, "POVc")
+    if len(fragments) != 1:
+        raise PlanError(f"Cannot verify purchase order {number}.")
+    return _PurchaseOrder(number, header["VECode"], header["CurncyCode"],
+                          _decimal(header["InclVAT"] or "0") != 0, tuple(rows),
+                          changes.fingerprint(header, {}, fragments[0]))
+
+
+def _check_currency(session, currency):
+    if not currency:
+        return
+    check_register("BaseCurBlock")
+    if control.register_refusal("BaseCurBlock"):
+        raise PlanError("Cannot verify the company's base currency.")
+    reply = session.rest_get("/BaseCurBlock", timeout=TIMEOUT)
+    blocks = erp.link_data(reply, session.cfg.company).findall(".//BaseCurBlock")
+    if len(blocks) != 1 or _order_fields(blocks[0], ("BaseCur1",))["BaseCur1"] != currency:
+        raise PlanError(f"Order currency {currency} is foreign or could not be verified as the base "
+                        "currency. Make this receipt in Excellent Books.")
+
+
+def _nothing_left(session, number):
+    if not documents._link_allowed("PUVc"):
+        raise PlanError("Cannot read the existing receipts for this order.")
+    # The document preview's link limit would omit later partial deliveries.
+    span = f"{number}:{number}"
+    reply = session.rest_get("/PUVc", sort="PONr", range=span, fields="SerNr,PONr", timeout=TIMEOUT)
+    root = erp.link_data(reply, session.cfg.company)
+    if (root.get("register", "PUVc") != "PUVc" or root.get("sort", "PONr") != "PONr"
+            or root.get("range", span) not in (number, span)):
+        raise PlanError("Could not verify the receipts for this purchase order.")
+    numbers = []
+    for record in root.findall(".//PUVc"):
+        fields = _order_fields(record, ("SerNr", "PONr"))
+        if (documents._number_key(fields["PONr"]) != number
+                or not re.fullmatch("[1-9][0-9]*", fields["SerNr"])):
+            raise PlanError("Could not verify the receipts for this purchase order.")
+        numbers.append(fields["SerNr"])
+    existing = ", ".join(numbers) or "none found"
+    raise PlanError(f"Nothing left to receive on purchase order {number}. Existing receipts: {existing}.")
+
+
+def _off_order(item, number):
+    raise PlanError(f"Item {item} is not on purchase order {number}. Use a separate receipt.")
+
+
+def _cents(amount):
+    return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _match_order(order, resolved, automatic):
+    """Count repeated requests against the same balance. Never trust a caller's row index."""
+    taken = {}
+    for i, line in enumerate(resolved):
+        code, price = line["code"], line["unit_price"]
+        if automatic is not None:
+            row = automatic[i]
+            if row.item != code:
+                raise PlanError(f"Could not verify item code {row.item} on the purchase order.")
+        else:
+            matches = [r for r in order.rows if r.item == code]
+            if not matches:
+                _off_order(code, order.number)
+            if len(matches) > 1:
+                # A price names the row, also a finished one: it never moves to another row.
+                matches = [r for r in matches if r.price == _decimal(price)] or matches
+                matches = [r for r in matches if r.left > 0] or matches[:1]
+                if len(matches) != 1:
+                    raise Ambiguous(f"Item {code} occurs more than once. Give the unit price that "
+                                    "identifies one order row, or receive it in Excellent Books.")
+            row, = matches
+        if order.includes_vat:
+            raise PlanError("The prices on this order include VAT. "
+                            "Create the receipt from the order in Excellent Books.")
+        if row.supplier_unit:
+            raise PlanError(f"Item {code} on purchase order {order.number} has the supplier's own unit or a "
+                            "price factor. Receive it in Excellent Books, so that the cost is right.")
+        quantity = _order_amount(line["quantity"], "quantity")
+        if quantity <= 0:
+            raise PlanError("A delivery quantity must be positive.")
+        taken[row.index] = taken.get(row.index, Decimal(0)) + quantity
+        if taken[row.index] > row.left:
+            raise PlanError(f"Item {code}: ordered {row.ordered:f}, received {row.received:f}, "
+                            f"left {max(0, row.left):f}. Requested {taken[row.index]:f}.")
+        line["order"] = dict(order_row=row.index, ordered=format(row.ordered, "f"),
+                             received=format(row.received, "f"), order_price=format(row.price, "f"),
+                             left_after=format(row.left - taken[row.index], "f"))
+        discounted = _decimal(row.discount)
+        if price is not None:
+            _order_amount(price, "unit price")
+        elif row.ordered and row.total is not None and (
+                _cents(row.total) != _cents(row.ordered * row.price) or (discounted and not row.total)):
+            # Sum covers the whole order row, even when only part of it arrives today.
+            unit = row.total / row.ordered
+            for places in range(2, 11):
+                net = unit.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+                if _cents(row.ordered * net) == _cents(row.total):
+                    break
+            line["unit_price"] = format(net, "f")
+            line["order"]["order_sum"] = format(row.total, "f")
+            if discounted:
+                line["order"]["order_discount"] = f"{row.discount} %"
+        else:
+            line["unit_price"] = format(row.price, "f")
+
+
 def build_body(vendor: str, location: str, trans_date: str, lines: list,
                comment: str = "", ok: bool = True,
-               supplier_invoice_nr: str = "") -> bytes:
+               supplier_invoice_nr: str = "", *, order: _PurchaseOrder | None = None) -> bytes:
     """The urlencoded body, in the order the ERP needs to read it.
 
     `quote_via=quote` is not decoration: `urlencode` writes a space as `+` by default and the
@@ -229,12 +438,14 @@ def build_body(vendor: str, location: str, trans_date: str, lines: list,
     if not _clean(vendor):
         raise PlanError("A goods receipt needs the vendor it came from.")
     if not _clean(location):
-        raise PlanError("A goods receipt needs the location the goods go into.")
+        raise PlanError(LOCATION_REQUIRED)
 
-    fields = [("set_field.PONr", "0"),          # mandatory; -1 and absent are both refused
+    fields = [("set_field.PONr", order.number if order else "0"),
               ("set_field.TransDate", _clean(trans_date)),
               ("set_field.VECode", _clean(vendor)),
               ("set_field.Location", _clean(location))]
+    if order:
+        fields.append(("set_field.CurncyCode", order.currency))
     if _clean(comment):
         fields.append(("set_field.Comment", _clean(comment)))
     if _clean(supplier_invoice_nr):
@@ -256,6 +467,8 @@ def build_body(vendor: str, location: str, trans_date: str, lines: list,
             raise PlanError("Line %d has a unit price that is not a price: %r. Give a number, "
                             "0 or more, or leave it out for Excellent Books to set."
                             % (index + 1, price))
+        if order:
+            fields.append(("set_row_field.%d.OrdRow" % index, str(line["order"]["order_row"])))
         fields.append(("set_row_field.%d.ArtCode" % index, _clean(line.get("code"))))
         # A decimal point on the wire, whatever the spreadsheet used ("1,5" -> "1.5").
         fields.append(("set_row_field.%d.Quant" % index, format(numeric, "f")))
@@ -352,8 +565,8 @@ MAX_ITEMS = 20000
 TIMEOUT = 60.0
 
 
-def fetch_items(session, timeout: float = TIMEOUT) -> list:
-    """The item list, trimmed to the columns the resolver actually matches on.
+def fetch_items(session, timeout: float = TIMEOUT) -> list | None:
+    """The item list, or None if the extra row shows we need indexed reads.
 
     **No `range`, deliberately, and this is not a style choice.** Measured 2026-09-16 over three
     repeats of each read on `pkorea:4455`:
@@ -369,11 +582,25 @@ def fetch_items(session, timeout: float = TIMEOUT) -> list:
     `sort` without `range` is fine; it is `range` without `sort` that fails.
     """
     check_register("INVc")
-    response = session.rest_get("/INVc", timeout=timeout, sort="Code", fields=ITEM_FIELDS)
+    response = session.rest_get("/INVc", timeout=timeout, sort="Code", fields=ITEM_FIELDS,
+                                limit=MAX_ITEMS + 1)
     items = _records(response, "INVc", "The item list")
-    if len(items) > MAX_ITEMS:
-        raise PlanError("This company has %d items, too many to match a spreadsheet against by "
-                        "name. Supply Books item codes." % len(items))
+    return items if len(items) <= MAX_ITEMS else None
+
+
+def _items_by_code(session, codes):
+    """At most one read per distinct code in the 200 receipt lines or 50 item proposals."""
+    check_register("INVc")
+    items, seen = [], set()
+    for code in codes:
+        folded = code.casefold()
+        if not code or folded in seen:
+            continue
+        seen.add(folded)
+        response = session.rest_get("/INVc", timeout=TIMEOUT, sort="Code", fields=ITEM_FIELDS,
+                                    range=f"{code}:{code}")
+        items.extend(row for row in _records(response, "INVc", "The item code")
+                     if _clean(row.get("Code")).casefold() == folded)
     return items
 
 
@@ -503,7 +730,13 @@ def plan_items(session, store: approval.PlanStore, items: list, *, max_writes: i
                         % (len(items), max_writes))
 
     rows = fetch_items(session)
+    code_only = rows is None
+    if code_only:
+        rows = _items_by_code(session, (_clean(i.get("code")) or _clean(i.get("proposed_code"))
+                                        for i in items))
     existing = {_clean(i.get("Code")) for i in rows}
+    if code_only:
+        existing = {code.casefold() for code in existing}
     # Review L5: who already carries each barcode / alternative code. A second item with the
     # same value makes the next plan_goods_receipt refuse that line as ambiguous.
     carried = {"BarCode": {}, "AlternativeCode": {}}
@@ -536,7 +769,7 @@ def plan_items(session, store: approval.PlanStore, items: list, *, max_writes: i
         if code in planned:
             refused.append({"code": code, "why": preview_texts.message("item_repeated")})
             continue
-        if code in existing:
+        if (code.casefold() if code_only else code) in existing:
             refused.append({"code": code, "why": preview_texts.message("item_exists")})
             continue
         for key, field in (("barcode", "BarCode"), ("alternative_code", "AlternativeCode")):
@@ -573,6 +806,7 @@ def plan_items(session, store: approval.PlanStore, items: list, *, max_writes: i
             preview=json.dumps(out, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
             needs_ack=False)  # Creating item cards neither posts to the ledger nor moves stock.
         out["plan_id"] = store.issue(envelope, {"items": previews, "refused": refused,
+            "code_only": code_only,
             "preview_language": language,
             "system_version": getattr(session, "system_version", None),
             **unfinished_write.plan_identity(session)})
@@ -690,9 +924,12 @@ def execute_items(session, approved: approval.Approved, plan: approval.Plan,
 
     if sent and not connection_lost:
         try:
-            # Exactly one batch read-back, separate from each pre-write code check.
+            # The read-back is separate from each pre-write code check.
             with erp.desktop_batch_read_back():
-                after = {_clean(item.get("Code")): item for item in fetch_items(session)}
+                rows = None if plan.payload.get("code_only") else fetch_items(session)
+                if rows is None:
+                    rows = _items_by_code(session, (records[i]["code"] for i in sent))
+                after = {_clean(item.get("Code")): item for item in rows}
         except Exception:
             # An unread read-back is unverified, and nothing more (review M1).
             for index in sent:
@@ -826,11 +1063,22 @@ def _already_received(session, vendor: str, invoice_nr: str, trans_date: str) ->
             and _clean(h.get("EXCVEInvoiceNr")).casefold() == wanted]
 
 
-def _same_day(session, planned) -> list:
-    """Every receipt on the plan's TransDate, with lines: the indexed one-day read."""
+def _same_day(session, planned, *, linked=False) -> tuple[list, Optional[str]]:
+    """Every receipt on the plan's TransDate, with lines and the server's write sequence."""
     response = session.rest_get("/PUVc", timeout=TIMEOUT, sort="TransDate",
                                 range="%s:%s" % (planned["trans_date"], planned["trans_date"]))
-    return _records(response, "PUVc", "Goods receipts on this date", lines=True)
+    records = _records(response, "PUVc", "Goods receipts on this date", lines=True)
+    if linked:
+        # The ordinary receipt parser stores one value per name and one row per index.
+        # Do not let a duplicate hide a conflicting order link.
+        root = erp.link_data(response, session.cfg.company)
+        for element, (header, rows) in zip(root.findall(".//PUVc"), records, strict=True):
+            if _order_fields(element, ("PONr",))["PONr"] != header.get("PONr", ""):
+                raise PlanError("Could not verify the purchase order number.")
+            for row, fields in zip(element.findall("rows/row"), rows.values(), strict=True):
+                if _order_fields(row, ("OrdRow",))["OrdRow"] != fields.get("OrdRow", ""):
+                    raise PlanError("Could not verify the purchase order row.")
+    return records, write_outcome.server_sequence(response.body)
 
 
 # Weak store references keep correlation lookup subject to the shared store's eviction and
@@ -850,9 +1098,9 @@ def correlation(plan_id: str) -> str:
     raise PlanError("Unknown or evicted receipt plan; make a new preview.")
 
 
-def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: list,
+def plan(session, store: approval.PlanStore, vendor: str | None, location: str, lines: list | None,
          trans_date: str = "", comment: str = "", supplier_invoice_nr: str = "", *,
-         language: str | None = None) -> dict:
+         language: str | None = None, purchase_order: str | None = None) -> dict:
     """Resolve and validate everything, write nothing, and hand back something to confirm.
 
     Every line must resolve to exactly one item or the WHOLE plan is refused. A spreadsheet
@@ -863,6 +1111,22 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
     stopped = control.register_refusal("PUVc", write=True)   # the signed control file's stop
     if stopped:
         return stopped
+    order = automatic = None
+    if purchase_order is not None:
+        if not isinstance(location, str) or not location.strip():
+            raise PlanError(LOCATION_REQUIRED)
+        if lines is not None and not lines:
+            raise PlanError("Give delivery lines or omit lines to receive the remaining quantities.")
+        order = _read_order(session, purchase_order)
+        remaining = [row for row in order.rows if row.left > 0]
+        if not remaining:
+            _nothing_left(session, order.number)
+        _check_currency(session, order.currency)
+        if lines is None:
+            automatic = remaining
+            lines = [dict(item=row.item, quantity=format(row.left, "f")) for row in remaining]
+        if vendor is None:
+            vendor = order.vendor
     _check_lines(lines)
     trans_date = _iso_date(session, trans_date)
     # The correlation value and the texts as Books will store them, checked before any read.
@@ -875,18 +1139,11 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
     try:
         vendor_match = resolve_vendor(known, vendor)
     except NoMatch:
+        if order:
+            raise PlanError(f"The supplier does not match purchase order {order.number}.") from None
         # Not a dead end any more: the supplier may simply be new. Same shape as needs_items —
         # a separate decision from receiving the goods, so nothing is planned until it exists.
-        # The next free code in the band the catalogue actually lives in — NOT the global
-        # maximum. Measured 2026-09-16: the five highest numeric contact codes on the
-        # reference demo are 11 digits beginning 1-6, i.e. isikukood-shaped, because
-        # private-person contacts are coded by their personal ID. max()+1 proposed
-        # 48702124717, which is both absurd and shaped like personal data.
-        numeric = sorted(int(c) for c in (_clean(v.get("Code")) for v in known) if c.isdigit())
-        band = [n for n in numeric if 10000 <= n <= 99999] or [n for n in numeric if n < 10000]
-        free = str((max(band) + 1) if band else 1000)
-        while free in {_clean(v.get("Code")) for v in known}:
-            free = str(int(free) + 1)
+        free = contacts.next_free_code({_clean(v.get("Code")) for v in known})
         return {"status": "needs_contact",
                 "unmatched_vendor": _clean(vendor),
                 "proposed_code": free,
@@ -899,18 +1156,37 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
                             "only then is it created. Run plan_goods_receipt again once the contact exists."
                             % _clean(vendor))}
 
-    items = fetch_items(session)
-    resolved, ambiguous, unmatched = [], [], []
-    for index, line in enumerate(lines or []):
+    if order and vendor_match["code"] != order.vendor:
+        raise PlanError(f"The supplier differs from supplier {order.vendor} on purchase order {order.number}.")
+    allowed = {"item", "code", "name", "description", "barcode", "unit", "group",
+               "quantity", "unit_price", "vendor_item_code"}
+    tokens = []
+    for index, line in enumerate(lines):
+        if order and not isinstance(line, dict):
+            raise PlanError(f"Give an item and quantity on line {index + 1}.")
         line = line or {}
-        token = line.get("item") if _clean(line.get("item")) else line.get("code")
+        # Only the purchase order determines links. Ignore line-link suggestions.
+        if unknown := sorted(line.keys() - allowed - {"OrdRow", "PONr", "order_row"}):
+            raise PlanError(f"Line {index + 1} has keys this tool does not read: {', '.join(unknown)}. "
+                            "Use item, quantity, unit_price, vendor_item_code.")
+        if line.get("quantity") is None or not str(line["quantity"]).strip():
+            raise PlanError(f"Line {index + 1} has no quantity.")
+        tokens.append(_clean(line.get("item")) or _clean(line.get("code")))
+    items = fetch_items(session)
+    code_only = items is None
+    if code_only:
+        items = _items_by_code(session, tokens)
+    resolved, ambiguous, unmatched = [], [], []
+    for index, (line, token) in enumerate(zip(lines, tokens)):
         description = _clean(line.get("name")) or _clean(line.get("description"))
         try:
-            match = resolve_item(items, token)
+            match = resolve_item(items, token, code_only=code_only)
         except Ambiguous as failure:
             ambiguous.append("line %d: %s" % (index + 1, failure))
             continue
         except NoMatch:
+            if order:
+                _off_order(_clean(token), order.number)
             # The vendor's own code matched nothing — but a delivery line almost always carries
             # a DESCRIPTION too, and on this data that description is often the exact item name.
             # Measured 2026-09-16: a line reading `MG-2005 | JVC videomakk 2000` proposed a NEW
@@ -968,12 +1244,16 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
 
     # build_body is the validator for quantities, prices, the line cap and the required header
     # fields; calling it here means `post` cannot meet a problem `plan` did not already show.
+    if order:
+        _match_order(order, resolved, automatic)
     body = build_body(vendor=vendor_match["code"], location=location, trans_date=trans_date,
                       lines=resolved, comment=stored_comment, ok=True,
-                      supplier_invoice_nr=supplier_invoice_nr)
+                      supplier_invoice_nr=supplier_invoice_nr, order=order)
 
     expected = {}
     for line in resolved:
+        if isinstance(line["quantity"], str):
+            line["quantity"] = format(_decimal(line["quantity"]), "f")
         expected[line["code"]] = expected.get(line["code"], 0.0) + _number(line["quantity"])
 
     warnings = []
@@ -1008,7 +1288,9 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
         "comment_in_books": stored_comment,
         "supplier_invoice_nr": supplier_invoice_nr,
         "correlation": mark,
-        "lines": [{"item": line["code"], "name": line["name"], "quantity": line["quantity"],
+        "lines": [{"item": line["code"], "name": line["name"],
+                   ("receiving_now" if order else "quantity"): line["quantity"],
+                   **line.get("order", {}),
                    "unit_price": line["unit_price"],
                    **({"price_set_by": "Excellent Books"} if line["unit_price"] is None else {}),
                    "vendor_item_code": line["vendor_item_code"],
@@ -1020,13 +1302,22 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
         **({"warning": warnings} if warnings else {}),
         "confirm": preview_texts.message("receipt_confirm"),
     }
+    if order:
+        preview.update(purchase_order=order.number, currency=order.currency)
     if all(line["unit_price"] is not None for line in resolved):
-        total = money_total(_decimal(line["quantity"]) * _decimal(line["unit_price"])
-                            for line in resolved)
+        def line_total(line):
+            amount = _decimal(line["quantity"]) * _decimal(line["unit_price"])
+            if "order_sum" in line.get("order", {}):
+                # A repeating unit price must still show the order amount to the cent.
+                return _cents(amount)
+            return amount
+
+        total = money_total(line_total(line) for line in resolved)
         preview["total"] = format(total, "f")
     else:
         preview["total_set_by"] = "Excellent Books"
     payload = {"vendor": vendor_match["code"], "location": _clean(location),
+               "code_only": code_only,
                "trans_date": trans_date, "comment": comment,
                "supplier_invoice_nr": supplier_invoice_nr, "correlation": mark,
                "preview_language": language,
@@ -1040,12 +1331,16 @@ def plan(session, store: approval.PlanStore, vendor: str, location: str, lines: 
         kind="goods_receipt", server=session.cfg.origin, company=session.cfg.company,
         books_user=session.usercode or session.cfg.user, operation="create", target="PUVc (new)",
         writes=(("POST", path, body.decode("ascii")),),
-        before=_reference_fingerprint(known, items, vendor_match["code"], expected),
+        before=(_reference_fingerprint(known, items, vendor_match["code"], expected)
+                + (":" + order.digest if order else "")),
         preview=json.dumps(preview, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
         needs_ack=True)
     preview["plan_id"] = store.issue(envelope, payload)
     with _receipt_stores_lock:
         _receipt_stores.add(store)
+    if order:
+        for line in preview["lines"]:
+            line["quantity"] = line.pop("receiving_now")
     return preview_texts.tool_preview(preview, language)
 
 
@@ -1109,8 +1404,12 @@ def _receipt_not_saved(header, lines, body) -> list:
             number = int(index) + 1
             sent_rows.add(number)
             stored = lines.get(number, {}).get(field, "")
+            if field == "UPrice":
+                stored = stored or "0"          # Books leaves a zero price out
         same = wanted == stored
-        if not same and field in {"Quant", "UPrice", "OKFlag", "PONr"}:
+        if field == "PONr" and wanted != "0":
+            same = documents._number_key(stored) == wanted
+        elif not same and field in {"Quant", "UPrice", "OKFlag", "PONr"}:
             try:
                 same = float(wanted.replace(",", ".")) == float(str(stored).replace(",", "."))
             except ValueError:
@@ -1146,13 +1445,17 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
     expected = dict(planned["expected"])
     try:
         check_register("PUVc")
-        vendors, items = fetch_vendors(session), fetch_items(session)
+        vendors = fetch_vendors(session)
+        items = None if planned.get("code_only") else fetch_items(session)
+        if items is None:
+            items = _items_by_code(session, expected)
         current = _reference_fingerprint(vendors, items, planned["vendor"], expected)
     except Exception as exc:
         return refused(write_outcome.before_write_why(
             exc, "Excellent Books could not be reached to check the vendor and items. "
                  "Nothing was written. Make a new preview."), "reference_read_failed")
-    if current != envelope.before:
+    references, _, order_digest = envelope.before.partition(":")
+    if current != references:
         return refused("The vendor or an item changed since the preview. Nothing was written. "
                        "Make a new preview so the person sees the current details.", "references_changed")
 
@@ -1160,8 +1463,8 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
     # correlation value (the same supplier invoice typed by hand, an earlier run) is not ours.
     # Without this read, a POST that does not land reads the old receipt back as "posted".
     try:
-        existing = {_clean(h.get("SerNr")) for h, _ in _same_day(session, planned)
-                    if _receipt_matches(h, planned)}
+        records, sequence_before = _same_day(session, planned, linked=bool(order_digest))
+        existing = {_clean(h.get("SerNr")) for h, _ in records if _receipt_matches(h, planned)}
     except Exception as exc:
         return refused(write_outcome.before_write_why(
             exc, "Excellent Books could not be read to check the receipts already on this "
@@ -1183,10 +1486,22 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
 
     before = _measure_stock(session, expected)
     method, path, body = envelope.writes[0]
+    if order_digest:
+        # Do this last. Even an unconfirmed receipt changes Shipd1 immediately.
+        source = json.loads(envelope.preview)
+        try:
+            _check_currency(session, source["currency"])
+            unchanged = _read_order(session, source["purchase_order"]).digest == order_digest
+        except Exception:
+            unchanged = False
+        if not unchanged:
+            outcome = refused("The purchase order changed or could not be verified. Nothing was "
+                              "written. Make a new preview.", "purchase_order_changed")
+            return dict(outcome, status=write_outcome.NOT_ATTEMPTED, posted=False)
     mode = _mode()
     stdio = mode == "plugin"
     unverified_note = DESKTOP_UNVERIFIED_NOTE if stdio else UNVERIFIED_NOTE
-    reply, reason = b"", None
+    response, reply, reason, loss = None, b"", None, None
     try:
         erp.check_desktop_write_budget()
         response = session.request(session.cfg.origin + path, body.encode("ascii"),
@@ -1197,13 +1512,15 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
         else:
             reply = response.body or b""
     except erp.WriteConnectionLost as exc:
-        audit.record("post_goods_receipt", register="PUVc", outcome="unverified",
-                     reason="write_connection_lost", lines=_row_count(body),
-                     ms=int((time.monotonic() - started) * 1000),
-                     **audit.approval_facts(approved))
-        return {"status": write_outcome.UNVERIFIED, "posted": "unverified",
-                "note": exc.suspension_reason,
-                **write_outcome.connection_loss(exc)}
+        if not order_digest:
+            audit.record("post_goods_receipt", register="PUVc", outcome="unverified",
+                         reason="write_connection_lost", lines=_row_count(body),
+                         ms=int((time.monotonic() - started) * 1000),
+                         **audit.approval_facts(approved))
+            return {"status": write_outcome.UNVERIFIED, "posted": "unverified",
+                    "note": exc.suspension_reason,
+                    **write_outcome.connection_loss(exc)}
+        loss, reason = write_outcome.connection_loss(exc), "write_connection_lost"
     except erp.DesktopWriteTimeout:
         audit.record("post_goods_receipt", register="PUVc", outcome="unverified",
                      reason="no_reply", lines=_row_count(body), **audit.approval_facts(approved))
@@ -1220,10 +1537,12 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
 
     # Exactly one NEW match is the document, as Task 6 calls a read-back create "created" (review
     # 2026-11-17 S5): it exists, so it is named, with any field Books did not keep listed. Zero or
-    # several new matches, or a failed read, stay "unverified" (terminal).
+    # several new matches, or a failed read, stay "unverified" unless a refusal is proven.
     document, not_saved, ok_saved = "", [], False
+    nothing_saved = False
     try:
-        matches = [(h, rows) for h, rows in _same_day(session, planned)
+        records, sequence_after = _same_day(session, planned, linked=bool(order_digest))
+        matches = [(h, rows) for h, rows in records
                    if _receipt_matches(h, planned) and _clean(h.get("SerNr")) not in existing]
         if len(matches) == 1:
             header, rows = matches[0]
@@ -1232,14 +1551,24 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
             ok_saved = _clean(header.get("OKFlag")) == "1"
             if not document:
                 reason = reason or "missing_document_number"
+        elif (not matches and response is not None and response.status == 200
+              and not getattr(response, "resent", False)
+              and sequence_before is not None and sequence_before == sequence_after
+              and write_outcome.is_refusal_shape(reply)):
+            nothing_saved = True
+            reason = "refused_nothing_saved"
         else:
             reason = reason or "correlation_not_unique"
     except Exception:
+        if order_digest:
+            document = ""
         reason = reason or "read_back_failed"
-    posted = (ok_saved if document else "unverified")
+    posted = (ok_saved if document or nothing_saved else "unverified")
+    if order_digest and any(d["field"] in ("PONr", "OrdRow", "lines") for d in not_saved):
+        posted, reason = "unverified", "purchase_order_link_mismatch"
     if posted is True:
         reason = "fields_changed_by_erp" if not_saved else reason
-    elif posted is False:
+    elif posted is False and not nothing_saved:
         reason = "not_ok"
 
     after = _measure_stock(session, expected)
@@ -1247,8 +1576,9 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
              if before is not None and after is not None else
              {"verified": False, "moved": None, "by_item": {},
               "warning": "Stock evidence could not be measured; check stock in Excellent Books."})
+    audit_outcome = "ok" if posted is True else "failed" if posted is False else "unverified"
     audit.record("post_goods_receipt", register="PUVc",
-                 outcome="ok" if posted is True else "failed" if posted is False else "unverified",
+                 outcome="refused" if nothing_saved else audit_outcome,
                  reason=reason, document=document if re.fullmatch(r"[0-9]+", document) else "",   # a SerNr only (Sol 03ad0bf)
                  lines=_row_count(body),
                  location=planned["location"], stock_moved=bool(delta["moved"]),
@@ -1260,10 +1590,17 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
               "note": ("The correlated receipt and its lines were read back from Excellent Books. "
                        "Stock is supporting evidence only. ERP progress messages can read like "
                        "errors even when the write succeeded.")}
+    if order_digest and document and posted != "unverified":
+        result.update(PONr=header["PONr"], OrdRow=[rows[n]["OrdRow"] for n in sorted(rows)])
+    if loss:
+        result.update(loss)
     if mode == "local":
         # Masked whole, then cut: a cut first could leave a key's body without its BEGIN.
         result["erp_messages"] = privacy.mask_key_text(reply.decode("utf-8", "replace"))[0][:400]
-    if posted is False:
+    if nothing_saved:
+        result.update(status=write_outcome.REFUSED, proof=write_outcome.WRITE_SEQUENCE_PROOF,
+                      note=changes.NOTHING_SAVED_NOTE)
+    elif posted is False:
         result["note"] = ("Excellent Books created goods receipt %s but did not OK it, so it took "
                           "no stock in. Tell the person to open it in Excellent Books and OK it "
                           "there; do not post or plan this delivery again." % document)
@@ -1283,7 +1620,7 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
                 result["erp_said"] = said
         if posted is not True:
             explanations = write_outcome.refusal_explanations(said)
-            if explanations:
+            if explanations or nothing_saved:
                 result.update(erp_said=said, **explanations)
     if not_saved:
         result["not_saved"] = not_saved

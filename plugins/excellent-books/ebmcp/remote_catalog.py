@@ -392,6 +392,17 @@ def _load_register_fields(address: str, build: str) -> tuple[Optional[dict], str
     return registers, "fetched"
 
 
+_standard_names: frozenset = frozenset()
+
+
+def held_standard_register(name: str) -> bool:
+    """Check the names already in memory, without fetching or reading the cache."""
+    if name in _standard_names:
+        return True
+    with _field_listings_lock:
+        return any(fields is not None and name in fields for fields, _ in _field_listings.values())
+
+
 def register_fields(build: str) -> Optional[dict]:
     """The standard register fields for this exact build, verified and held per process."""
     try:
@@ -600,6 +611,29 @@ def warm():
     return thread
 
 
+def warm_standard_registers():
+    """Hosted: hold the standard register names, so that the usage log can name them. A normal
+    session never loads a listing, and most register reads stayed unnamed. Only the names, and
+    apart from register_fields(): a tool that needs the listing must not find it claimed."""
+    from . import control
+
+    def load():
+        global _standard_names
+        for wait in (0, *[RETRY_AFTER] * 10):
+            time.sleep(wait)
+            try:
+                build = control.policy().builds_verified[-1]    # the names hardly differ between builds
+                registers, _ = _load_register_fields(config.register_fields_url(build), build)
+                _standard_names = frozenset(registers)
+                return
+            except Exception:
+                continue                # no control file or no answer yet: the log only lacks names
+
+    thread = threading.Thread(target=load, name="warm-standard-registers", daemon=True)
+    thread.start()
+    return thread
+
+
 def _where(address: str) -> str:
     """Scheme and host of the catalogue URL only: never its user, password, path or query."""
     from urllib.parse import urlsplit
@@ -611,7 +645,13 @@ def _where(address: str) -> str:
 
 
 def unavailable(**extra) -> dict:
-    return dict({"error": "catalogue_unavailable", "why": UNAVAILABLE % _where(url())}, **extra)
+    if config.mode() == "hosted":
+        why = ("The service cannot load its report list right now. Tell the person to try again "
+               "in a few minutes. If the problem continues, ask them to write to info@excellent.ee. "
+               "Do not retry now.")
+    else:
+        why = UNAVAILABLE % _where(url())
+    return dict({"error": "catalogue_unavailable", "why": why}, **extra)
 
 
 CACHE_NOTE = ("Report catalogue: a copy saved on this computer (version %s, %s old), because the "

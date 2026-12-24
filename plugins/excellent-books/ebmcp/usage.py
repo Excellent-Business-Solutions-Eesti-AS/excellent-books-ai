@@ -103,7 +103,7 @@ def _short_scalar(value) -> bool:
 # A report id (module part may hold digits: AT2/...), a register code, or a public page; a page may
 # carry a video id (?v=...) and no other query text (Astra review 2026-12-02).
 _SUBJECT = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}/[a-z0-9][a-z0-9-]{0,80}"
-                      r"|[A-Z][A-Za-z0-9]{0,24}(?:Vc|Block)"
+                      r"|[A-Z][A-Za-z0-9_]{0,40}(?:Vc|Block)"
                       r"|https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~%/+-]*)?(?:\?v=[A-Za-z0-9_-]{1,32})?")
 
 
@@ -166,7 +166,17 @@ def _entry(tool: str, facts: dict) -> dict:
         value = facts.get(field)
         if not (type(value) is int or field == "books_seconds" and type(value) is float) or value < 0:
             facts.pop(field, None)
-    return {field: facts[field] for field in FIELDS if _short_scalar(facts.get(field))}
+    entry = {field: facts[field] for field in FIELDS if _short_scalar(facts.get(field))}
+    if tool in ("show_documents", "run_report", "find_records", "file_download") and config.mode() == "hosted":
+        for field in ("file_count", "file_kb"):
+            if type(facts.get(field)) is int and facts[field] >= 0:
+                entry[field] = facts[field]
+    if tool == "apply_approved":
+        entry.update(audit.attachment_fields(tool, facts))
+        register = facts.get("register")
+        if isinstance(register, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,40}", register):
+            entry["register"] = register
+    return entry
 
 
 def _encode(entry: dict) -> bytes:

@@ -430,9 +430,7 @@ def _language(handler, authority, query=""):
         authority.language = asked
     elif authority.language not in page_texts.SETTINGS_TEXTS:
         authority.language = page_texts.language_from_header(
-            handler.headers.get("Accept-Language", ""))
-        if authority.language not in page_texts.SETTINGS_TEXTS:
-            authority.language = page_texts.DEFAULT_LANGUAGE
+            handler.headers.get("Accept-Language", ""), tuple(page_texts.SETTINGS_TEXTS))
     return authority.language
 
 

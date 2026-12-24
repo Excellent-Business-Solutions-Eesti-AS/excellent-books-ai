@@ -7,8 +7,14 @@ Teie (Task 53; buttons stay one-word commands); Kaupo reads it before release.
 
 from . import apps as _apps
 from . import claims as _claims
+from . import lang_fi, lang_lt, lang_lv, lang_nb, lang_sv
 
 DEFAULT_LANGUAGE = "en"
+TRANSLATIONS = {"fi": lang_fi.TEXTS, "lv": lang_lv.TEXTS, "lt": lang_lt.TEXTS,
+                "nb": lang_nb.TEXTS, "sv": lang_sv.TEXTS}
+LANGUAGES = ("en", "et", *TRANSLATIONS)
+SIGNIN_KEYS = ("company", "company_number_heading", "company_name_heading", "company_number",
+               "company_name", "company_invalid", "writes_help")
 
 _REFUSAL_CHECK_ET = ("Tavaliselt ei salvesta Excellent Books sel juhul midagi, kuid ühendus ei "
                      "saanud seda kinnitada. Enne uuesti proovimist kontrollige Excellent Booksis, "
@@ -23,6 +29,8 @@ QUOTATION_UPDATE_REFUSED_ET = (
 
 WRITE_SUMMARY = {
     "saved": ("Saved.", "Salvestatud."),
+    "unconfirmed": ("Saved, not confirmed.", "Salvestatud, kinnitamata."),
+    "confirmed": ("Confirmed.", "Kinnitatud."),
     "unsaved": ("Not saved.", "Salvestamata."),
     "partial": ("Some changes were not saved.", "Osa muudatusi jäi salvestamata."),
     "uncertain": ("The save could not be confirmed. Check in Excellent Books before trying again.",
@@ -66,7 +74,14 @@ _HOSTED_EN = {
     ),
     "hosted_client": "AI app (as the app names itself)",
     "hosted_client_unknown": "No app name given",
-    "hosted_signin_time": "Signed in at",
+    "hosted_signin_time": "Signed in",
+    "signed_in_now": "Just now",
+    "signed_in_one": "1 minute ago",
+    "signed_in_many": "{minutes} minutes ago",
+    "preview_one": "Preview valid for 1 more minute",
+    "preview_many": "Preview valid for {minutes} more minutes",
+    "approval_one": "Approval valid for 1 more minute",
+    "approval_many": "Approval valid for {minutes} more minutes",
     "hosted_preview_until": "Preview valid until",
     "hosted_approval_until": "Approval valid until",
     "hosted_approved": "Approved. Go back to the chat to continue.",
@@ -85,7 +100,7 @@ _HOSTED_EN = {
 # officialese, compounds); only Excellent's own names were flagged. Kaupo reads it before release.
 _HOSTED_ET = {
     "gone": (
-        "See muudatus ei oota enam kinnitamist. Võib-olla see aegus, sellest keelduti või see "
+        "See muudatus ei oota enam kinnitamist. Võib-olla see aegus, sellest loobuti või see "
         "kadus teenuse taaskäivitamisel. Kui vajutasite Kinnita, kontrollige enne Excellent "
         "Booksist, kas muudatus on tehtud, ja alles siis paluge tehisintellektil see uuesti ette "
         "valmistada."
@@ -116,6 +131,13 @@ _HOSTED_ET = {
     "hosted_client": "Tehisintellekti rakendus (rakenduse enda antud nimi)",
     "hosted_client_unknown": "Rakendus ei andnud oma nime",
     "hosted_signin_time": "Sisse logitud",
+    "signed_in_now": "Äsja",
+    "signed_in_one": "1 minut tagasi",
+    "signed_in_many": "{minutes} minutit tagasi",
+    "preview_one": "Eelvaade kehtib veel 1 minut",
+    "preview_many": "Eelvaade kehtib veel {minutes} minutit",
+    "approval_one": "Kinnitus kehtib veel 1 minut",
+    "approval_many": "Kinnitus kehtib veel {minutes} minutit",
     "hosted_preview_until": "Eelvaade kehtib kuni",
     "hosted_approval_until": "Kinnitus kehtib kuni",
     "hosted_approved": "Kinnitatud. Jätkamiseks minge tagasi vestlusse.",
@@ -156,10 +178,16 @@ TEXTS = {
         "document_now": "The document as it is now (open to see every field and line)",
         "line_now": "The whole line as it is now",
         "warning": "Warning",
+        "note": "Note",
         "result": "Result",
         "ledger": "Approval acknowledgement",
         "ack": "I understand what approving this does and that it cannot be undone here",
         "ack_required": "Please acknowledge the warning before approving.",
+        "attachments_busy": "Excellent Books is busy. Try again later.",
+        "attachments_missing": "Choose a file for each attachment on the approval page.",
+        "attachments_limit": "Attach at most 10 files and 50 MB in one plan.",
+        "attachments_duplicate": "Two files have the same name and size in KB. Rename one of them.",
+        "attachments_ended": "Your Excellent Books session ended. Please reconnect.",
         "ledger_payment": "Payment acknowledgement",
         "ack_payment": "I understand this changes a payment and cannot be undone here",
         "ack_required_payment": "Please acknowledge the payment warning before approving.",
@@ -253,6 +281,8 @@ TEXTS = {
                                     "your user, then sign in again."),
         "signin_company_named": ("Company {company} did not open with this sign-in. Remove it from "
                                  "the list, or ask your Books administrator for access."),
+        "signin_link_expired": ("This sign-in link was already used or has expired. Go back to your "
+                                "AI app and connect Excellent Books again."),
         "signin_done_title": "You are signed in",
         "signin_done_companies": "Connected companies: {companies}.",
         "signin_done_back": "Taking you back to your AI service.",
@@ -287,10 +317,16 @@ TEXTS = {
         "document_now": "Dokument praegu (avage, et näha kõiki välju ja ridu)",
         "line_now": "Kogu rida praegu",
         "warning": "Hoiatus",
+        "note": "Märkus",
         "result": "Tulemus",
         "ledger": "Kinnitamise hoiatus",
         "ack": "Mõistan, mida kinnitamine teeb, ja et seda ei saa siin tagasi võtta",
         "ack_required": "Enne kinnitamist märkige, et mõistate hoiatust.",
+        "attachments_busy": "Excellent Books on praegu hõivatud. Proovige hiljem uuesti.",
+        "attachments_missing": "Valige kinnituslehel iga manuse jaoks fail.",
+        "attachments_limit": "Ühele muudatusele saate lisada kuni 10 faili kogumahuga kuni 50 MB.",
+        "attachments_duplicate": "Kahel failil on sama nimi ja suurus kilobaitides. Muutke ühe faili nime.",
+        "attachments_ended": "Teie Excellent Booksi seanss lõppes. Looge ühendus uuesti.",
         "ledger_payment": "Makse kinnitus",
         "ack_payment": "Mõistan, et see muudab makset ja seda ei saa siin tagasi võtta",
         "ack_required_payment": "Enne kinnitamist märkige, et mõistate makset puudutavat hoiatust.",
@@ -316,14 +352,14 @@ TEXTS = {
         "unfinished_unavailable": "Hoiatust ei õnnestunud eemaldada. Kui varasemat muudatust "
                                   "veel salvestatakse, oodake salvestamise lõppu.",
         "approve": "Kinnita",
-        "decline": "Keeldu",
-        "decline_all": "Keeldu kõigist",
+        "decline": "Loobu",
+        "decline_all": "Loobu kõigist",
         "queued": "Ootel eelvaated",
         "expired": "Eelvaade aegus. Enne kinnitamist koostage uus eelvaade.",
-        "declined": "Keeldutud. Seda eelvaadet ei rakendata.",
+        "declined": "Loobusite. Seda muudatust ei salvestata.",
         "approved": "Kinnitatud. Muudatust salvestatakse...",
         "done": "Valmis. Tulemus on allpool.",
-        "executing": "Seda eelvaadet rakendatakse. Tulemust näete vestluses.",
+        "executing": "Muudatust salvestatakse. Tulemust näete vestluses.",
         "error": "Päringut ei saanud vastu võtta.",
         "other_browser": ("See leht avaneb ainult brauseris, kus see esimest korda avati. "
                           "Kasutage seda brauserit või paluge tehisintellektil muudatus vestluses uuesti koostada."),
@@ -384,13 +420,15 @@ TEXTS = {
                                     "Paluge Booksi administraatoril lubada Teie kasutajale "
                                     "tegevus „Rest API“ ja logige seejärel uuesti sisse."),
         "signin_company_named": ("Ettevõtet {company} ei õnnestunud selle kontoga avada. "
-                                 "Eemaldage see loendist või küsige juurdepääsu oma Booksi "
+                                 "Eemaldage see loendist või küsige ligipääsu oma Booksi "
                                  "administraatorilt."),
+        "signin_link_expired": ("See sisselogimislink on juba kasutatud või aegunud. Minge tagasi "
+                                "oma tehisintellekti rakendusse ja looge uuesti ühendus Excellent Booksiga."),
         "signin_done_title": "Olete sisse logitud",
         "signin_done_companies": "Ühendatud ettevõtted: {companies}.",
         "signin_done_back": "Suuname Teid tagasi Teie tehisintellekti teenusesse.",
         "signin_done_continue": "Jätka",
-        "signin_gdpr_required": "Palun märkige isikuandmete märkeruut.",
+        "signin_gdpr_required": "Palun märkige isikuandmete ruut.",
         "signin_company_invalid": "Sisestage iga ettevõtte kood üks kord ja tühikuteta, näiteks 1 või MED.",
         "signin_limited": "Sisselogimiskatseid on olnud liiga palju. Palun proovige hiljem uuesti.",
         "signin_busy": "Server on praegu hõivatud. Palun proovige hiljem uuesti.",
@@ -631,8 +669,8 @@ _SETTINGS_TEMPLATES = {
         "writes": "Luba muudatuste salvestamine",
         # claims.ONE_SWITCH in Estonian.
         "writes_help": ("Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse "
-                        "ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ "
-                        "panna ega seda panka saata."),
+                        "ainult mustandina: tehisintellekt ei saa märkida ruutu „Tellitud“ "
+                        "ega saata tasumist panka."),
         "chat": "Kinnita vestluses",
         "chat_help": _claims.CHAT_APPROVAL_ET,
         "restart_note": ("Kui lülitate sisse muudatuste salvestamise või vestluses kinnitamise, "
@@ -677,22 +715,31 @@ SETTINGS_TEXTS = {language: settings_texts(language, app="codex") for language i
 
 
 def language_choice(value) -> str | None:
-    return value if value in ("en", "et") else None
+    if isinstance(value, str):
+        value = value.strip().casefold()
+        if value in ("et", "et-ee", "estonian", "eesti"):
+            return "et"
+        code = value.split("-", 1)[0]
+        if code in ("no", "nn"):
+            return "nb"
+        if code in LANGUAGES:
+            return code
+    return None
 
 
 def language_or_default(language) -> str:
     """A page language this module has, else English."""
-    return language if language in TEXTS else DEFAULT_LANGUAGE
+    return language_choice(language) or DEFAULT_LANGUAGE
 
 
-def language_from_header(accept_language) -> str:
+def language_from_header(accept_language, languages=LANGUAGES) -> str:
     """The page language for a browser's Accept-Language header: the highest-weighted language
-    this module has, else English. One rule for the hosted and the local pages."""
+    this page has, else English. One rule for the hosted and the local pages."""
     preferred = []
     for item in (accept_language or "").split(","):
         tag, _, quality = item.strip().lower().partition(";q=")
-        language = tag.split("-", 1)[0]
-        if language in TEXTS:
+        language = language_choice(tag.split("-", 1)[0])
+        if language in languages:
             try:
                 weight = float(quality or "1")
             except ValueError:
@@ -702,13 +749,219 @@ def language_from_header(accept_language) -> str:
     return max(preferred, key=lambda item: item[0])[1] if preferred else DEFAULT_LANGUAGE
 
 
-def hosted_copy(language) -> dict:
-    """The hosted pages' copy in one language: the page strings and the hosted strings, English
-    for a language without them."""
+def translated(language, key, pair=None):
+    """Select only connector-owned text. Never look up a customer's value."""
+    if pair is None:
+        pair = EXTRA[key]
+    if language == "et" and len(pair) > 1:
+        return pair[1] or pair[0]
+    return TRANSLATIONS.get(language, {}).get(key) or pair[0]
+
+
+def page_copy(language):
     language = language_or_default(language)
-    return {**TEXTS[language], **HOSTED_TEXTS.get(language, HOSTED_TEXTS[DEFAULT_LANGUAGE])}
+    if language in TEXTS:
+        return TEXTS[language]
+    return {key: TRANSLATIONS[language].get("page." + key) or text for key, text in TEXTS["en"].items()}
+
+
+def hosted_copy(language) -> dict:
+    language = language_or_default(language)
+    return {**page_copy(language),
+            **{key: hosted_text(key, language) for key in HOSTED_TEXTS["en"]}}
+
+
+def signin_copy(language):
+    """Only these app-neutral Connect labels also appear on hosted sign-in."""
+    return {key: translated(language, "signin." + key, (SETTINGS_TEXTS["en"][key], SETTINGS_TEXTS["et"][key]))
+            for key in SIGNIN_KEYS}
 
 
 def hosted_text(key: str, language=DEFAULT_LANGUAGE) -> str:
     """One hosted string. Without a language it is English: what the AI reads in a tool answer."""
-    return HOSTED_TEXTS.get(language_or_default(language), HOSTED_TEXTS[DEFAULT_LANGUAGE])[key]
+    return translated(language_or_default(language), "hosted." + key,
+                      (HOSTED_TEXTS["en"][key], HOSTED_TEXTS["et"][key]))
+
+
+# Warnings also present in report tool results. Only the workbook copy is translated.
+REPORT_NOTES = {
+    "note.language_unavailable": (
+        'The requested language was not applied. It requires Books 8.5.56.1381 or newer.'),
+    "note.subtotal_warning": (
+        'This report prints its own subtotal rows; they are in this sum. Read the printed total row, or '
+        'filter to the rows with an account number.'),
+    "note.title_only": (
+        "This looks like the report's own title block rather than data: a narrow result with very few "
+        'rows is what an unfilled report prints.'),
+    "note.join": (
+        'restricted to the {count} {register} records where {field} = {value}; {kept} of {total} rows '
+        'matched.'),
+    "note.join_limit": (
+        ' The lookup hit its {limit}-record ceiling, so the filter may be incomplete — narrow it before '
+        'trusting the total.'),
+}
+
+
+EXTRA = {**{key: (text, text) for key, text in REPORT_NOTES.items()},
+    "note.balances": (
+        'Balances at {date}, in the base currency, confirmed transactions only.',
+        'Saldod seisuga {date}, baasvaluutas, ainult kinnitatud kanded.'),
+    "note.unknown": (
+        'No balance was available for {names}. The total leaves them out.',
+        'Saldot ei saadud kontodelt {names}. Kogusummas neid ei ole.'),
+    "note.confirmed_invoices": (
+        'The totals include confirmed invoices, cash notes and credit notes.',
+        'Arvesse läksid kinnitatud arved, sularahaarved ja kreeditarved.'),
+    "note.invoices": (
+        'The totals include invoices, cash notes and credit notes.',
+        'Arvesse läksid arved, sularahaarved ja kreeditarved.'),
+    "note.payments": ('Only confirmed payments were counted.', 'Arvesse läksid ainult kinnitatud tasumised.'),
+    "note.confirmed": ('Only confirmed records were counted.', 'Arvesse läksid ainult kinnitatud kirjed.'),
+    "note.credit": ('Credit notes are subtracted.', 'Kreeditarvete summad on maha arvatud.'),
+    "note.none": ('No records were excluded by the counting rule.', 'Ühtegi kirjet ei jäänud välja.'),
+    "note.base": ('All amounts are in the base currency.', 'Kõik summad on baasvaluutas.'),
+    "note.defaults": ('Default filters not applied', 'Rakendamata vaikefiltrid'),
+    "note.details": (
+        'The file omits {details} detail lines about contacts and activities.',
+        'Failist jäi välja {details} rida kontaktide ja tegevuste andmetega.'),
+    "note.ledger": (
+        'Payments and credit notes have their own rows. When payments are listed under an invoice, '
+        'the balance is a running one: do not add up the balance (the last amount column).',
+        'Laekumistel, tasumistel ja kreeditarvetel on oma read. Kui arve all on näha ka maksed, on '
+        'saldo jooksev: ärge liitke kokku saldot (viimane summaveerg).'),
+    "note.subtotals": (
+        'Subtotals and the grand total cover the whole printed report.',
+        'Vahesummad ja lõppsumma käivad kogu trükitud aruande kohta.'),
+    "preview.line": ('Line ', 'Rida '),
+    "preview.saved": ('Saved', 'Salvestatud'),
+    "preview.already_attached": ('Already there', 'Juba olemas'),
+    "preview.unverified": ('Not confirmed', 'Kinnitamata'),
+    "preview.not_attempted": ('Not sent', 'Saatmata'),
+    "preview.attachments": ('Attachments', 'Manused'),
+    "preview.more": (' and {more} more', ' ja veel {more}'),
+    "preview.choose": ('Choose the file on the approval page', 'Valige fail kinnituslehel'),
+    "column.code": ('Code', 'Kood'),
+    "column.name": ('Name', 'Nimi'),
+    "column.other": ('Other', 'Muu'),
+    "note.language": (
+        'Headings may be in English if this language is not installed on the Books server.',
+        'Veerupealkirjad võivad olla inglise keeles, kui seda keelt Books serveris ei ole.'),
+    "preview.blank": ('(blank)', '(tühi)'),
+    "preview.yes": ('Yes', 'Jah'),
+    "preview.no": ('No', 'Ei'),
+    "preview.approved": ('approved', 'kinnitatud'),
+    "preview.draft": ('draft', 'mustand'),
+    "preview.total": ('total', 'kokku'),
+    "file.title": ('Download file', 'Faili allalaadimine'),
+    "file.download": ('Download', 'Laadi alla'),
+    "file.unavailable": ('File unavailable.', 'Fail pole saadaval.'),
+    "outcome.quotation": (
+        'Excellent Books refused this change with its error 1142 on the ValidUntilDate the QTVc '
+        'already holds (Books reads that date in a form that changes from day to day). Books normally'
+        ' saves nothing in this case, but this connector could not confirm it: check in Excellent '
+        'Books before trying again. Tell the person that the change is made in Excellent Books '
+        'itself.',
+        QUOTATION_UPDATE_REFUSED_ET),
+    "file.no_date": (
+        'Records without this date are not in the file: {fields}.',
+        'Failis ei ole kirjeid, millel see kuupäev puudub: {fields}.'),
+    "file.period": (
+        'Excellent Books did not confirm the period or range it used.',
+        'Excellent Books ei kinnitanud, millist vahemikku ta kasutas.'),
+    "file.secret": (
+        'Passwords, keys and payment card data are left out.',
+        'Paroolid, võtmed ja maksekaardi andmed on välja jäetud.'),
+    "file.empty": ('Not filled in on any record: {fields}.', 'Ühelgi kirjel ei ole täidetud: {fields}.'),
+    "file.missing": (
+        '{register} has no field {names} here, so that column is missing from this answer. Do not '
+        'read it as empty.',
+        'Registris {register} ei ole välja {names}, seega seda veergu siin ei ole. See ei tähenda, et'
+        ' väärtus on tühi.'),
+    "file.missing_many": (
+        '{register} has no fields {names} here, so those columns are missing from this answer. Do not'
+        ' read them as empty.',
+        'Registris {register} ei ole välju {names}, seega neid veerge siin ei ole. See ei tähenda, et'
+        ' väärtused on tühjad.'),
+    "file.amounts": (
+        '{inclusive} documents have prices that include VAT: their VAT was taken off Sum1 in the '
+        'total.',
+        '{inclusive} dokumendil on hinnad käibemaksuga: summas on Sum1 ilma käibemaksuta.'),
+    "file.rows": (
+        'In the rows shown, Sum1 includes VAT on documents with VAT-inclusive prices.',
+        'Ridadel sisaldab Sum1 käibemaksu, kui dokumendi hinnad on käibemaksuga.'),
+    "file.vat_one": (
+        'Amounts include VAT for {inclusive} order with InclVAT 1. Other amounts are without VAT.',
+        'Summad sisaldavad käibemaksu tellimustel, mille hinnad on käibemaksuga (neid on '
+        '{inclusive}). Muud summad on käibemaksuta.'),
+    "file.vat_many": (
+        'Amounts include VAT for {inclusive} orders with InclVAT 1. Other amounts are without VAT.',
+        'Summad sisaldavad käibemaksu tellimustel, mille hinnad on käibemaksuga (neid on '
+        '{inclusive}). Muud summad on käibemaksuta.'),
+    "file.vat_none": ('Amounts are without VAT.', 'Summad on käibemaksuta.'),
+    "note.unconfirmed.one": ('Excluded {n} unconfirmed record.', 'Välja jäi {n} kinnitamata kirje.'),
+    "note.invalidated.one": ('Excluded {n} invalidated record.', 'Välja jäi {n} tühistatud kirje.'),
+    "note.of another kind.one": ('Excluded {n} record of another kind.', 'Välja jäi {n} muud liiki kirje.'),
+    "note.currency.one": (
+        '{other} of {total} {noun} is in another currency. Totals are in the base currency.',
+        '{noun} on kokku {total}, neist {other} muus valuutas. Koondsummad on baasvaluutas.'),
+    "note.unconfirmed.many": ('Excluded {n} unconfirmed records.', 'Välja jäi {n} kinnitamata kirjet.'),
+    "note.invalidated.many": ('Excluded {n} invalidated records.', 'Välja jäi {n} tühistatud kirjet.'),
+    "note.of another kind.many": ('Excluded {n} records of another kind.', 'Välja jäi {n} muud liiki kirjet.'),
+    "note.currency.many": (
+        '{other} of {total} {noun} are in another currency. Totals are in the base currency.',
+        '{noun} on kokku {total}, neist {other} muus valuutas. Koondsummad on baasvaluutas.'),
+    "preview.item_length": (
+        "{key} ({field}) is {length} characters; an item's {field} in Excellent Books holds {limit}",
+        '{field}: {length} märki (lubatud kuni {limit})'),
+    "preview.vat": ('VAT number', 'käibemaksukohustuslase number'),
+    "preview.registration": ('registration number', 'registrikood'),
+    "file.credit": (
+        ' {negative} of them are negative (credit), not a debt.',
+        ' Neist {negative} on miinusega (ettemaks või kreeditarve), mitte võlg.'),
+    "file.due_single": (
+        'The 1 invoice here has no due date.{credit} They are in the file.',
+        '{count} arvel {total}-st puudub tähtaeg.{credit} Need arved on failis.'),
+    "file.due_all": (
+        'All {count} invoices here have no due date.{credit} They are in the file.',
+        '{count} arvel {total}-st puudub tähtaeg.{credit} Need arved on failis.'),
+    "file.due_some_one": (
+        '{count} of the {total} invoices here has no due date.{credit} They are in the file.',
+        '{count} arvel {total}-st puudub tähtaeg.{credit} Need arved on failis.'),
+    "file.due_some_many": (
+        '{count} of the {total} invoices here have no due date.{credit} They are in the file.',
+        '{count} arvel {total}-st puudub tähtaeg.{credit} Need arved on failis.'),
+    "file.lines_invoice_one": (
+        'find_records does not read the invoice line field {fields}. Line fields it reads on '
+        '{register}: {available}. For sales and gross profit by item, use find_report.',
+        'Registri {register} reaväljad {fields} ei ole selles failis. Ridade vaatamiseks ava aruanne '
+        'või dokument.'),
+    "file.lines_invoice_many": (
+        'find_records does not read the invoice line fields {fields}. Line fields it reads on '
+        '{register}: {available}. For sales and gross profit by item, use find_report.',
+        'Registri {register} reaväljad {fields} ei ole selles failis. Ridade vaatamiseks ava aruanne '
+        'või dokument.'),
+    "file.lines_other_one": (
+        'find_records does not read the line field {fields}. Line fields it reads on {register}: '
+        '{available}. For the lines, run a report (find_report) or open one document with '
+        'show_documents.',
+        'Registri {register} reaväljad {fields} ei ole selles failis. Ridade vaatamiseks ava aruanne '
+        'või dokument.'),
+    "file.lines_other_many": (
+        'find_records does not read the line fields {fields}. Line fields it reads on {register}: '
+        '{available}. For the lines, run a report (find_report) or open one document with '
+        'show_documents.',
+        'Registri {register} reaväljad {fields} ei ole selles failis. Ridade vaatamiseks ava aruanne '
+        'või dokument.'),
+    "file.lines_header_one": (
+        '{fields} is a line field of {register}. find_records reads only the header of {register}, so'
+        ' these columns are not in this answer. For the lines, run a report (find_report) or open one'
+        ' document with show_documents.',
+        'Registri {register} reaväljad {fields} ei ole selles failis. Ridade vaatamiseks ava aruanne '
+        'või dokument.'),
+    "file.lines_header_many": (
+        '{fields} are line fields of {register}. find_records reads only the header of {register}, so'
+        ' these columns are not in this answer. For the lines, run a report (find_report) or open one'
+        ' document with show_documents.',
+        'Registri {register} reaväljad {fields} ei ole selles failis. Ridade vaatamiseks ava aruanne '
+        'või dokument.'),
+}

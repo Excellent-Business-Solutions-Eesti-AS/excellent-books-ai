@@ -233,8 +233,7 @@ def page_language(query_lang: str | None, accept_language: str | None) -> str:
     if query_lang in SOURCES:
         return query_lang
     from . import page_texts
-    language = page_texts.language_from_header(accept_language or "")
-    return language if language in SOURCES else "en"
+    return page_texts.language_from_header(accept_language, tuple(SOURCES))
 
 
 def html(language: str = "en") -> str:

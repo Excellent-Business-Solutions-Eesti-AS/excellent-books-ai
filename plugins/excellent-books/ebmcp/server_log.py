@@ -58,8 +58,28 @@ class LogReport(report_html.Report):
         return [dict(zip(keys, row)) for row in (self.rows if rows is None else rows)]
 
 
+# A server that logs its web requests writes the sign-in header and the session cookie into the log
+# (measured on a test server's logs, 2026-12-24). The value goes, the line stays.
+_VALUE = r"""(?:"[^"]*"?|'[^']*'?|[^\s"'&;,]+)"""
+_SECRETS = (
+    re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?)"
+               r"(?:digest\s.*|(?:basic|bearer|negotiate|token)\s+[^\s\"';,]+|[^\s\"';,]{12,})"),
+    # Outside a header only what looks like a token: "Basic authentication" is an ordinary line.
+    re.compile(r"(?i)(\b(?:basic|bearer)\s+)(?=[^\s]*(?-i:[A-Z0-9=]))[a-z0-9+/_.~-]{8,}=*"),
+    re.compile(r"(?i)(hsession[\"']?\s*[=:]\s*)" + _VALUE),
+    re.compile(r"(?i)((?:password|passwd|passwrd|passphrase|pwd|token|secret|"
+               r"(?:api|access|private|client|merchant|encryption)[_-]?key)[\"']?\s*[=:]\s*)" + _VALUE),
+)
+
+
+def _hide_secrets(line: str) -> str:
+    for pattern in _SECRETS:
+        line = pattern.sub(r"\1(hidden)", line)
+    return line
+
+
 def _text(cell: str) -> str:
-    return html.unescape(re.sub(r"<[^>]+>", "", cell)).strip()
+    return _hide_secrets(html.unescape(re.sub(r"<[^>]+>", "", cell)).strip())
 
 
 def parse(source) -> "LogReport":
@@ -95,7 +115,7 @@ class LogRead:
     reused_age: Optional[float]      # seconds since the reused read, None for a fresh one
 
 
-def read(session, doc: dict, spec: dict, timeout: float) -> LogRead:
+def read(session, doc: dict, spec: dict, timeout: float, *, lang: str = "") -> LogRead:
     """The log, from the ERP or from this connector's read of the last two minutes when that
     covered at least as much. Raises `report_html.ReportError` as `parse` does."""
     # The report's stops before every read, a reused one too (review 2026-11-18, MUST 2).
@@ -108,15 +128,17 @@ def read(session, doc: dict, spec: dict, timeout: float) -> LogRead:
         raise control.Stopped(stopped)
     kb = spec.get("long1", SERVER_DEFAULT_KB)
     cached = getattr(session, "_server_log_read", None)
-    if cached and cached["kb"] >= kb and _now() - cached["at"] <= REUSE_SECONDS:
+    if (cached and cached.get("lang", "") == lang and cached["kb"] >= kb
+            and _now() - cached["at"] <= REUSE_SECONDS):
         return LogRead(cached["report"], 0.0, cached["kb"],
                        _now() - cached["at"])
-    response = session.run_report(doc["window_class"], doc["repname"], spec, timeout=timeout)
+    options = {"lang": lang} if lang else {}
+    response = session.run_report(doc["window_class"], doc["repname"], spec, timeout=timeout, **options)
     if getattr(response, "status", 200) != 200:
         raise report_html.ReportError("the ERP answered HTTP %d" % response.status)
     report = parse(response.body)
     try:
-        session._server_log_read = {"kb": kb, "at": _now(), "report": report}
+        session._server_log_read = {"kb": kb, "at": _now(), "report": report, "lang": lang}
     except AttributeError:           # a session that takes no attributes simply never reuses
         pass
     return LogRead(report, getattr(response, "seconds", 0.0), kb, None)

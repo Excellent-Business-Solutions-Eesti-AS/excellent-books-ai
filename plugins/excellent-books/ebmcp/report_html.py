@@ -41,12 +41,14 @@ FOOTER_LABELS = {
     "yhteensä", "yhteensa", "ryhmä", "ryhma",         # fi
     "totalt", "gruppe",                               # no / sv
     "итого", "всего", "группа",                       # ru
+    "по группе", "оборот",                            # ru (Trial Balance, 1381)
 }
 SECTION_SEP = " › "
 
 _DATE_LIKE = re.compile(r"^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$")
 _HAS_DIGIT = re.compile(r"\d")
 _LEADING_ZERO = re.compile(r"^-?0\d")
+_POINT_NUMBER = re.compile(r"-?\d+\.\d{1,2}")
 # an amount ends in a decimal separator plus one or two digits; an id never does
 _DECIMAL_TAIL = re.compile(r"[.,]\d{1,2}$")
 
@@ -86,15 +88,18 @@ class Report:
     footer: list
     width: int
     sections: list = field(default_factory=list)   # one section path per data row ("" when none)
-    layout: str = "flat"                            # flat | sectioned | multiline | blocks | empty
+    layout: str = "flat"                            # flat | sectioned | multiline | blocks | ledger | statement | empty
     empty: bool = False
     raw_row_count: int = 0
     block_footers: list = field(default_factory=list)
     block_details_left_out: int = 0                # detail lines under a block's rows, not kept
+    names: Optional[list] = None                   # one per cell, where the widths pair them
 
     def keys(self) -> list:
-        """Header labels as record keys; unlabeled leading columns are named c1, c2, … because a
-        narrow header labels the RIGHTMOST columns (P&L: "Period | Accumulated" over 4 cells)."""
+        """Header labels as record keys. A header narrower than its rows is paired with them by the
+        printed widths; without widths it labels the RIGHTMOST columns and the rest are c1, c2, …"""
+        if self.names:
+            return _unique(self.names)
         labels = list(self.header)
         if len(labels) < self.width:
             labels = ["c%d" % (i + 1) for i in range(self.width - len(labels))] + labels
@@ -103,19 +108,38 @@ class Report:
     def records(self, rows: Optional[Iterable] = None, numeric: Optional[set] = None) -> list:
         """Rows as dicts. Cells that parse as numbers become floats; pass `numeric` (column
         labels) to restrict that to known amount columns."""
-        keys = self.keys()
+        named = self.keys()
+        comma = any(_COMMA_AMOUNT.search(cell) for row in self.rows for cell in row)
         out = []
         for row in (self.rows if rows is None else rows):
+            keys = named
+            if self.names and len(row) < len(named):    # a posting under its transaction
+                keys = ["c%d" % (i + 1) for i in range(len(row))]
             cells = list(row) + [""] * (len(keys) - len(row))
             rec = {}
-            for key, cell in zip(keys, cells):
-                if self.block_footers and key in _BLOCK_COLUMNS:
+            for at, (key, cell) in enumerate(zip(keys, cells)):
+                if self.layout == "statement" and at < 2:
+                    value = None
+                elif (self.block_footers or self.layout == "ledger") and key in _BLOCK_COLUMNS:
+                    value = None
+                # Transaction 2026.10 is not the number 2026.1 (Sol review 2026-12-23).
+                elif (comma or at == 0) and _YEAR_NUMBER.fullmatch(cell.strip()):
+                    value = None
+                # Nor is the item code 1.10 the number 1.1, or 001.50 the number 1.5.
+                elif has_leading_zero(cell.strip()) or (
+                        (comma or at == 0) and _POINT_NUMBER.fullmatch(cell.strip())):
                     value = None
                 elif numeric is not None:
                     value = to_number(cell) if key in numeric else None
                 else:
                     value = to_amount(cell)
                 rec[key] = cell if value is None else value
+            # A row wider than the columns keeps its further cells: a short Payment Journal has the
+            # title block's two columns, and its amounts were dropped here (2026-12-22).
+            for i, cell in enumerate(cells[len(keys):], start=len(keys) + 1):
+                if cell:
+                    value = to_amount(cell) if numeric is None else None
+                    rec["c%d" % i] = cell if value is None else value
             out.append(rec)
         return out
 
@@ -137,7 +161,7 @@ def decode_checked(source) -> str:
     return text
 
 
-def parse_report(source) -> Report:
+def parse_report(source, *, ledger: bool = False, statement: bool = False) -> Report:
     text = decode_checked(source)
 
     lang_match = re.search(r"<lang>(.*?)</lang>", text, flags=re.S)
@@ -148,6 +172,12 @@ def parse_report(source) -> Report:
     blocks = _parse_blocks(trs, raw_rows, lang)
     if blocks is not None:
         return blocks
+    if ledger or statement:
+        printed = [(_percent_widths(tr), row, tr) for tr, row in zip(trs, raw_rows) if any(row)]
+        reader = _parse_statement if statement else _parse_ledger
+        parsed = reader(printed, raw_rows, lang)
+        if parsed is not None:
+            return parsed
     rows = [r for r in raw_rows if any(c for c in r)]
     if not rows:
         return Report("", lang, [], [], [], [], 0, layout="empty", empty=True, raw_row_count=len(raw_rows))
@@ -160,6 +190,17 @@ def parse_report(source) -> Report:
     else:
         header_at = next((i for i in range(first_modal - 1, -1, -1)
                           if len(rows[i]) >= 2 and _looks_like_header(rows[i])), None)
+    if header_at is None and width == 2:
+        # Books prints the title and each filter in two equal halves. A column label can
+        # span several cells, so take the width from the data immediately below the labels.
+        printed = (tr for tr, row in zip(trs, raw_rows) if any(row))
+        labels = next((i for i, tr in enumerate(printed) if _percent_widths(tr) != (50, 50)), None)
+        if (labels and labels + 1 < len(rows) and _looks_like_header(rows[labels])
+                and width < len(rows[labels]) < len(rows[labels + 1])
+                and not _looks_like_header(rows[labels + 1])):
+            header_at = labels
+            width = len(rows[header_at + 1])
+            last_modal = max(i for i, r in enumerate(rows) if len(r) == width)
     if header_at is None:
         # A short run of a report with two-cell sub-lines lets the title block's width win the
         # vote (Activities, Persons for one month, 2026-11-30). Only here, where no header was
@@ -179,32 +220,55 @@ def parse_report(source) -> Report:
             width = len(rows[wider])
             last_modal = next(i for i in range(len(rows) - 1, wider - 1, -1) if len(rows[i]) == width)
 
-    if header_at is None:
+    above = rows[:header_at or 0]
+    labels = next((i for i, r in enumerate(above) if sum(map(bool, r)) >= 3 and _looks_like_header(r)), len(above))
+    if any(sum(map(bool, r)) >= 3 and any(to_amount(c) is not None for c in r) for r in above[labels:]):
+        # A document page (Invoice Status) prints several tables. Column labels with amounts under
+        # them, above this header, are its history with the receipts, not a page title: no one
+        # header fits, so all rows stay.
+        header, meta, body = [], [], rows
+    elif header_at is None:
         header, meta, body = [], rows[:first_modal], rows[first_modal:]
     else:
         header, meta, body = rows[header_at], rows[:header_at], rows[header_at + 1:]
 
-    data, sections, footer = [], [], []
+    data, sections, footer, at = [], [], [], []
     path: list = []
     previous_was_heading = False
     for i, r in enumerate(body, start=len(rows) - len(body)):
         if len(r) == 1:
-            path = path + [r[0]] if previous_was_heading else [r[0]]
+            if r[0].startswith("="):            # a definition's formula line, not a section's name
+                path = path if previous_was_heading else []
+            else:
+                path = path + [r[0]] if previous_was_heading else [r[0]]
             previous_was_heading = True
             continue
         previous_was_heading = False
         trailing_summary = (i > last_modal and len(r) < width
                             and not _HAS_DIGIT.search(next(c for c in r if c))
                             and any(to_number(c) is not None for c in r))
-        if trailing_summary or _is_footer(r):
+        # Invoiceable Orders prints the margin and its percentage before the currency total.
+        margin = (last_modal < i < len(rows) - 1 and len(r) < width and to_amount(r[0]) is not None
+                  and r[-1].endswith("%") and not any(r[1:-1]))
+        if trailing_summary or margin or _is_footer(r):
             footer.append(r)
             continue
         data.append(r)
+        at.append(i)
         sections.append(SECTION_SEP.join(path))
 
+    names = None
+    if header and len(header) < width:
+        printed = [(tr, row) for tr, row in zip(trs, raw_rows) if any(row)]
+        names = _labels_by_position(printed[header_at],
+                                    [p for p in printed[header_at + 1:] if len(p[1]) == width])
+        if names:
+            full = next(tr for tr, row in printed[header_at + 1:] if len(row) == width)
+            edges = list(accumulate(_percent_widths(full), initial=0))
+            data = [_unmerged(printed[i][0], r, edges) for i, r in zip(at, data)]
     title = meta[0][0] if meta and meta[0] and meta[0][0] else ""
     return Report(title, lang, meta, header, data, footer, width, sections,
-                  _layout(data, sections), False, len(raw_rows))
+                  _layout(data, sections), False, len(raw_rows), names=names)
 
 
 def _parse_blocks(trs: list, raw_rows: list, lang: str) -> Optional[Report]:
@@ -260,8 +324,188 @@ def _parse_blocks(trs: list, raw_rows: list, lang: str) -> Optional[Report]:
                   block_details_left_out=left_out)
 
 
+_DATE_CELL = re.compile(r"\d{1,4}([./-])\d{1,2}\1\d{1,4}")
+
+
+def _parse_statement(printed: list, raw_rows: list, lang: str) -> Optional[Report]:
+    """Open invoices share the first two headings with their contact."""
+    at = next((i for i, (w, _, _) in enumerate(printed) if w == (20, 11, 21, 9, 9, 30)), None)
+    if at is None or any(len(w) != len(r) for w, r, _ in printed[at:]):
+        return None
+    header = printed[at][1]
+    data, subtotals = [], []
+    contact = None
+    for widths, row, _ in printed[at + 1:-1]:
+        if contact is None and widths == _BLOCK_HEADING_WIDTHS and row[0]:
+            contact = row
+            start = len(data)
+        elif contact and widths == (25, 25, 50) and len(data) == start:
+            continue    # phone or alias
+        elif contact and widths == (31, 21, 9, 9, 30) and not row[0]:
+            data.append(contact + row[1:])
+        elif contact and widths == (100,) and len(data) > start and to_amount(row[0]) is not None:
+            subtotals.append({"code": contact[0], "name": contact[1], "footer": row})
+            contact = None
+        else:
+            return None
+    widths, total, _ = printed[-1]
+    if contact or not data or widths != (100,) or to_amount(total[0]) is None:
+        return None
+    meta = [r for _, r, _ in printed[:at]]
+    return Report(meta[0][0] if meta else "", lang, meta, header, data, [total], len(header),
+                  layout="statement", raw_row_count=len(raw_rows), block_footers=subtotals)
+
+
+def _parse_ledger(printed: list, raw_rows: list, lang: str) -> Optional[Report]:
+    """Sales and purchase ledgers print the contact above its invoices and payments."""
+    # Sales in currency splits the last contact cell into 21, 0, 21.
+    contacts = {(20, 38, 42): 1, (20, 38, 21, 0, 21): 1, (16, 4, 32, 48): 2, (16, 4, 32, 45, 3): 2}
+    payment = (11, 9, 30, 14, 14, 10, 12)
+    first = next((i for i, (w, r, _) in enumerate(printed) if w in contacts and r[0]), None)
+    if not first or first + 1 == len(printed):
+        return None
+    head, labels, heading = printed[first - 1]
+    invoice, sample, _ = printed[first + 1]
+    if (sample[0] or len(invoice) < 6 or invoice == payment or len(head) < 2
+            or sum(head) != 100 or sum(invoice) != 100
+            or any(len(w) != len(r) for w, r, _ in printed[first - 1:])):
+        return None
+
+    # A payment merges the number and date, but splits cost from the closing balance.
+    body = printed[first:]
+    edges = list(accumulate(invoice, initial=0))
+    if any(w == payment for w, _, _ in body):
+        balance_start = sum(payment[:-1])
+        if edges[-2] < balance_start:
+            edges.insert(-1, balance_start)
+        if not set(accumulate(payment)) <= set(edges):
+            return None
+    data, block_footers, footer = [], [], []
+    after_detail = totals = closed = False
+    for widths, row, tr in body:
+        if widths == (60, 16, 16, 3, 5):
+            totals = True
+        if totals or "%" in row:
+            footer.append(row)
+        elif widths in contacts and row[0]:
+            code, name = row[0], row[contacts[widths]]
+            closed = False
+        elif widths in (invoice, payment) and not row[0]:
+            if closed:      # a subtotal, then an invoice: the contact row between them has a new shape
+                return None
+            if widths == payment:
+                row = _unmerged(tr, row, edges)
+            elif len(edges) == len(row) + 2:
+                row = [*row[:-1], "", row[-1]]
+            if len(row) != len(edges) - 1:
+                return None
+            data.append([code, name, *row[1:], ""])
+            after_detail = True
+            continue
+        elif after_detail and len(row) == 2 and not row[0] and to_amount(row[1]) is None:
+            data[-1][-1] = row[1]
+        else:
+            if any(_DATE_CELL.fullmatch(cell.strip()) for cell in row):     # an invoice in a new shape
+                return None
+            block_footers.append({"code": code, "name": name, "footer": row})
+            closed = closed or bool(row[0]) or len(row) > 2    # an amount alone can stand among the rows
+        after_detail = False
+
+    if not data:
+        return None
+    # The first label belongs to the contact. Number unnamed columns after removing spacers.
+    columns = [i for i, values in enumerate(zip(*data)) if i < 2 or any(values)]
+    filled = [True if i + 1 in columns and i else None for i in range(len(edges) - 1)]
+    names = _match_labels((heading, labels), edges, filled, ledger=True)
+    header = [*_BLOCK_COLUMNS, *names[1:], ""]
+    header = [header[i] or f"c{n}" for n, i in enumerate(columns, 1)]
+    data = [[row[i] for i in columns] for row in data]
+    meta = [r for _, r, _ in printed[:first - 1]]
+    return Report(meta[0][0] if meta else "", lang, meta, header, data, footer, len(header),
+                  layout="ledger", raw_row_count=len(raw_rows), block_footers=block_footers)
+
+
+def _labels_by_position(head: tuple, body: list) -> Optional[list]:
+    """One name per data cell when Books prints fewer labels than cells, or None (cannot tell).
+
+    The widths say where each label and cell stand. A label names the cell under it whose own
+    edge (right for a right-aligned one) is nearest its own, a filled column before an empty one.
+    Rows of two layouts (a transaction and its postings) have no one set of names."""
+    shapes = {_percent_widths(tr) for tr, _ in body}
+    if len(shapes) != 1:
+        return None
+    widths = shapes.pop()
+    if len(widths) != len(body[0][1]) or len(_percent_widths(head[0])) != len(head[1]):
+        return None
+    body = [(_right_aligned(tr), row) for tr, row in body]
+    starts = list(accumulate(widths, initial=0))
+    filled = [next((right[i] for right, row in body if row[i]), None) for i in range(len(widths))]
+    names = _match_labels(head, starts, filled)
+    if names is not None:
+        return [name or "c%d" % (i + 1) for i, name in enumerate(names)]
+
+
+def _match_labels(head, edges, filled, *, ledger=False):
+    """Match printed headings to free cells. None in filled marks a column with no values."""
+    names = [""] * len(filled)
+    bounds = list(accumulate(_percent_widths(head[0]), initial=0))
+    labels = list(zip(bounds, bounds[1:], _right_aligned(head[0]), head[1]))
+    if ledger:
+        # Skip the contact label. The rightmost balance heading wins over a merged cost cell.
+        labels = sorted(labels[1:], key=lambda x: -x[1] if x[2] else x[0])
+    for start, end, right, label in labels:
+        if not label:
+            continue
+        choices = []
+        for i, alignment in enumerate(filled):
+            overlap = min(edges[i + 1], end) - max(edges[i], start)
+            if names[i] or overlap <= 0:
+                continue
+            if ledger:
+                if alignment is None:
+                    continue
+                distance = abs(edges[i + 1] - end) if right else -overlap
+            else:
+                at_right = right if alignment is None else alignment
+                distance = abs(edges[i + at_right] - (end if right else start))
+            choices.append((alignment is None, distance, i))
+        if not choices:
+            if ledger:
+                continue
+            return None
+        choices.sort()
+        # A contact heading spanning two invoice cells equally names neither (purchase aged).
+        if ledger and len(choices) > 1 and choices[0][1] == choices[1][1]:
+            continue
+        names[choices[0][2]] = label
+    return names
+
+
+def _unmerged(tr: str, row: list, edges: list) -> list:
+    """A row that only merges cells of the full layout, spread over it again; any other as it is.
+    One that starts with another cell is a total or a posting, never an amount of the column."""
+    own = list(accumulate(_percent_widths(tr), initial=0))
+    if (len(set(own)) != len(row) + 1 or len(own) >= len(edges) or own[1] != edges[1]
+            or not set(own) <= set(edges)):
+        return row
+    spread = [""] * (len(edges) - 1)
+    for start, end, right, cell in zip(own, own[1:], _right_aligned(tr), row):
+        spread[edges.index(end) - 1 if right else edges.index(start)] = cell
+    return spread
+
+
+def _right_aligned(tr: str) -> list:
+    return [bool(re.search(r"""align\s*=\s*["']?right""", td, re.I))
+            for td in re.findall(r"<t[dh]\b.*?(?=<t[dh]\b|</tr>|$)", tr, flags=re.S | re.I)]
+
+
 def _percent_widths(tr: str) -> tuple:
     return tuple(map(int, _WIDTH_PERCENT.findall(tr)))
+
+
+# A printed transaction number of a fiscal year, and an amount that shows the decimal sign is a comma.
+_YEAR_NUMBER = re.compile(r"(?:19|20)\d\d\.\d+")
+_COMMA_AMOUNT = re.compile(r"\d,\d\d\s*$")
 
 
 def to_amount(text) -> Optional[float]:

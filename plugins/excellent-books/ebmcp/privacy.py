@@ -97,8 +97,12 @@ TOKEN_REFUSAL = (
 # service's Key; HAppSettingsVc: apps' Key/Value settings, where an app keeps its own API token.
 # 1.0.48 (Kaupo, 2026-12-09): FunctionUsageVc, CUServiceVc and CUServiceEnabVc carry a `Key` beside
 # `App` (licence and service enabling); none of them is in the Books 1377 menus (all commented out).
+# 1.0.76 (2026-12-24): card gateway accounts, transactions and settings, PayPal's API signature, and stored web
+# requests with their Authorization header.
 SERVER_SECRET_REGISTERS = frozenset({"ASPControllersBlock", "NexmoCredBlock", "HAppSettingsVc",
-                                     "FunctionUsageVc", "CUServiceVc", "CUServiceEnabVc"})
+                                     "FunctionUsageVc", "CUServiceVc", "CUServiceEnabVc",
+                                     "CCAccountIDVc", "CCTXVc", "CreditCardParmVc", "PaypalBlock",
+                                     "WebRequestVc"})
 
 SERVER_SECRET_REFUSAL = (
     "This MCP does not read this register. It holds server, licence or integration settings with keys "
@@ -376,7 +380,10 @@ NOTICE = ("May contain personal data. The user accepted GDPR responsibility for 
 
 def hosted_gdpr_text(language: str) -> str:
     """The hosted GDPR text shown at sign-in in this page language; English where none exists."""
-    return _HOSTED_ET if language == "et" else _gdpr_by_mode["hosted"]
+    from . import page_texts
+
+    return page_texts.translated(page_texts.language_or_default(language), "hosted.gdpr",
+                                 (_gdpr_by_mode["hosted"], _HOSTED_ET))
 
 
 def gdpr_text(mode: str, language: str = "en") -> str:
@@ -385,8 +392,11 @@ def gdpr_text(mode: str, language: str = "en") -> str:
         from . import apps
 
         return apps.text("gdpr", language)
-    if mode == "hosted" and language == "et":
-        return _HOSTED_ET
+    if mode == "hosted":
+        from . import page_texts
+
+        if page_texts.language_choice(language):
+            return hosted_gdpr_text(language)
     if language != "en":
         raise ValueError(f"no {language!r} GDPR text for connector mode {mode!r}")
     try:
@@ -473,7 +483,7 @@ PEOPLE_REPORTS = frozenset({
 PEOPLE_FIELDS = frozenset(name.casefold() for name in (
     "Person", "ClientContact", "ContactPerson", "eMail", "Phone", "PhoneNo", "Mobile", "BirthDate",
     "Birthday", "BirthPlace", "BirthCountry", "Ethnicity", "IDCode", "FirstName", "LastName",
-    "Participant"))
+    "Participant", "contact_name"))     # contact_name: the preview of a new document
 _PEOPLE_REGISTERS = {name.casefold() for name in PEOPLE_REGISTERS}
 
 
@@ -603,7 +613,10 @@ _CARD_FIELD_PATTERN = r"\A(?:CreditCard(?:2|Nr|Number|CVV)?|NewCreditCardNr|BkCa
 # (tests/test_secrets.py, opus review 10-04): the registers where it IS a secret are refused whole
 # (SERVER_SECRET_REGISTERS). Whole name only; never a sort key (as below).
 _BARE_KEY_PATTERN = r"\AKeyAuth\Z"
-_SECRET_NAME = re.compile(_SECRET_REGISTER_NAME.pattern + "|" + _CARD_FIELD_PATTERN + "|" +
+# 1.0.76: numbered and underscored keys, "...PW", login tickets and card stripe data. On the 1381 listing this adds
+# only fields of the card gateways, HTS login tickets and OPTBlock's MicroTKey1-4.
+_NUMBERED_KEY_PATTERN = r"_key$|\A(?:merchant|microt)?key_?\d\Z|(?<=[a-z])pw\Z|seccred|loginticket|\Atrack[12]\Z"
+_SECRET_NAME = re.compile(_SECRET_REGISTER_NAME.pattern + "|" + _CARD_FIELD_PATTERN + "|" + _NUMBERED_KEY_PATTERN + "|" +
                           _BARE_KEY_PATTERN, re.I)
 # The same without the "...Key" ending, for a SORT key: HansaWorld names its indexes that way
 # (CDKey, MainKey; 45 registers have no other, exchange rates among them), and refusing them left
@@ -685,6 +698,13 @@ def _key_shaped(value) -> bool:
     if value is None:
         return True
     return isinstance(value, str) and (not value.strip() or bool(_KEY_LINE.fullmatch(value.strip())))
+
+
+def may_hold_a_key_line(rows: list) -> bool:
+    """Some cell of a page can be a full line of a key's body, whose marker may be in a row that
+    was not read."""
+    return any(isinstance(cell, str) and len(cell.strip()) >= 40 and _key_shaped(cell)
+               for row in rows for cell in row.values())
 
 
 def _split_key_cells(cells: list) -> tuple:

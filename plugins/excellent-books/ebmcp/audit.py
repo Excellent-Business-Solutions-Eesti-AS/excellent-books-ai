@@ -38,7 +38,7 @@ MAX_BYTES = 5 * 1024 * 1024
 BACKUP_COUNT = 3
 RETENTION_DAYS = 90
 
-# The whole control. Every one of these is a count, an identifier, a timing or an outcome —
+# General fields. Every one of these is a count, an identifier, a timing or an outcome —
 # never a name, a description, a price or a quantity per item. Adding to this list is a decision
 # to record more about a customer, and `tests/test_audit.py` makes somebody mean it.
 FIELDS = (
@@ -68,6 +68,15 @@ FIELDS = (
     "stage",       # begin | end for a hosted write
     "operation",   # the approved envelope's operation: create | update | approve | batch
 )
+
+
+def attachment_fields(tool: str, facts: dict) -> dict:
+    """Additional allowlist shared with usage. Only non-negative counts on apply lines."""
+    if tool not in ("apply_record_change", "apply_approved"):
+        return {}
+    from .write_outcome import ATTACHMENT_OUTCOMES
+    fields = ("attach_kb", *("attach_" + bucket for bucket in ATTACHMENT_OUTCOMES))
+    return {key: facts[key] for key in fields if type(facts.get(key)) is int and facts[key] >= 0}
 
 
 class Unavailable(Exception):
@@ -176,6 +185,7 @@ class AuditLog:
             if value is None:
                 continue
             record[field] = value if isinstance(value, (str, int, float, bool)) else str(value)
+        record.update(attachment_fields(tool, facts))
         from . import privacy
         record = privacy.mask_private_keys(record)[0]
         line = (json.dumps(record, ensure_ascii=False, default=str) + "\n").encode("utf-8")
@@ -312,6 +322,7 @@ def record(tool: str, **facts) -> None:
         for key in ("created", "updated", "lines", "ms", "stock_moved"):
             if type(facts.get(key)) in (int, bool):
                 captured[key] = facts[key]
+        captured.update(attachment_fields(tool, facts))
         reason = facts.get("reason")
         # Our own short codes only ("not_found_after_create", "http_503"): a sentence could
         # quote Books, so it is dropped (opus review of 45f, N2).

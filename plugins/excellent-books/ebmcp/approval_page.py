@@ -4,7 +4,10 @@ The bootstrap capability is exchanged once for an instance- and page-bound cooki
 Cookies alone are insufficient: POST also requires this page's CSRF token and the
 exact Origin. This boundary assumes no hostile process controls the user's browser.
 """
+from base64 import b64encode
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from hashlib import sha256
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import contextvars
@@ -18,10 +21,11 @@ import time
 import unicodedata
 from urllib.parse import parse_qs
 
-from . import config, page_texts, preview_texts, privacy, write_outcome
-from .approval import (ApprovalError, ConnectionChanged, Declined, Expired, Finished, InProgress,
+from . import attachments, config, page_texts, preview_texts, privacy, write_outcome
+from .approval import (ApprovalError, AttachmentError, AttachmentsBusy, ConnectionChanged, Declined,
+                       Expired, Finished, InProgress, UploadReservation,
                        NotApproved, OwnerUnknown, UnfinishedWriteCheckRequired, UnfinishedWriteUnavailable,
-                       plan_register)
+                       page_slots, plan_register)
 from .fonts import FONT_CSS
 
 # Words the connector itself writes into a preview (company/person, stocked item, new record) are
@@ -52,6 +56,7 @@ RESULT_GRACE_SECONDS = 5
 ENDED_GRACE_SECONDS = 120
 _IDLE_POLL_SECONDS = 1
 _BODY_LIMIT = 4096
+MULTIPART_LIMIT = attachments.MAX_PLAN_BYTES + 1024 * 1024
 # What a refused request may still send, in bytes and seconds, before its socket closes (finish).
 _DRAIN_BYTES = 65536
 _DRAIN_SECONDS = 1
@@ -73,6 +78,117 @@ _POST_ACTIONS = {"p": ("approve", "decline", "decline-all"),
                  "s": ("save", "options", "forget")}
 # Settings expire after inactivity on either clock.
 CONSENT_PAGE_SECONDS = 1800
+
+
+def is_multipart(types):
+    return len(types) == 1 and types[0].partition(";")[0].strip().lower() == "multipart/form-data"
+
+
+def read_multipart(content_type, body):
+    """Only browser form-data. Keep binary parts in memory without MIME decoding or disk spooling."""
+    boundary = re.fullmatch(r'\s*boundary=(?:"([^"]+)"|([^;\s]+))\s*',
+                            content_type.partition(";")[2], re.I)
+    if not boundary:
+        raise ValueError
+    value = boundary[1] or boundary[2]
+    if not re.fullmatch(r"[a-zA-Z0-9'()+_,./:=?-]{1,70}", value):
+        raise ValueError
+    marker = b"--" + value.encode("ascii")
+    delimiter = re.compile(rb"\r\n" + re.escape(marker) + rb"(?=\r\n|--(?:\r\n)?\Z)")
+    if not body.startswith(marker + b"\r\n"):
+        raise ValueError
+    pos = len(marker) + 2
+    fields, files = {}, {}
+    while True:
+        end = body.find(b"\r\n\r\n", pos, pos + _BODY_LIMIT)
+        if end == -1:
+            raise ValueError
+        header = body[pos:end].decode("utf-8")
+        part = re.fullmatch(
+            r'Content-Disposition:\s*form-data; *name="([^"\r\n]+)"'
+            r'(?:; *filename="([^"\r\n]*)")?(?:\r\nContent-Type: *[^\r\n]+)?', header, re.I)
+        if not part:
+            raise ValueError
+        name, filename = part.groups()
+        start = end + 4
+        match = delimiter.search(body, start)
+        if not match:
+            raise ValueError
+        end = match.start()
+        if filename is None:
+            if name in fields or len(fields) >= 5 or end - start > _BODY_LIMIT:
+                raise ValueError
+            fields[name] = body[start:end].decode("utf-8")
+        else:
+            if not filename or not re.fullmatch(r"file_[0-9]", name):
+                raise ValueError
+            slot = int(name[5:])
+            if slot in files or len(files) >= attachments.MAX_FILES:
+                raise ValueError
+            filename = filename.replace("%22", '"').replace("%0D", "\r").replace("%0A", "\n")
+            part_data = memoryview(body)[start:end]
+            # At the 50 MB limit the form headers leave no room for a second full copy.
+            data = (part_data.toreadonly() if len(body) > attachments.MAX_PLAN_BYTES else bytes(part_data))
+            files[slot] = attachments.AttachedFile(filename, data).picked()
+        pos = match.end()
+        if body.startswith(b"--", pos):
+            return fields, files
+        pos += 2
+
+
+_PICKER_SCRIPT = r"""
+const inputs = [...document.querySelectorAll('input[type=file]')];
+const approve = document.querySelector('button.approve');
+let submitting = false;
+const limit = document.getElementById('attachment-limit');
+const utf8 = new TextEncoder();
+// Match attachments.books_name. A UTF-8 byte limit also bounds the character count.
+function storedName(name) {
+    name = name.replace(/%22/g, '"').replace(/%0[DA]/g, '');
+    name = name.split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f-\x9f]/g, '').replace(/[":*?|'&<>]/g, '_');
+    if (utf8.encode(name).length <= 100) return name;
+    const chars = Array.from(name);
+    const dot = chars.lastIndexOf('.');
+    const hasExt = dot > 0 && chars.slice(0, dot).some(c => c !== '.');
+    const ext = hasExt ? chars.slice(dot, dot + 16).join('') : '';
+    let remaining = 100 - utf8.encode(ext).length;
+    let stem = '';
+    for (const c of hasExt ? chars.slice(0, dot) : chars) {
+        remaining -= utf8.encode(c).length;
+        if (remaining < 0) break;
+        stem += c;
+    }
+    return stem + ext;
+}
+function showPicks() {
+    let total = 0;
+    for (const input of inputs) {
+        const file = input.files[0];
+        if (file) total += file.size;
+        const kb = file && file.size ? Math.max(1, Math.floor((file.size + 16) / 1024)) : 0;
+        input.nextElementSibling.textContent = file ? storedName(file.name) + ' (' + kb + ' KB)' : '';
+    }
+    const overLimit = total > Number(limit.dataset.remaining);
+    limit.hidden = !overLimit;
+    approve.disabled = submitting || overLimit ||
+        inputs.some(input => !input.files.length || !input.files[0].size);
+}
+approve.form.addEventListener('submit', event => {
+    if (approve.disabled) {
+        event.preventDefault();
+        return;
+    }
+    submitting = true;
+    approve.disabled = true;
+});
+for (const input of inputs) input.addEventListener('change', showPicks);
+showPicks();
+"""
+_PICKER_HASH = b64encode(sha256(_PICKER_SCRIPT.encode()).digest()).decode("ascii")
+
+
+def picker_csp(csp):
+    return csp + f"; script-src 'sha256-{_PICKER_HASH}'"
 
 
 def _text(value):
@@ -120,6 +236,7 @@ class _Page:
     cookie: str
     csrf: str
     active: bool = True
+    approved_post: bytes | None = None  # Read-only redirect for an identical field-only click.
     seen: tuple = (0.0, 0.0)        # (monotonic, wall) of the last request (settings)
     # Settings pages only (settings_page.py): the page language, the forms drawn (each form's own
     # token -> the settings revision, consent text and connection it was drawn for; Astra review
@@ -282,7 +399,14 @@ class PageServer:
     def _language(self, language):
         """A page language the texts have, else the default. The pages follow the browser's
         Accept-Language, as the hosted ones (Sol review of 14fbad6, MUST-FIX)."""
+        if hasattr(self.texts, "language_or_default"):
+            return self.texts.language_or_default(language)
         return language if language in self.texts.TEXTS else self.texts.DEFAULT_LANGUAGE
+
+    def _page_copy(self, language):
+        if hasattr(self.texts, "page_copy"):
+            return self.texts.page_copy(language)
+        return self.texts.TEXTS[language]
 
     def settings_bootstrap_url(self):
         """A one-time address for the plugin's settings page; only the launcher sees it."""
@@ -326,7 +450,7 @@ class PageServer:
     def _render(self, plan=None, page_id=None, authority=None, message=None, language=None,
                 *, query_language=None):
         language = self._language(plan_page_language(plan, query_language, language))
-        copy = self.texts.TEXTS[language]
+        copy = self._page_copy(language)
         if plan is None:
             return render_message(message, language=language, copy=copy, local=True)
         csrf = None
@@ -617,12 +741,66 @@ def plan_target(plan, language):
     target, _, number = plan.envelope.target.partition(" ")
     if not register or target.casefold() != register.casefold():
         return plan.envelope.target
-    name = preview_texts.record_type(register, {}, language)
+    try:
+        preview = json.loads(plan.envelope.preview)
+    except ValueError:
+        preview = None
+    name = preview_texts.record_type(register, preview if isinstance(preview, dict) else {}, language)
     return f"{name} {number}" if number and number != "(new)" else name
 
 
 def plan_action(plan, language):
     return preview_texts.value(None, "action", plan.envelope.operation, language, connector=True)
+
+
+_TOOL_NAME = re.compile(r"\b(?:find_records|describe_register|show_documents|find_report|run_report|"
+                        r"product_help|plan_goods_receipt|plan_items|plan_contacts|plan_record_change|"
+                        r"apply_approved|sign_out|open_settings)\b")
+
+
+def _result_text(text):
+    """Keep Books' reason when the tool advice follows it after a comma."""
+    parts = []
+    for sentence in re.split(r"(?<=[.!?])(?<!e\.g\.)\s+", text):
+        if tool := _TOOL_NAME.search(sentence):
+            reason = sentence[:tool.start()].rpartition(", ")[0]
+            if not parts and reason:
+                parts.append(reason + ".")
+        else:
+            parts.append(sentence)
+    return " ".join(parts)
+
+
+def reason_texts():
+    """Only the sentences left after removing tool advice are shown on the page."""
+    for kind, table in (("general", write_outcome.BOOKS_REFUSALS), ("field", write_outcome.FIELD_REFUSALS),
+                        ("header", write_outcome.HEADER_REFUSALS), ("named", write_outcome.NAMED_FIELD)):
+        for key, text in table.items():
+            name = ".".join(key) if isinstance(key, tuple) else key
+            if shown := _result_text(text.replace("%s", "{field}")):
+                yield f"reason.{kind}.{name}", shown
+
+
+def _reason(code, text, language):
+    if language not in page_texts.TRANSLATIONS:
+        return text
+    shown = _result_text(text)
+    # A single Books error code can have explanations for several fields.
+    parts = []
+    for key, template in reason_texts():
+        if key.split(".")[2] != code or key not in page_texts.TRANSLATIONS[language]:
+            continue
+        pattern = re.escape(template).replace(re.escape("{field}"), r"(?P<field>[A-Za-z][A-Za-z0-9_]{0,40})")
+        for match in re.finditer(pattern, shown):
+            parts.append((match.start(), match.end(),
+                          page_texts.translated(language, key, (template, template)).format(**match.groupdict())))
+    result = ""
+    pos = 0
+    for start, end, value in sorted(parts, key=lambda part: (part[0], -part[1])):
+        if start >= pos:
+            result += shown[pos:start] + value
+            pos = end
+    return result + shown[pos:]
 
 
 def render_outcome(outcome, register, language, copy, *, local=False, message=None, record_id=None):
@@ -638,27 +816,33 @@ def render_outcome(outcome, register, language, copy, *, local=False, message=No
     if (outcome.get("status") == write_outcome.REFUSED
             and outcome.get("proof") == write_outcome.MESSAGE_PROOF):
         if outcome.get("http_status") in (403, 405):
-            sentences.append(page_texts.ACCESS_REFUSED_ET if language == "et" else write_outcome.ACCESS_REFUSED)
+            sentences.append(page_texts.translated(language, "outcome.access",
+                                                   (write_outcome.ACCESS_REFUSED, page_texts.ACCESS_REFUSED_ET)))
         elif register == "QTVc":
-            sentences.append(page_texts.QUOTATION_UPDATE_REFUSED_ET if language == "et" else outcome.get("note"))
+            sentences.append(page_texts.translated(language, "outcome.quotation",
+                                                   (outcome.get("note"), page_texts.QUOTATION_UPDATE_REFUSED_ET)))
     evidence = preview_texts.write_result(outcome, register, language, person=True)
     if fields := evidence.get("not_saved"):
         names = [f'{copy["line"]} {row["line"]} {row["field"]}' if "line" in row else row["field"]
                  for row in fields]
         sentences.append(", ".join(names))
     if fields := evidence.get("changed_after_write"):
-        sentences.append(write_outcome.CHANGED_AFTER_WRITE % ", ".join(fields))
-    parts.extend(f"<p>{_text(sentence)}</p>" for sentence in sentences if sentence)
-    if explanations := evidence.get("erp_explanations"):
-        parts.append(_value(explanations))
+        template = write_outcome.CHANGED_AFTER_WRITE.replace("%s", "{fields}")
+        sentences.append(page_texts.translated(language, "outcome.changed", (template, template))
+                         .format(fields=", ".join(fields)))
+    for code, reason in (evidence.get("erp_explanations") or {}).items():
+        sentences.append(_reason(code, reason or code, language))
+    for text in sentences:
+        if text and (shown := _result_text(text)):
+            parts.append(f"<p>{_text(shown)}</p>")
     return "".join(parts) + (_LOCAL_END if local else "</body></html>")
 
 
 def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None, queued=(),
-                refresh=None, who=(), blocked=None, decline_all=None, hosted=False, unfinished=None,
+                refresh=None, who=(), valid_for="", blocked=None, decline_all=None, hosted=False, unfinished=None,
                 company="", query_language=None):
     language = page_texts.language_or_default(language)
-    copy = page_texts.TEXTS[language] if copy is None else copy
+    copy = page_texts.page_copy(language) if copy is None else copy
     if plan.state == "done" and plan.outcome is not None:
         return render_outcome(plan.outcome, plan_register(plan), language, copy, local=not hosted,
                               message=message, record_id=plan.payload.get("record_id"))
@@ -690,15 +874,9 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
                          f'{_text(copy["unfinished_checked"])}</label>')
         parts.append("</section>")
     envelope = plan.envelope
-    parts.append("<dl>")
-    for label in ("server", "company", "books_user"):
-        parts.append(f'<dt>{_text(copy[label])}</dt><dd>{_text(getattr(envelope, label))}</dd>')
-    for label, value in (("operation", plan_action(plan, language)),
-                         ("target", plan_target(plan, language))):
-        parts.append(f'<dt>{_text(copy[label])}</dt><dd>{_text(value)}</dd>')
-    for label, value in who:
-        parts.append(f'<dt>{_text(copy[label])}</dt><dd>{_text(value)}</dd>')
-    parts.extend(["</dl>", f'<h2>{_text(copy["fields"])}</h2>'])
+    if valid_for:
+        parts.append(f"<p>{_text(valid_for)}</p>")
+    parts.append(f'<h2>{_text(copy["fields"])}</h2>')
     # A private key can appear in an ordinary text field, too.
     register = None if envelope.kind == "record_change" else plan_register(plan)
     parts.extend(_preview(privacy.mask_key_text(envelope.preview)[0], copy, register=register,
@@ -706,6 +884,15 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
                           kind=envelope.kind, hide_secrets=hosted, pending=plan.state == "pending"))
     if _changes_existing_record(envelope):
         parts.append(f'<p class="race">{_text(copy["race_gap"])}</p>')
+    target = "chat_record" if language == "et" and not _changes_existing_record(envelope) else "target"
+    parts.append("<dl>")
+    for label, value in (("operation", plan_action(plan, language)),
+                         (target, plan_target(plan, language)),
+                         ("server", envelope.server), ("company", envelope.company),
+                         ("books_user", envelope.books_user), *who):
+        if value is not None and value != "":
+            parts.append(f'<dt>{_text(copy[label])}</dt><dd>{_text(value)}</dd>')
+    parts.append("</dl>")
     if csrf is not None and plan.state == "pending":
         path = escape(path)
         query = escape(language_query(query_language))
@@ -713,9 +900,22 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
         form_class = ' class="needs-ack"' if show_ack else ""
         form_id = ' id="approval-form"' if check_unfinished else ""
         default_action = "approve" if blocked is None else "decline"
-        parts.append(f'<form{form_class}{form_id} method="post" action="{path}/{default_action}{query}">'
-                     f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
-                     f'<input type="hidden" name="digest" value="{envelope.digest()}">')
+        picks = page_slots(plan) if blocked is None else []
+        encoding = ' enctype="multipart/form-data"' if picks else ""
+        hidden = (f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
+                  f'<input type="hidden" name="digest" value="{envelope.digest()}">')
+        parts.append(f'<form{form_class}{form_id} method="post"{encoding} '
+                     f'action="{path}/{default_action}{query}">{hidden}')
+        if picks:
+            hints = json.loads(envelope.preview)["attachments"]
+            remaining = attachments.MAX_PLAN_BYTES - sum(s["size"] or 0 for s in plan.payload["attach"])
+            parts.append(f'<p id="attachment-limit" role="alert" data-remaining="{remaining}" hidden>'
+                         f'{_text(copy["attachments_limit"])}</p>')
+            for i in picks:
+                hint = privacy.mask_key_text(hints[i]["file_name"])[0]
+                parts.append(f'<p><label>{_text(hint)} '
+                             f'<input type="file" name="file_{i}" required style="max-width:100%">'
+                             '<output style="display:block;overflow-wrap:anywhere"></output></label></p>')
         if check_unfinished:
             parts.append(f'<input type="hidden" name="unfinished_marker" '
                          f'value="{_text(unfinished.token)}">')
@@ -738,9 +938,16 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
                 parts.append(f'<button type="submit" class="approve-disabled" disabled>'
                              f'{_text(copy[label])}</button>')
                 button_class += " approve-enabled"
-            parts.append(f'<button type="submit" class="{button_class}" '
+            extra = ""
+            if picks:
+                extra = " disabled" if action == "approve" else ' form="decline-form"'
+            parts.append(f'<button type="submit" class="{button_class}"{extra} '
                          f'formaction="{path}/{action}{query}">{_text(copy[label])}</button>')
         parts.append("</div></form>")
+        if picks:
+            # Declining must neither require nor upload a file.
+            parts.append(f'<form id="decline-form" method="post" action="{path}/decline{query}">'
+                         f'{hidden}</form><script>{_PICKER_SCRIPT}</script>')
     if decline_all is not None:
         parts.append(_decline_all_form(*decline_all, copy))
     if not hosted:
@@ -785,14 +992,18 @@ def _value(value, depth=0):
             return ""
         if depth > 4:
             return f"<pre>{_text(json.dumps(value, ensure_ascii=False))}</pre>"
-        rows = "".join(f"<tr><th>{_text(k)}</th><td>{_value(v, depth + 1)}</td></tr>"
-                       for k, v in value.items())
-        return f'<table class="pairs">{rows}</table>'
+        rows = "".join(f'<tr><th scope="row">{_text(k)}</th><td>{cell}</td></tr>'
+                       for k, v in value.items() if (cell := _value(v, depth + 1)))
+        return f'<table class="pairs">{rows}</table>' if rows else _text(json.dumps(value, ensure_ascii=False))
     if isinstance(value, list):
         if all(not isinstance(v, (dict, list)) for v in value):
             return ", ".join(_scalar(v) for v in value)
         return "".join(_value(v, depth + 1) for v in value)
     return _scalar(value)
+
+
+def _blank(language):
+    return page_texts.translated(language, "preview.blank")
 
 
 def _field_table(fields, copy, register=None, language="en"):
@@ -804,19 +1015,29 @@ def _field_table(fields, copy, register=None, language="en"):
     rows = []
     names = preview_texts.labels(register, (f["field"] for f in fields), language)
     for f, (field, caption) in zip(fields, names):
-        cells = "".join(f"<td>{_value(_shown(register, field, f.get(h, ''), language))}</td>"
-                        for h in heads[1:])
-        rows.append(f"<tr><td>{_value(caption)}</td>{cells}</tr>")
+        values = [_value(_shown(register, field, f.get(h, ""), language)) for h in heads[1:]]
         rest = {k: v for k, v in f.items() if k not in heads}
+        if changed:
+            cells = "".join(f"<td>{value}</td>" for value in values)
+            rows.append(f"<tr><td>{_value(caption)}</td>{cells}</tr>")
+        else:
+            # A blank value is sent as well, and can switch off what Books would fill in itself.
+            cell = values[0] or _value(rest) or _blank(language)
+            rows.append(f'<tr><th scope="row">{_value(caption)}</th><td>{cell}</td></tr>')
+            if not values[0]:
+                continue
         if rest:
             rows.append(f'<tr><td colspan="{len(heads)}">{_value(rest)}</td></tr>')
     head = "".join(f"<th>{_text(copy['col_' + h])}</th>" for h in heads)
     return f'<table class="fields"><tr>{head}</tr>{"".join(rows)}</table>'
 
 
-def _preview_pairs(data, register, language, *, copy=None, batch=None):
+def _preview_pairs(data, register, language, *, copy=None, batch=None, blanks=False):
+    """One row per value. `blanks`: the fields go to Books as they are, so an empty one is shown."""
     rows = []
     for field, caption in preview_texts.labels(register, data, language):
+        if field in ("matched_on", "vendor_matched_on"):    # for the AI, as in the chat preview
+            continue
         item = data[field]
         record_list = ((batch is not None and field in (batch, "refused", "already"))
                        or (register == "PUVc" and field == "already_received"))
@@ -829,11 +1050,27 @@ def _preview_pairs(data, register, language, *, copy=None, batch=None):
             cell = "<ul>" + "".join(f"<li>{_text(code)}</li>" for code in item) + "</ul>"
         else:
             cell = _value(_shown(register, field, item, language))
-        rows.append(f"<tr><th>{_text(caption)}</th><td>{cell}</td></tr>")
+        if cell := cell or (_blank(language) if blanks and item == "" else ""):
+            rows.append(f'<tr><th scope="row">{_text(caption)}</th><td>{cell}</td></tr>')
     return f'<table class="pairs">{"".join(rows)}</table>' if rows else ""
 
 
-def _lines(lines, copy, register, language):
+def _named_fields(data):
+    fields = data.get("fields", ())
+    if not (data.get("contact_name") or data.get("item_name")):
+        return fields
+    names = {"CustCode": "contact_name", "VECode": "contact_name", "CUCode": "contact_name",
+             "ArtCode": "item_name"}
+    shown = []
+    for field in fields:
+        shown.append(field)
+        key = names.get(field["field"])
+        if name := data.get(key):
+            shown.append({"field": key, "value": name})
+    return shown
+
+
+def _lines(lines, copy, register, language, item_names, *, blanks=False):
     parts = []
     for number, line in enumerate(lines, 1):
         if not isinstance(line, dict):
@@ -846,7 +1083,9 @@ def _lines(lines, copy, register, language):
         if "fields" in line:
             parts.append(_field_table(line["fields"], copy, register, language))
         flat = {k: v for k, v in line.items() if k not in ("line", "new_line", "fields", "line_now")}
-        parts.append(_preview_pairs(flat, register, language))
+        parts.append(_preview_pairs(flat, register, language, blanks=blanks))
+        if name := item_names.get(str(line.get("line", number))):
+            parts.append(_preview_pairs({"item_name": name}, register, language))
         if isinstance(line.get("line_now"), dict) and line["line_now"]:
             now = _preview_pairs(line["line_now"], register, language)
             parts.append(f'<details class="line-now"><summary>{_text(copy["line_now"])}</summary>'
@@ -924,8 +1163,7 @@ def _preview(text, copy, *, register=None, language="en", kind="", hide_secrets=
 
 
 def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_secrets=False, pending=True):
-    """The stored preview as tables and blocks (design 3.4 step 4). Every key is shown, escaped:
-    the person approves what they can read."""
+    """Render the stored preview as escaped tables and blocks, omitting empty values and internal keys."""
     try:
         data = json.loads(text)
     except ValueError:
@@ -934,22 +1172,31 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
         return [f"<pre>{_text(text)}</pre>"]
     if hide_secrets:
         data = _public_preview(data, data.get("register", ""))
+    # The pending note includes the attachment summary. Approved pages omit that note.
+    picked = (not pending and any(item["route"] == "page" and item["kb"] is not None
+                                  for item in data.get("attachments", ())))
+    summary = preview_texts._attachment_summary(data, language) if picked else None
     data = preview_texts.project(data, language)
     register = register or data.get("register")
     parts, details, document = [], {}, None
     has_register = isinstance(register, str) and bool(register)
     if has_register:
         record_type = preview_texts.record_type(register, data, language)
-        parts.append(f'<table class="pairs"><tr><th>{_text(copy["record_type"])}</th>'
+        parts.append(f'<table class="pairs"><tr><th scope="row">{_text(copy["record_type"])}</th>'
                      f'<td>{_value(record_type)}</td></tr></table>')
     for key, value in data.items():
-        if key == "status" or key in _WARNINGS or key in _NOTES or (key == "register" and has_register):
+        if (key in ("status", "contact_name", "item_name", "item_names", "correlation")
+                or key in _WARNINGS or key in _NOTES
+                or (key == "register" and has_register)):
             continue
         if key == "fields":
-            parts.append(_field_table(value, copy, register, language))
+            parts.append(_field_table(_named_fields(data), copy, register, language))
         elif key == "lines" and isinstance(value, list) and value:
             parts.append(f'<h2>{_text(copy["lines"])}</h2>')
-            parts.extend(_lines(value, copy, register, language))
+            parts.extend(_lines(value, copy, register, language, data.get("item_names", {}),
+                                blanks=kind == "record_change"))
+        elif key == "price_note":
+            parts.append(f"<p>{_value(value)}</p>")
         elif key == "document_now" and (drawn := _document_now(value, copy, register, language)) is not None:
             document = drawn
         else:
@@ -974,6 +1221,8 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
                 parts.append(f"<p>{_value(warning)}</p>")
         parts.append("</section>")
     notes = [data[k] for k in _NOTES if data.get(k) and (pending or k != "note")]
+    if summary:
+        notes.append(summary)
     if notes:
         parts.append('<section class="confirm">'
                      + "".join(f"<p>{_value(n)}</p>" for n in notes) + "</section>")
@@ -1125,11 +1374,16 @@ def _pure_approval(envelope, data) -> bool:
 
 
 def chat_confirmation(envelope, register, language, *, company="", for_approval=True):
-    return _with_connector_names(envelope.kind in _CONNECTOR_KINDS, _chat_confirmation_text,
-                                 envelope, register, language, company=company, for_approval=for_approval)
+    def text(item_names):
+        return _with_connector_names(envelope.kind in _CONNECTOR_KINDS, _chat_confirmation_text, envelope, register,
+                                     language, company=company, for_approval=for_approval, item_names=item_names)
+
+    full = text(True)
+    # A long document keeps its summary: the item names give way first (the page shows them).
+    return text(False) if full and len(full) > 2900 else full
 
 
-def _chat_confirmation_text(envelope, register, language, *, company, for_approval):
+def _chat_confirmation_text(envelope, register, language, *, company, for_approval, item_names):
     """Summarise the stored preview and identify the existing document being approved."""
     try:
         data = json.loads(envelope.preview)
@@ -1142,7 +1396,7 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
         return None
 
     language = page_texts.language_or_default(language)
-    copy = page_texts.TEXTS[language]
+    copy = page_texts.page_copy(language)
     display = preview_texts.project(data, language)
     parts = []
     if company:
@@ -1169,7 +1423,7 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
     elif envelope.kind == "record_change":
         record = data.get("record_id") or copy["chat_new_record"]
         parts.append(f"{copy['chat_record']}: {_chat_value(record)}")
-        parts.extend(_chat_fields(display.get("fields", ()), register, language))
+        parts.extend(_chat_fields(_named_fields(display), register, language))
         if envelope.operation == "approve" or envelope.needs_ack:
             # Chat approval requires an existing record identified by the summary and changing
             # only its approval fields. The browser page shows the whole record for the rest.
@@ -1193,6 +1447,12 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
                        and (envelope.kind != "goods_receipt"
                             or (key != "matched_on" and value not in (None, "")))}
             parts.extend(_chat_pairs(details, register, language))
+            if item_names and (name := data.get("item_names", {}).get(str(line.get("line", number)))):
+                parts.extend(_chat_pairs({"item_name": name}, register, language))
+        if "rows_total" in data:
+            parts.extend(_chat_pairs({"rows_total": data["rows_total"]}, register, language))
+        elif "price_note" in display:
+            parts.append(_chat_value(display["price_note"]))
     if _changes_existing_record(envelope):
         parts.append(copy["race_gap"])
     if note := display.get("note"):
@@ -1208,13 +1468,16 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
         for entry in refused:
             parts.extend(_chat_pairs(entry, register, language))
     if confirm := display.get("confirm"):
-        parts.append(f"{copy['warning']}: {_chat_value(confirm)}")
+        label = "note" if envelope.kind == "goods_receipt" else "warning"
+        parts.append(f"{copy[label]}: {_chat_value(confirm)}")
     if envelope.needs_ack:
         parts.append(copy["chat_warning" + _ack_kind(envelope)])
     return "\n".join(parts)
 
 
 class _Handler(BaseHTTPRequestHandler):
+    _upload = None
+
     # HTTP/1.0 closes each response, including refused bodies we deliberately do not read.
     def log_message(self, format, *args):
         pass
@@ -1267,6 +1530,12 @@ class _Handler(BaseHTTPRequestHandler):
                                   query_language=self._approval_query_language())
 
     def _respond(self, status, body=None, *, cookie=None, location=None, csp=None, message="error"):
+        # A retry can arrive as soon as the client receives this response.
+        upload = getattr(self, "_upload", None)
+        if upload is not None:
+            upload.release()
+        if csp is None and body and _PICKER_SCRIPT in body:
+            csp = picker_csp(_LOCAL_CSP)
         body = (body if body is not None else self.owner._render(
             message=message, language=self._language())).encode("utf-8")
         self.send_response(status)
@@ -1344,7 +1613,7 @@ class _Handler(BaseHTTPRequestHandler):
         query_language = self._approval_query_language()
         language = self.owner._language(plan_page_language(plan, query_language, self._language()))
         self._respond(code, render_message(
-            message, language=language, copy=self.owner.texts.TEXTS[language], local=True,
+            message, language=language, copy=self.owner._page_copy(language), local=True,
             refresh=f"1;url=/p/{page_id}{language_query(query_language)}" if progress else None))
 
     def _shown_now(self, page_id, authority, plan, consent_needed=True):
@@ -1429,7 +1698,10 @@ class _Handler(BaseHTTPRequestHandler):
         if length < 0 or self.headers.get("Transfer-Encoding") is not None:
             self._respond(400)
             return
-        if length > _BODY_LIMIT:
+        types = self.headers.get_all("Content-Type", [])
+        multipart = is_multipart(types) and self.path.startswith("/p/") and (
+            self.path.partition("?")[0].endswith("/approve"))
+        if length > (MULTIPART_LIMIT if multipart else _BODY_LIMIT):
             self._respond(413)
             return
         path = self.path.partition("?")[0] if self.path.startswith("/p/") else self.path
@@ -1437,6 +1709,35 @@ class _Handler(BaseHTTPRequestHandler):
         if len(parts) != 4 or parts[3] not in _POST_ACTIONS.get(parts[1], ()):
             self._respond(404)
             return
+        with (UploadReservation() if multipart else nullcontext()) as self._upload:
+            self._post_form(parts, types, length, multipart)
+
+    def _post_form(self, parts, types, length, multipart):
+        files = {}
+        if multipart:
+            with self.owner._lock:
+                authority = self._authority("p", parts[2])
+                if authority is None:
+                    self._respond(403)
+                    return
+                plan = self.owner.store.get(authority.target)
+                if plan is not None and plan.state in ("expired", "declined"):
+                    self._result(parts[2], authority, plan)
+                    return
+                if not authority.csrf or plan is None or plan.state != "pending":
+                    self._respond(403)
+                    return
+                if not page_slots(plan):
+                    self._respond(400)
+                    return
+                try:
+                    self.owner.store.reserve_upload(self._upload, length)
+                except AttachmentsBusy as exc:
+                    plan = self.owner.store.get(authority.target)
+                    self._respond(503, self.owner._render(
+                        message=exc.message, language=plan_page_language(
+                            plan, self._approval_query_language(), self._language())))
+                    return
         try:
             raw = self.rfile.read(length)
             if len(raw) != length:
@@ -1444,8 +1745,13 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             # The settings Save form has two fields per company. Its body is already bounded.
             limit = None if parts[1] == "s" and parts[3] == "save" else 32
-            form = parse_qs(raw.decode("utf-8"), keep_blank_values=True,
-                            errors="strict", max_num_fields=limit)
+            if multipart:
+                fields, files = read_multipart(types[0], raw)
+                form = {k: [v] for k, v in fields.items()}
+                del raw
+            else:
+                form = parse_qs(raw.decode("utf-8"), keep_blank_values=True,
+                                errors="strict", max_num_fields=limit)
         except (UnicodeError, ValueError):
             self._respond(400)
             return
@@ -1458,6 +1764,10 @@ class _Handler(BaseHTTPRequestHandler):
             route, page_id, action = parts[1:]
             authority = self._authority(route, page_id)
             csrf = form.get("csrf", [])
+            if (authority is not None and action == "approve" and not multipart
+                    and authority.approved_post == sha256(raw).digest()):
+                self._respond(303, location=f"/p/{page_id}")
+                return
             # An emptied token (approval authority ended) matches nothing, not even "".
             if (authority is None or not authority.csrf or len(csrf) != 1
                     or not _equal(csrf[0], authority.csrf)):
@@ -1469,6 +1779,11 @@ class _Handler(BaseHTTPRequestHandler):
                 # executing pages are read-only, including the dangerous decline-all action.
                 if plan is not None and plan.state in ("approved", "executing"):
                     authority.csrf = ""
+                    if (action == "approve" and not plan.payload.get("attach")
+                            and form.get("digest") == [plan.envelope.digest()]):
+                        authority.approved_post = sha256(raw).digest()
+                        self._respond(303, location=f"/p/{page_id}")
+                        return
                     self._respond(403)
                 else:
                     self._result(page_id, authority, plan, status=404 if plan is None else None)
@@ -1490,8 +1805,10 @@ class _Handler(BaseHTTPRequestHandler):
                     marker = form.get("unfinished_marker", [])
                     checked = form.get("unfinished_checked") == ["1"] and len(marker) == 1
                     self.owner.store.approve(plan.plan_id, digest[0] if len(digest) == 1 else "",
-                                             acknowledged,
+                                             acknowledged, files=files, reservation=self._upload,
                                              unfinished_marker=marker[0] if checked else None)
+                    if not plan.payload.get("attach"):
+                        authority.approved_post = sha256(raw).digest()
                 elif action == "decline":
                     self.owner.store.decline(plan.plan_id)
                 else:
@@ -1521,6 +1838,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             except UnfinishedWriteUnavailable:
                 self._respond(409, self._render_plan(plan, page_id, authority, "unfinished_unavailable"))
+                return
+            except AttachmentError as exc:
+                status = 503 if isinstance(exc, AttachmentsBusy) else 400
+                self._respond(status, self._render_plan(plan, page_id, authority, exc.message))
                 return
             except ApprovalError:
                 self._respond(409, self._render_plan(plan, message="error"))

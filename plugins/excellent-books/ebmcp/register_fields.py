@@ -55,10 +55,11 @@ PACKED = "M4PackedMatrix"   # a data type, never translated
 _memory: dict = {}          # (server, version) -> (registers or None, when, background only)
 _crashed: set = set()       # local (server, version) whose connection this report closed
 _hosted_memory = WeakKeyDictionary()  # per-session failures and lists without a known build
-_hosted_success: dict[tuple[str, str], tuple] = {}  # same entries as _memory
+_hosted_success = erp_fields._HostedListings()  # same entries as _memory
 _refresh_lock = threading.Lock()
 _attempts: dict[tuple, float] = {}
 REFRESH_INTERVAL = 600
+_STANDARD = object()        # session entry from the signed listing, never a customer report
 _CRASHED = object()         # a listing that reset the connection, scoped to its hosted session
 
 _TITLE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?: \(.*\))?$")
@@ -72,6 +73,7 @@ MIN_CACHED_REGISTERS = 1500
 
 
 SEARCH_LIMIT = 25
+ORDER_CALCULATED = ("ToInvoice", "ToInvoiceSum")
 # English words for the registers people ask about most (find_records' list and the documents),
 # because titles come in the Books user's language: "contacts" found only ContactSyncVc on an
 # Estonian Books (live claude.ai test 2026-12-02). Searched beside the code and title.
@@ -106,6 +108,7 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
     note = ("This is the standard listing: fields your company added are not in it."
             if standard else "Read from your Excellent Books, including fields your company added.")
     register = str(register or "").strip()
+    words = str(search or "").casefold().split()
     if register:
         if privacy.is_hr(register=register):
             return privacy.hr_refusal(register=register)
@@ -124,33 +127,44 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
                            if standard else "this Excellent Books' field listing") +
                            ". Check the spelling, or search by a word from its title with search=."}
 
-        def fields(names, types):
-            return [{"name": name, "type": types.get(name, "")} for name in names
-                    if not privacy.is_secret_field(name, register=register)]
+        from . import preview_texts
 
-        header = fields(entry.get("header", ()), entry.get("types") or {})
-        lines = fields(entry.get("lines", ()), entry.get("line_types") or {})
-        result = {"register": register, "title": entry.get("title", register),
-                  "header": header, "lines": lines, "source": source, "note": note}
         held = remote_catalog.loaded()
         catalogue = held.registers.get(register, {}) if held else {}
         item_lines = catalogue.get("item_lines") or {}
+
+        def matches(name, labels):
+            if not words:
+                return True
+            text = " ".join((name, str(labels.get(name, "")), preview_texts.label(register, name, "en"),
+                             preview_texts.label(register, name, "et"))).casefold()
+            return all(word in text for word in words)
+
+        def fields(names, types, labels):
+            return {name: types.get(name, "") for name in names
+                    if not privacy.is_secret_field(name, register=register) and matches(name, labels)}
+
+        header = fields(entry.get("header", ()), entry.get("types") or {}, catalogue.get("fields") or {})
+        line_labels = {**(catalogue.get("line_fields") or {}), **item_lines}
+        lines = fields(entry.get("lines", ()), entry.get("line_types") or {}, line_labels)
+        if register == "ORVc":
+            lines.update({name: "calculated by the connector" for name in ORDER_CALCULATED
+                          if matches(name, line_labels)})
+        result = {"register": register, "title": entry.get("title", register),
+                  "header": header, "lines": lines, "source": source, "note": note}
         types = dict(entry.get("types") or {}, **(entry.get("line_types") or {}))
-        readable_lines = [f for f in lines if f["name"] not in set(entry.get("header") or ())
-                          and PACKED not in str(types.get(f["name"]) or "")]
-        if readable_lines and not catalogue:
+        line_only = lines.keys() - set(entry.get("header") or ())
+        if not catalogue and any(PACKED not in str(types.get(name) or "") for name in line_only):
             result["note"] += (" Naming a line field in find_records `fields` or `where` reads "
                                "one row per line.")
         if item_lines:
-            line_only = {f["name"] for f in lines} - set(entry.get("header") or ()) \
-                - set(catalogue.get("fields") or {})
+            line_only -= set(catalogue.get("fields") or {})
             available = {name: desc for name, desc in item_lines.items() if name in line_only}
             if available:
                 result["item_lines"] = available
                 result["note"] += (" Naming an item_lines field in find_records reads invoice "
                                    "lines, one row per line.")
         return result
-    words = str(search or "").casefold().split()
     if not words:
         return {"error": "invalid_arguments",
                 "why": "Give register= (a code such as IVVc) or search= (a word from its title)."}
@@ -332,8 +346,9 @@ def _build_marker(version) -> Path:
     """Hosted mode's restart guard, kept on purpose by Claude over Task 43's per-grant memory: the
     listing that reset one customer's Books is refused on that BUILD for every hosted caller, after
     any restart or redeploy, until the file is deleted. It names no server, company or user
-    (Task 39 review S2: in memory only, a redeploy ran the crashing listing again). Refusing the
-    listing costs only checked field names: registers are then read unchecked."""
+    (Task 39 review S2: in memory only, a redeploy ran the crashing listing again). Hosted changes
+    can still check names against the signed standard listing for this exact build. Without
+    it, plan_record_change cannot check field names. Reads stay unchecked."""
     folder = CACHE_DIR if CACHE_DIR is not None else config.data_dir() / ".cache" / "register-fields"
     slug = re.sub(r"[^A-Za-z0-9.]+", "-", str(version)).strip("-") or "unknown"
     return folder / ("build-%s.crashed" % slug)
@@ -414,7 +429,7 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
         return None
     allowed = erp_fields.allowed(session, doc)
     if allowed is None or not set(SPEC) <= set(allowed):
-        return None
+        return erp_fields.listing_failure(session)
     # Asked again right before the dispatch: a stop may have arrived with the field list.
     if control.report_dispatch(doc) or reports.crash_refusal(doc, session):
         return None
@@ -429,15 +444,15 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
     except Exception as exc:    # a timeout, an error envelope, a version change, a dropped line
         erp_fields._raise_a_stop(exc)   # the REST-API-off refusal too (Task 22 gate round 2)
         if erp_fields._is_timeout(exc):
-            return erp_fields._TIMED_OUT
+            return erp_fields._failure(exc)
         if looks_like_a_crash(exc):
             if again:
                 return _CRASHED
             reports._remember_hosted_crash(doc, session)
             if config.mode() == "hosted":
-                return _CRASHED
+                return erp_fields._ListingFailure(exc, ConnectionError, blocked=True)
             _remember_crash(server, getattr(session, "system_version", None))
-        return None
+        return erp_fields._failure(exc)
 
 
 def customer_registers(session, *, retry=False) -> Optional[dict]:
@@ -456,21 +471,33 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
     use_signed = not local and isinstance(session, MyStandardSession) and not session.reports_allowed()
     version = getattr(session, "system_version", None)
     key = (server, version)
+    marked = _build_marker(version).exists()
+    if marked and not local and isinstance(session, MyStandardSession) and version:
+        # The call that lost the connection must still report the reset.
+        failure = listing_failure(session)
+        if failure and failure.blocked:
+            return None
+        use_signed = True
     if use_signed:
         # Keep the signed standard fields in the session's memory for held(), separate from
         # the customer-specific report results shared with other hosted sessions.
         registers = remote_catalog.register_fields(version)
-        memory[key] = (registers, time.time(), False)
+        memory[key] = (registers, time.time(), _STANDARD)
         return registers
+    # Reports were enabled again or the build marker was removed.
+    if not local and key in memory and memory[key][2] is _STANDARD:
+        del memory[key]
     if local and (key in _crashed or _has_crash_marker(server, version)):
         return None
-    if _build_marker(version).exists():
+    if marked:
         return None             # this build's listing reset a Books server once
     if erp_fields._use_cached(memory, key, session, customer_registers, retry, RETRY_AFTER):
         return held(session)
     shared_key = erp_fields._shared_key(session, version) if not local else None
-    if key not in memory and shared_key in _hosted_success:
-        return _hosted_success[shared_key][0]
+    if shared_key is not None and key not in memory:
+        cached = _hosted_success.get(shared_key)
+        if cached is not None:
+            return cached[0]
     registers = _read_disk(_cache_file(server, version)) if local and version else None
     when = None
     if registers is not None:
@@ -483,8 +510,8 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
         # A re-login inside the fetch can reveal a new build: the list is that build's.
         version = getattr(session, "system_version", None) or version
         key = (server, version)
-        if registers is _CRASHED:
-            memory[key] = (_CRASHED, time.time(), False)
+        if registers is _CRASHED or isinstance(registers, erp_fields._ListingFailure):
+            memory[key] = (registers, time.time(), False)
             return None
         if local and version and _is_disk_cacheable(registers):
             _write_disk(_cache_file(server, version), version, registers)
@@ -549,22 +576,29 @@ def held(session) -> Optional[dict]:
     memory = erp_fields._memory_for(session, _memory, _hosted_memory)
     if key in memory:
         registers = memory[key][0]
-        return None if registers is _CRASHED else registers
+        return None if registers is _CRASHED or isinstance(registers, erp_fields._ListingFailure) else registers
     if memory is not _memory:
         cached = _hosted_success.get(erp_fields._shared_key(session, key[1]))
         return cached[0] if cached else None
     return None
 
 
+def listing_failure(session):
+    return erp_fields.listing_failure(session, _hosted_memory)
+
+
 def _standard_only(session) -> bool:
-    """A hosted MyStandard session that may not run reports holds the signed STANDARD listing,
-    not the customer's own: it lacks fields the customer added (review 2026-11-26)."""
+    """A hosted MyStandard session with reports off or a marked build uses standard
+    fields only. These lack fields the customer added."""
     from .erp import MyStandardSession
 
     if config.mode() != "hosted" or not isinstance(session, MyStandardSession):
         return False
     try:
-        return not session.reports_allowed()
+        if not session.reports_allowed():
+            return True
+        version = getattr(session, "system_version", None)
+        return bool(version and _build_marker(version).exists() and held(session) is not None)
     except Exception:       # a failed re-login: treat as standard, so reads stay unchecked
         return True
 
@@ -572,9 +606,9 @@ def _standard_only(session) -> bool:
 def declared_for_read(session, register: str) -> Optional[dict]:
     """declared() for a READ check. The signed standard listing checks writes only: reads on it
     stay unchecked, exactly as with no listing (a customer-added field must still be readable)."""
-    if _standard_only(session):
-        return None
-    return declared(session, register)
+    # Discovery can find a newly published standard listing after an earlier miss.
+    entry = declared(session, register)
+    return None if _standard_only(session) else entry
 
 
 def declared(session, register: str, fetch: bool = True) -> Optional[dict]:

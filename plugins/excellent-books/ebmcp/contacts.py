@@ -87,13 +87,26 @@ def _check_registration_number(contact: dict, kind) -> None:
 def _check_fields(contact: dict) -> None:
     unknown = sorted(set(contact) - ALLOWED.keys() - {"type", "role"})
     if unknown:
-        raise ContactError("This connector does not set %s on a contact. "
-                           "Enter that information in Excellent Books."
-                           % ", ".join(repr(key) for key in unknown))
+        names = ", ".join(unknown)
+        if any(key.replace("_", "").casefold() in changes.CONTACT_PERSON_FIELDS
+               or key == "personal_code" for key in unknown):
+            raise ContactError(changes.CONTACT_FIELD_REFUSAL % names)
+        raise ContactError(f"plan_contacts does not take {names}. Create the contact first, "
+                           f"then set {names} with plan_record_change on CUVc.")
     _check_registration_number(contact, KINDS.get(_clean(contact.get("type")).casefold()))
 
 
-def build_fields(contact: dict) -> list:
+def next_free_code(codes: set) -> str:
+    # Stay in the contact number band. Long numeric codes can be personal IDs.
+    numeric = [int(c) for c in codes if c.isdigit()]
+    band = [n for n in numeric if 10000 <= n <= 99999] or [n for n in numeric if n < 10000]
+    free = max(band) + 1 if band else 1000
+    while str(free) in codes:
+        free += 1
+    return str(free)
+
+
+def build_fields(contact: dict, *, reserved=None) -> list:
     """The `set_field.` pairs, in order, or a refusal naming what was wrong.
 
     `Code` goes first deliberately: the ERP validates after each parameter, so the record's
@@ -115,7 +128,8 @@ def build_fields(contact: dict) -> list:
 
     code, name = _clean(contact.get("code")), _clean(contact.get("name"))
     if not code:
-        raise ContactError("A contact needs a code. Propose one and let the person confirm it.")
+        example = f", for example {next_free_code(reserved)}" if reserved is not None else ""
+        raise ContactError(f"A contact needs a code{example}. Ask the person to confirm the code.")
     if not name:
         raise ContactError("A contact needs a name.")
 
@@ -304,7 +318,7 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
             summary = {"code": code, "role": role, "name": _clean(record.get("Name"))}
             wanted = {flag: "1"}
         else:
-            pairs = build_fields(contact)
+            pairs = build_fields(contact, reserved=reserved)
             if code in reserved:
                 refused.append({"code": code, "why": preview_texts.message("contact_exists")})
                 continue

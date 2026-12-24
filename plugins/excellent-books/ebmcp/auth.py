@@ -47,6 +47,7 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
+from .attachments import MAX_PLAN_BYTES
 from . import apps, config
 
 if TYPE_CHECKING:
@@ -56,6 +57,8 @@ logger = logging.getLogger("ebmcp.auth")
 
 DEFAULT_ISSUER = "https://booksmcp.excellent.ee"
 DEFAULT_SCOPES = ["user"]          # used by the provider in Task 5; matches the siblings
+GEMINI_ORIGIN = "https://vertexaisearch.cloud.google.com"
+GEMINI_REDIRECT = GEMINI_ORIGIN + "/oauth-redirect"
 OIDC_KEYS = ("OIDC_TENANT_ID", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET")
 TOKEN_PREFIX = "ebmcp_"
 
@@ -131,6 +134,69 @@ class LoopbackOnly:
             await send({"type": "http.response.body", "body": self._BODY})
             return
         await self.app(scope, receive, send)
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+class BodyLimit:
+    """ASGI cap on request bodies (Kaupo, 2026-12-21): 51 MiB on the approval page (files),
+    2 MiB everywhere else. Apache's LimitRequestBody did not stop a 52 MB body behind ProxyPass.
+    A declared length over the cap is refused before the app runs; a body without one is counted."""
+
+    LIMIT = 2 * 1024 * 1024
+    APPROVE_LIMIT = MAX_PLAN_BYTES + 1024 * 1024        # = approval_page.MULTIPART_LIMIT
+
+    def __init__(self, app):
+        self.app = app
+
+    @staticmethod
+    async def _refuse(send, status: int) -> None:
+        body = b"Request body too large." if status == 413 else b"Bad Content-Length."
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"text/plain; charset=utf-8"),
+                                (b"content-length", str(len(body)).encode("ascii")),
+                                (b"connection", b"close")]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        limit = self.APPROVE_LIMIT if path == "/approve" or path.startswith("/approve/") else self.LIMIT
+        for name, value in scope.get("headers", ()):
+            if name.lower() == b"content-length":
+                if not value.isdigit():
+                    await self._refuse(send, 400)
+                    return
+                if len(value) > 12 or int(value) > limit:
+                    await self._refuse(send, 413)
+                    return
+        received = 0
+        started = False
+
+        async def counted_receive():
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    raise _BodyTooLarge()
+            return message
+
+        async def tracked_send(message):
+            nonlocal started
+            if message.get("type") == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, tracked_send)
+        except _BodyTooLarge:
+            if not started:
+                await self._refuse(send, 413)
 
 
 OPEN_BIND_REFUSAL = ("EBMCP_ALLOW_OPEN runs the connector without a sign-in, so it may listen only "
@@ -300,10 +366,21 @@ class BooksAuthCode(AuthorizationCode):
 _GRANT_ROWS = (("auth_codes", "ac_json"), ("access_tokens", "at_json"),
                ("refresh_tokens", "rt_json"))
 _PENDING_TTL = 600
+_MAX_PENDING = 2000
+_MAX_PENDING_BYTES = 4096
+MAX_STATE = 2048  # ChatGPT sent up to 769 characters (live log, 2026-12-04)
 _MAX_CLIENTS = 5000
 
 
 class ClientCapacityError(ValueError):
+    pass
+
+
+class PendingTooLarge(ValueError):
+    pass
+
+
+class ClientRemoved(ValueError):
     pass
 
 
@@ -335,6 +412,9 @@ class OAuthStore:
                 BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS clients(
                     client_id TEXT PRIMARY KEY, info_json TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS gemini_clients(
+                    client_id TEXT PRIMARY KEY NOT NULL, name TEXT UNIQUE NOT NULL,
+                    created_at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending(
                     entra_state TEXT PRIMARY KEY, data_json TEXT NOT NULL,
                     created_at INTEGER NOT NULL);
@@ -387,7 +467,9 @@ class OAuthStore:
         evicted; registration is refused only when every other client holds one. An unfinished
         sign-in costs an attacker no login, so it must not protect a client (opus review of
         16ae919: 200 of them locked registration and pushed colleagues' clients out)."""
-        excess = c.execute("SELECT COUNT(*) FROM clients").fetchone()[0] - _MAX_CLIENTS
+        # Only public registrations consume capacity or qualify for eviction.
+        public = "client_id NOT IN (SELECT client_id FROM gemini_clients)"
+        excess = c.execute(f"SELECT COUNT(*) FROM clients WHERE {public}").fetchone()[0] - _MAX_CLIENTS
         if excess <= 0:
             return
         granted = " UNION ALL ".join(
@@ -396,7 +478,7 @@ class OAuthStore:
         pending = "SELECT json_extract(data_json, '$.client_id') FROM pending"
         deleted = c.execute(f"""
             DELETE FROM clients WHERE client_id IN (
-                SELECT client_id FROM clients WHERE client_id != ?
+                SELECT client_id FROM clients WHERE client_id != ? AND {public}
                 AND client_id NOT IN (SELECT id FROM ({granted}) AS g WHERE id IS NOT NULL)
                 ORDER BY (client_id IN ({pending})) ASC, rowid
                 LIMIT ?
@@ -426,14 +508,31 @@ class OAuthStore:
         return (OAuthClientInformationFull.model_validate_json(row["info_json"])
                 if row else None)
 
+    @staticmethod
+    def _gemini_client(c: sqlite3.Connection, client_id: str) -> bool:
+        return c.execute("SELECT 1 FROM gemini_clients WHERE client_id=?", (client_id,)).fetchone() is not None
+
     # --- pending Entra logins (one-shot, TTL) ---
+    @staticmethod
+    def _cap_pending(c: sqlite3.Connection) -> None:
+        excess = c.execute("SELECT COUNT(*) FROM pending").fetchone()[0] - _MAX_PENDING
+        if excess > 0:
+            c.execute("DELETE FROM pending WHERE rowid IN ("
+                      "SELECT rowid FROM pending ORDER BY created_at, rowid LIMIT ?)", (excess,))
+
     def save_pending(self, entra_state: str, data: dict, created_at: int | None = None) -> None:
+        payload = json.dumps(data)
+        if len(payload.encode("utf-8")) > _MAX_PENDING_BYTES:
+            raise PendingTooLarge("The authorization request is too large.")
         ts = int(time.time()) if created_at is None else created_at
         with self._conn(write=True) as c:
+            if data.get("redirect_uri") == GEMINI_REDIRECT and not self._gemini_client(c, data["client_id"]):
+                raise ClientRemoved("The Gemini client is no longer active.")
             c.execute(
                 "INSERT OR REPLACE INTO pending(entra_state, data_json, created_at) "
                 "VALUES(?,?,?)",
-                (entra_state, json.dumps(data), ts))
+                (entra_state, payload, ts))
+            self._cap_pending(c)
 
     def get_pending(self, state: str) -> dict | None:
         with self._conn() as c:
@@ -456,6 +555,9 @@ class OAuthStore:
     # --- authorization codes (one-shot) ---
     def save_auth_code(self, ac: BooksAuthCode) -> None:
         with self._conn(write=True) as c:
+            # Removal can race the gap between consuming the sign-in and issuing the code.
+            if str(ac.redirect_uri) == GEMINI_REDIRECT and not self._gemini_client(c, ac.client_id):
+                raise ValueError("The Gemini client is no longer active.")
             c.execute(
                 "INSERT OR REPLACE INTO auth_codes(code, ac_json) VALUES(?,?)",
                 (_h(ac.code), ac.model_dump_json(exclude={"code"})))
@@ -743,13 +845,23 @@ class BooksOAuthProvider(
     def _session_end(self, login_at: int) -> int:
         return login_at + self.cfg.max_session_days * 86400
 
+    def _save_authorization(self, state: str, params: AuthorizationParams, data: dict) -> None:
+        if params.state is not None and len(params.state) > MAX_STATE:
+            raise AuthorizeError("invalid_request", "The state exceeds %d characters." % MAX_STATE)
+        if not 43 <= len(params.code_challenge) <= 128:
+            raise AuthorizeError("invalid_request", "The code challenge must be 43 to 128 characters.")
+        try:
+            self.store.save_pending(state, data)
+        except (PendingTooLarge, ClientRemoved) as exc:
+            raise AuthorizeError("invalid_request", str(exc)) from None
+
     # --- /authorize: stash the pending request, send the user to Entra ---
     async def authorize(
         self, client: OAuthClientInformationFull, params: AuthorizationParams
     ) -> str:
         entra_state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
-        self.store.save_pending(entra_state, {
+        self._save_authorization(entra_state, params, {
             "nonce": nonce,
             "client_id": client.client_id,
             "redirect_uri": str(params.redirect_uri),
@@ -951,13 +1063,18 @@ class HostedProvider(BooksOAuthProvider):
         if params.resource is not None and params.resource != self.cfg.resource_url:
             raise AuthorizeError("invalid_request", "The requested resource is not this server.")
         redirect_uri = str(params.redirect_uri)
-        if ((redirect_uri not in self.cfg.redirect_uris or redirect_uri == COPILOT_REDIRECT_BASE)
+        if redirect_uri == GEMINI_REDIRECT:
+            with self.store._conn() as c:
+                marked = self.store._gemini_client(c, client.client_id)
+            if not marked:
+                raise AuthorizeError("invalid_request", "The redirect URI is not allowed.")
+        elif ((redirect_uri not in self.cfg.redirect_uris or redirect_uri == COPILOT_REDIRECT_BASE)
                 and not loopback_redirect(redirect_uri)
                 and not chatgpt_app_redirect(redirect_uri, self.cfg.redirect_uris)
                 and not copilot_redirect(redirect_uri, self.cfg.redirect_uris)):
             raise AuthorizeError("invalid_request", "The redirect URI is no longer allowed.")
         state = secrets.token_urlsafe(32)
-        self.store.save_pending(state, {
+        self._save_authorization(state, params, {
             "client_id": client.client_id,
             "redirect_uri": redirect_uri,
             "redirect_uri_provided_explicitly": params.redirect_uri_provided_explicitly,
@@ -987,8 +1104,11 @@ class HostedProvider(BooksOAuthProvider):
             )
             if not renewed.rowcount:
                 return False
-            c.execute("INSERT INTO pending(entra_state, data_json, created_at) VALUES(?,?,?)",
-                      (key, json.dumps({**form, "state": state}), now))
+            c.execute("INSERT INTO pending(entra_state, data_json, created_at) "
+                      "SELECT ?, json_set(?, '$.client_id', json_extract(data_json, '$.client_id')), ? "
+                      "FROM pending WHERE entra_state=?",
+                      (key, json.dumps({**form, "state": state}), now, state))
+            self.store._cap_pending(c)
         return True
 
     def take_signin(self, sid_state: str, browser: str) -> dict | None:
@@ -1001,15 +1121,20 @@ class HostedProvider(BooksOAuthProvider):
         return None
 
     def books_client_name(self, state: str) -> str:
+        return self.books_client(state)[0]
+
+    def books_client(self, state: str) -> tuple[str, bool]:
+        """Display name and whether the validated callback needs Google's form-action origin."""
         # The AI app as it registered itself, for display only.
         from .hosted import CLIENT_NAME_CHARS
         pending = self.store.get_pending(state)
         client_id = pending.get("client_id") if pending else None
         if pending and copilot_redirect(pending.get("redirect_uri"), self.cfg.redirect_uris):
-            return "Microsoft Copilot Studio"       # it registers as "Credential Manager"
+            return "Microsoft Copilot Studio", False       # it registers as "Credential Manager"
         client = self.store.get_client(client_id) if client_id else None
         name = getattr(client, "client_name", None)
-        return name[:CLIENT_NAME_CHARS] if isinstance(name, str) else ""
+        return (name[:CLIENT_NAME_CHARS] if isinstance(name, str) else "",
+                pending is not None and pending.get("redirect_uri") == GEMINI_REDIRECT)
 
     def complete_books_login(self, state: str, connection: BooksConnection) -> str:
         pending = self.store.pop_pending(state)

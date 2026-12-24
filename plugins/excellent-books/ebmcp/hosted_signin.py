@@ -21,13 +21,15 @@ from pydantic import AnyHttpUrl
 from mcp.server.auth.handlers.authorize import AuthorizationHandler
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import HTMLResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import approval_page, auth, config, consent, control, erp, hosted, hosted_approve
 from . import hosted_store, page_texts, privacy, settings_page, standardid
 
+AUTHORIZE_PER_ADDRESS = 60
+AUTHORIZE_WINDOW = 600
 HOST_FAILURES = 100
-LOGIN_SUCCESSES = 20
+LOGIN_SUCCESSES = 100
 MAX_COMPANY_ROWS = 20
 _FAILURE_WINDOW = 15 * 60
 _SUCCESS_WINDOW = 60 * 60
@@ -175,14 +177,20 @@ class _Form:
     writes: bool = False
     approve_in_chat: bool = False
     client_name: str = ""
+    gemini: bool = False
 
 
 def _render(path: str, headers: dict[str, str], language: str, form: _Form | None = None,
             message: str = "", status: int = 200, retry: int = 0, writing: bool = False,
             failed_company: str | None = None) -> HTMLResponse:
     copy = page_texts.hosted_copy(language)
+    shared = page_texts.signin_copy(language)
     intro = ""
     if form is not None:
+        if form.gemini:
+            policy = headers["Content-Security-Policy"].replace(
+                "form-action 'self'", f"form-action 'self' {auth.GEMINI_ORIGIN}")
+            headers = {**headers, "Content-Security-Policy": policy}
         intro = copy["signin_intro"] + " " + copy["signin_client"].format(
             client=form.client_name or copy["signin_client_unnamed"])
     # A retry form on the callback URL must also withhold that URL on same-origin requests.
@@ -194,12 +202,12 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
     if message:
         text = copy[message]
         if message == "signin_company_invalid":
-            text = settings_page._copy(language)["company_invalid"]
+            text = shared["company_invalid"]
         if failed_company is not None:
             text = text.format(company=failed_company)
         html.append(f'<p id="msg" role="alert" tabindex="-1" class="status">{escape(text)}</p>')
     if form is not None:
-        company_copy = {**settings_page._copy(language),
+        company_copy = {**shared,
                         "company_hint": copy["signin_company_hint"],
                         "company_add": copy["signin_company_add"],
                         "company_remove": copy["signin_company_remove"]}
@@ -241,7 +249,7 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
                         f'aria-describedby="writes-help"> {escape(copy["signin_writes_tick"])}</label>'
                         # Share the Connect page's write-switch help (claims.ONE_SWITCH).
                         f'<span class="hint" id="writes-help">'
-                        f'{escape(settings_page._copy(language)["writes_help"])}</span></p>'
+                        f'{escape(shared["writes_help"])}</span></p>'
                         '<div id="chat-approval"><label class="tick">'
                         '<input type="checkbox" name="approve_in_chat" value="yes" '
                         f'aria-describedby="chat-approval-help"{chat_checked}> '
@@ -249,7 +257,8 @@ def _render(path: str, headers: dict[str, str], language: str, form: _Form | Non
                         '<div id="chat-approval-help" tabindex="0" role="region" '
                         f'aria-label="{chat_label}">{escape(copy["signin_chat_help"])}</div></div>')
             notice = page_texts.hosted_text("hosted_audit_notice", language)
-            marked = ' lang="en"' if language not in page_texts.HOSTED_TEXTS else ""
+            fallback = language in page_texts.TRANSLATIONS and notice == page_texts.hosted_text("hosted_audit_notice")
+            marked = ' lang="en"' if fallback else ""
             html.append(f'<p{marked}>{escape(notice)}</p></fieldset>')
         html.append(f'<button class="primary" type="submit">{escape(copy["signin_submit"])}</button>')
         html.append(f'<p class="hint">{escape(copy["signin_stay"])}</p></form>'
@@ -358,8 +367,24 @@ def _set_browser_cookie(response: Response, browser: str, env) -> None:
 def authorization_handler(provider, env):
     handler = AuthorizationHandler(provider)
     signin_url = provider.cfg.issuer_url + _ROUTE + "?"
+    # Per address only (Kaupo 2026-12-21): ChatGPT shares one client_id across its users, so a
+    # per-client quota would let a stranger lock them all out. The size caps and the pending-row
+    # cap bound the disk on their own.
+    by_address = hosted._RegistrationLimit(AUTHORIZE_PER_ADDRESS, AUTHORIZE_WINDOW)
 
     async def authorize(request: Request) -> Response:
+        retry_after = by_address.retry_after(request.client.host if request.client else "")
+        if retry_after:
+            return JSONResponse({"error": "too_many_requests"}, status_code=429,
+                                headers={"Retry-After": str(retry_after)})
+        params = request.query_params if request.method == "GET" else await request.form()
+        state = params.get("state")
+        if isinstance(state, str) and len(state) > auth.MAX_STATE:
+            # Refused here: the SDK's error redirect would copy the state into the Location header.
+            return JSONResponse({"error": "invalid_request",
+                                 "error_description": "The state exceeds %d characters."
+                                 % auth.MAX_STATE}, status_code=400)
+
         browser = request.cookies.get(signin_cookie_name(env), "")
         if not _TOKEN.fullmatch(browser):
             browser = secrets.token_urlsafe(32)
@@ -501,8 +526,8 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
                     or not await run_in_threadpool(provider.has_pending_books_login, state, browser)):
                 return invalid(language)
             csrf = forms.csrf(f"{state}.{browser}")
-            name = await run_in_threadpool(provider.books_client_name, state)
-            response = page(language, _Form(state, csrf, client_name=name))
+            name, gemini = await run_in_threadpool(provider.books_client, state)
+            response = page(language, _Form(state, csrf, client_name=name, gemini=gemini))
             if writing:
                 response.headers.append("set-cookie", hosted_approve.set_nonce_cookie(
                     secrets.token_urlsafe(32), env))
@@ -519,7 +544,7 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
             if refusal := await check_form(request, env):
                 return refusal
             data = request.state.books_form
-            if data.get("language") in page_texts.HOSTED_TEXTS:
+            if data.get("language") in page_texts.LANGUAGES:
                 language = data["language"]
             state = data["state"]
             if state in in_flight:
@@ -528,12 +553,12 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
             if not await run_in_threadpool(provider.has_pending_books_login, state, browser):
                 return invalid(language)
             writes = writing and data.get("writes") == "on"
-            name = await run_in_threadpool(provider.books_client_name, state)
+            name, gemini = await run_in_threadpool(provider.books_client, state)
             form = _Form(state, data["csrf"], data.get("server", ""),
                          tuple(settings_page._posted_company_rows(data)), data.get("gdpr") == "on",
                          writes=writes,
                          approve_in_chat=writes and data.get("approve_in_chat") == "yes",
-                         client_name=name)
+                         client_name=name, gemini=gemini)
             try:
                 origin = hosted.check_destination(form.server, env)
             except hosted.NotAllowed:
@@ -584,11 +609,11 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
         state = parked["state"]
         consent_language = parked.get("language", "en")
         companies = tuple(config.Company(*row) for row in parked["companies"])
-        name = await run_in_threadpool(provider.books_client_name, state)
+        name, gemini = await run_in_threadpool(provider.books_client, state)
         form = _Form(state, forms.csrf(f"{state}.{browser}"), parked["server"],
                      tuple((company.number, company.name) for company in companies),
                      parked["gdpr"], writes=parked["writes"],
-                     approve_in_chat=parked.get("approve_in_chat", False), client_name=name)
+                     approve_in_chat=parked.get("approve_in_chat", False), client_name=name, gemini=gemini)
 
         def retry(message, status, *, after=0, failed=None):
             return _render(action, callback_headers, consent_language, form, message, status, after,
@@ -663,7 +688,8 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
                     nonlocal published, outcome
                     outcome = True
                     now = int(hosted.time())
-                    conn = hosted.BooksConnection(secrets.token_urlsafe(32), session, form.gdpr,
+                    grant_id = (hosted.GEMINI_GRANT_PREFIX if form.gemini else "") + secrets.token_urlsafe(32)
+                    conn = hosted.BooksConnection(grant_id, session, form.gdpr,
                                                   hr=False, writes=form.writes,
                                                   approve_in_chat=form.approve_in_chat,
                                                   language=consent_language,

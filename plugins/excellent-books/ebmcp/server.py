@@ -33,15 +33,16 @@ import sys
 import threading
 from time import monotonic, perf_counter
 from pathlib import Path
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Optional
 from urllib.error import HTTPError, URLError
 
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.types import ToolAnnotations
+from mcp.types import TextContent, ToolAnnotations
 from pydantic import Field
+from pydantic_core import to_json
 
-from . import (approval, approval_page, apps, audit, changes, claims, contacts, control,
-               credentials, documents, erp_fields, guide, help_search, page_texts, preview_texts, privacy,
+from . import (approval, approval_page, apps, attachments, audit, changes, claims, comparisons, contacts, control,
+               credentials, documents, erp_fields, excel, guide, help_search, page_texts, preview_texts, privacy,
                receipts, records,
                remote_catalog, report_search, reports, server_log, unfinished_write, usage, write_outcome)
 from . import __version__
@@ -88,26 +89,30 @@ RULES:
   other registers or ledger lines. Say so and point the user to Excellent Books.
 - PERSONAL DATA: a result naming people carries a `notice` (their GDPR decision, @@ACCEPTED@@).
   Relay `notice` once per conversation. Passwords, tokens and private keys are never shown;
-  do not try to recover them.
+  do not try to recover them. When you ask the person for a screenshot or file, add one
+  sentence: hide personal and sensitive data first (GDPR). A reminder, not a reason to refuse.
 - REFUSALS STAND: respect `runnable: false` and `not_runnable`. Explain the refusal and offer
   an alternative if one is supplied.
 - An empty report usually wants a setting or definition (its pitfalls say which), never "there
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
+Stock not sold, orders short of stock or what to buy, prices below cost, customers not invoiced:
+find_report first, one report has the answer.
 Answer known record and document questions directly with find_records or show_documents.
 Unsure of a register code or field name: describe_register first, never a guess.
 
 FINDING AND RUNNING:
-- find_report(question) searches for reports. Add English keywords for other languages and never guess a report id.
-  Use the matching report's `run` card with run_report.
-- run_report(id, spec): filter and total with `where`, `sum`, `group_by`.
-  `catalogue_unavailable`: tell the person, no retry. Narrow the period for slow reports.
+- find_report(question): add English keywords for other languages and never guess a report id.
+  Use the matching `run` card with run_report.
+- run_report(id, spec): optional `language`. Use printed headings for `where`, `sum`, `group_by`.
+  `catalogue_unavailable`: tell the person, no retry. Use report filters for slow runs.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): current balances and record details. Open receivables
   ARVc, payables APVc (by DueDate); RVal is OUTSTANDING, never turnover.
-- show_documents(register, numbers): one to three documents.
-Reports cover a period. Registers show today's state. If nothing fits, say so. Read column labels by position and
-translate from the API user's language.
+- show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related documents: links=true.
+  Asked for a file: download="pdf" or the attached file name. Relay `printed`.
+Reports cover periods, registers show today's state. For Excel, use download="excel" with run_report
+or find_records and give the person the link or path. If nothing fits, say so. Translate headings by position.
 """
 
 # The Claude guide names Anthropic and Claude Desktop: the plugin points to none (its own skill
@@ -307,6 +312,29 @@ WRITES_ON = config_mod.writes_enabled()       # at start: a client reads the too
 config_mod.remember_approve_in()              # the .env approval setting, fixed at start too
 
 
+def _compact_answer(result, *, converted=None, structured=None):
+    """Keep FastMCP's structured output. Raw handler errors carry the same dict in both forms."""
+    if not isinstance(result, dict):
+        return converted
+    if isinstance(converted, tuple):
+        structured = converted[1]
+    content = [TextContent(type="text", text=to_json(result, fallback=str).decode())]
+    return content if structured is None else (content, structured)
+
+
+class _BooksMCP(FastMCP):
+    async def call_tool(self, name, arguments):
+        """Local and plugin calls can skip FastMCP's indented copy for plain dictionaries."""
+        tool = self._tool_manager.get_tool(name)
+        if tool is None:
+            return await super().call_tool(name, arguments)
+        result = await tool.run(arguments, context=self.get_context())
+        converted = None
+        if tool.fn_metadata.output_schema is not None or not isinstance(result, dict):
+            converted = tool.fn_metadata.convert_result(result)
+        return _compact_answer(result, converted=converted)
+
+
 def _build_mcp() -> FastMCP:
     run_mode = config_mod.mode()
     instructions = _instructions(WRITES_ON, run_mode)
@@ -325,7 +353,7 @@ def _build_mcp() -> FastMCP:
     settings_config = Settings.model_config
     Settings.model_config = dict(settings_config, env_file=None)
     try:
-        return FastMCP("ExcellentBooks", instructions=instructions, **options)
+        return _BooksMCP("ExcellentBooks", instructions=instructions, **options)
     finally:
         Settings.model_config = settings_config
 
@@ -397,6 +425,7 @@ def configure_auth(mcp_server, env=None) -> str:
 
         hosted.check_start(env)
         provider = hosted.configure_http(mcp_server, env)
+        hosted_approve.add_file_route(mcp_server, provider.sessions.files)
         approvers = None
         if hosted.writes_enabled(env):
             approvers = hosted_approve.Approvers(provider.sessions)
@@ -570,7 +599,8 @@ def _with_session(work, live=None, preflight=None, company=None,
     """`work(session)` in the ERP turn, the session resolved here in the worker thread and never
     on the event loop (it reads the settings file and takes a lock; review 2026-11-18, MUST 5).
     A stop met at the ERP's door (control.Stopped) is answered as itself. Hosted passes the
-    caller's own session, resolved before its turn was chosen."""
+    caller's own session, resolved before its turn was chosen. Its read clock is already
+    running here. Only the plugin needs to budget for a lock below."""
     try:
         if live is None:
             remaining = erp_mod.desktop_read_remaining.get()
@@ -616,6 +646,7 @@ _DESKTOP_READ_BUSY = {"error": "busy", "why": "Excellent Books is busy. Try this
 
 
 def _desktop_read(tool):
+    """Plugin calls include queue time. Hosted reads start their clock inside _erp."""
     @wraps(tool)
     async def bounded(*args, **kwargs):
         if not _stdio():
@@ -644,7 +675,7 @@ async def _take_desktop_lock(timeout):
 
 
 async def _erp(work, finish=lambda result: result, *, preflight=None, turn=None,
-               company=None, expected_connection=None, discover=True):
+               company=None, expected_connection=None, discover=True, hosted_read_seconds=None):
     """`finish(work(session))` in the caller's ERP turn. Local and plugin mode: the
     process-wide pair. Hosted: the caller's own connection first (`hosted.current`), then its
     Books server's gate; an ended connection answers "sign in again" and its grant ends.
@@ -676,9 +707,16 @@ async def _erp(work, finish=lambda result: result, *, preflight=None, turn=None,
     def in_turn(*args):
         if turn is not None and not turn.start():
             return dict(CALL_GONE)          # its caller left before the worker began
+        # Only the hosted reads opt in. Queue time is free, login and discovery count.
+        token = None
+        if hosted_read_seconds is not None:
+            deadline = monotonic() + hosted_read_seconds
+            token = erp_mod.desktop_read_remaining.set(lambda: deadline - monotonic())
         try:
             return _with_session(*args, discover=discover)
         finally:
+            if token is not None:
+                erp_mod.desktop_read_remaining.reset(token)
             if turn is not None:
                 turn.end()
 
@@ -821,9 +859,10 @@ NO_ERP_HOSTED = (
 # is sent back there, never to a `.env` they cannot reach.
 SIGN_IN_AGAIN = (
     "Sign in to Excellent Books again. A sign-in ends when the person signs out, after 30 days "
-    "without use, or when MyStandard refuses access. The person opens Connectors in their AI "
-    "app, connects this connector again and signs in with MyStandard on the Excellent "
-    "Books sign-in page. No Books password is needed.\n\n"
+    "without use, or when MyStandard refuses access. In the AI app, the person opens the list "
+    "where they added Excellent Books (Plugins, or Connectors in older layouts). They disconnect "
+    "Excellent Books, connect it again and sign in with MyStandard on the Excellent Books "
+    "sign-in page. No Books password is needed.\n\n"
     "Do NOT ask them for the server address, the user or the password in this chat. "
     "If a password has already been pasted into this "
     "conversation, say so and tell them to rotate it; deleting the message does not un-send it. "
@@ -1176,10 +1215,8 @@ def _control_refusal(write: bool = False) -> Optional[dict]:
 
 
 def _write_registers(envelope, api_base: str) -> list:
-    """The registers an approved plan writes: erp.rest_register over its write paths, after the
-    configured REST base (a prefixed base is not misread; review 2026-11-18, MUST 4)."""
-    from .erp import rest_register
-    found = (rest_register(str(write[1]), api_base) for write in envelope.writes)
+    """The registers an approved plan writes, including conversion targets."""
+    found = (erp_mod.write_register(write, api_base) for write in envelope.writes)
     return sorted({register for register in found if register})
 
 
@@ -1629,10 +1666,13 @@ async def find_report(question: Annotated[str, Field(description=(
     if refused:
         return refused
     refused, catalogue = await asyncio.to_thread(_read_catalogue)
-    if refused:
+    if refused and refused.get("error") != "catalogue_unavailable":
         return refused
-
+    if catalogue is None:
+        catalogue = remote_catalog.Catalogue("local", {}, {}, "local")
     ranked = await asyncio.to_thread(report_search.rank, catalogue, question, module, keywords)
+    if refused and not ranked[0]:
+        return refused
     call_company = selected if company is not None else None
     return await _find_report_matches(catalogue, ranked, question, module, limit, keywords,
                                       selected, connection, call_company)
@@ -1645,7 +1685,8 @@ async def _find_report_matches(catalogue, ranked, question, module, limit, keywo
     def report_reason(doc):
         rid = doc["id"]
         if rid not in early:
-            refused = _report_refusal(doc)
+            refused = (comparisons.refusal(doc, {}, _hr_gate) if rid in comparisons.ENTRIES
+                       else _report_refusal(doc))
             try:
                 if not refused:
                     reports.check_given(doc, report_search.example_spec(doc))
@@ -1661,7 +1702,8 @@ async def _find_report_matches(catalogue, ranked, question, module, limit, keywo
 
     def search(refusal):
         return report_search.search(catalogue, ranked, question, module, limit, keywords,
-                                    refusal, register_reason, company=call_company)
+                                    lambda doc: (report_reason(doc) if doc["id"] in comparisons.ENTRIES
+                                                 else refusal(doc)), register_reason, company=call_company)
 
     scored, eligible = ranked
     candidates = {row["id"] for row, _, _ in scored}
@@ -1677,7 +1719,7 @@ async def _find_report_matches(catalogue, ranked, question, module, limit, keywo
 
     try:
         result = await _erp(with_books, company=company, expected_connection=connection,
-                            discover=False)
+                            discover=False, hosted_read_seconds=30)
     except RuntimeError as exc:
         result = {"error": "connection_unavailable", "why": str(exc)}
     except (OSError, erp_mod.ErpError):
@@ -1711,6 +1753,268 @@ def _report_run_reason(doc, live):
     return refused["why"] if refused else ""
 
 
+def _unknown_download(download):
+    return privacy.mask_private_keys({"error": "unknown_download",
+                                      "why": f"Unknown download {download!r}. Use 'excel'."})[0]
+
+
+def _excel_groups(groups):
+    """Keep the original sum headings unless they would overwrite a group field."""
+    columns = [k for k in ("key", "name", "count", "records") if any(k in g for g in groups)]
+    currency = ["currency"] if any("currency" in g for g in groups) else []
+    sums = {}
+    for field in groups[0]["sums"]:
+        label = field
+        while label in columns or label in currency or label in sums.values():
+            label = "Sum " + label
+        sums[field] = label
+    rows = [{**{k: g[k] for k in columns + currency if k in g},
+             **{label: g["sums"][field] for field, label in sums.items()}} for g in groups]
+    return columns + list(sums.values()) + currency, rows
+
+
+def _excel_rows(rows):
+    return [{k: ", ".join(map(str, v)) if isinstance(v, list) else v for k, v in row.items()} for row in rows]
+
+
+def _with_base_currency(register, fields):
+    """The chosen fields, and beside a money field the one that names or converts its currency: the
+    answer's totals are in one currency, a column of mixed ones does not add up to them."""
+    rule = (records.load(register) or {}).get("currency_rule") or {}
+    extra = rule.get("base") or rule.get("field")
+    money = {rule.get("amount"), *(rule.get("converts") or [])}
+    if not fields or not extra or extra in fields or (rule.get("base") and not money & set(fields)):
+        return fields
+    return [*fields, extra]
+
+
+def _excel_table(result, columns, filters, doc, language):
+    """Return the title, the columns and what the person reads above them. Register field codes get
+    the approval preview's words; a report keeps the headings Books printed."""
+    register, groups = result.get("register"), result.get("groups")
+    title = result.get("title")
+    if register:
+        titles = (records.load(register) or {}).get("title") or {}
+        title = re.split(r" — | \(", titles.get(language) or titles.get("en") or "")[0] \
+            or preview_texts.record_type(register, {}, language)
+    title = title or doc["id"]
+    if groups:
+        by = filters.get("Group by")
+        shown = {k: page_texts.translated(language, "group." + k, words)
+                 for k, words in preview_texts.GROUP_HEADINGS.items()}
+        say = (lambda c: preview_texts.label(register, c, language)) if register else (lambda c: c)
+        if by:
+            shown["key"] = say(by)
+        columns, _ = _excel_groups(groups)
+        return title, columns, {c: shown.get(c) or say(c) for c in columns}
+    rows = result.get("rows") or result.get("accounts") or result.get("modes") or []
+    if columns and result.get("unknown_fields"):
+        columns = [c for c in columns if c not in result["unknown_fields"]]
+    if not columns:
+        columns = reports._columns(rows)
+        if register:        # nobody asked for these fields: leave out the ones with no value at all
+            columns = [c for c in columns if any(r.get(c) not in (None, "") for r in rows)]
+    if result.get("accounts"):
+        return title, columns, {c: page_texts.translated(language, "balance." + c,
+                                                        preview_texts.BALANCE_HEADINGS[c])
+                                if c in preview_texts.BALANCE_HEADINGS else c for c in columns}
+    if register:
+        currency = records.OPEN_INVOICE_CURRENCY.get(register)
+        if currency in result.get("fields", ()) and currency not in columns:
+            columns = [*columns, currency]
+        return title, columns, dict(preview_texts.labels(register, columns, language))
+    headings = result.get("headings") or {}     # c1, c2 are our names for columns Books prints without one
+    headings = {**headings, "Block code": page_texts.translated(language, "column.code"),
+                "Block name": page_texts.translated(language, "column.name")}
+    other = page_texts.translated(language, "column.other")
+    return title, columns, {c: other if re.fullmatch(r"c\d+", c) and headings.get(c) in (None, "", c)
+                            else headings.get(c, c) for c in columns}
+
+
+def _excel_info(cfg, title, now, count, result, filters, language, doc=None, columns=()):
+    """Flatten the selection and totals. Keep category keys separate from Books field labels."""
+    register = result.get("register")
+
+    def field_name(field):
+        if register:
+            return preview_texts.label(register, field, language)
+        return (result.get("headings") or {}).get(field) or field
+
+    def add(category, value, *path):
+        if isinstance(value, dict):
+            for field, item in value.items():
+                if category == "Spec" and field in ("sStartDate", "sEndDate"):
+                    name = preview_texts.label(None, field[1:], language)
+                elif category == "Spec":
+                    spec_field = ((doc or {}).get("spec") or {}).get(field, {})
+                    name = (spec_field.get("label") or "").replace("_", "") or field
+                elif category == "Currency split" or isinstance(item, dict):
+                    name = preview_texts.excel_label(field, language)
+                    if name == field and not isinstance(item, dict):
+                        name = field_name(field)
+                else:
+                    name = field_name(field)
+                add(category, item, *path, name)
+            return
+        if isinstance(value, (list, tuple)):
+            value = ", ".join(map(str, value))
+        if category == "Spec" and isinstance(value, bool):
+            value = preview_texts.value(None, "", value, language)
+        if category not in ("Total", "Currency split") or type(value) not in (int, float):
+            value = str(value)
+        info.append((" · ".join((category, *path)), value))
+
+    number = getattr(cfg, "company", "")
+    company = next((c.name for c in getattr(cfg, "companies", ()) if c.number == number), "")
+    info = [("Register" if "register" in result else "Report", title), ("Company", company or number),
+            ("Time", now.isoformat(timespec="seconds")), ("Rows", str(count))]
+    spec = {k: v for k, v in (result.get("spec") or {}).items() if k not in result.get("client_defaults", ())}
+    period = " – ".join(str(spec[k]) for k in ("sStartDate", "sEndDate") if spec.get(k))
+    for key, value in (("Period", period or result.get("date")), ("Spec", spec),
+                       ("Sort", result.get("sort")), ("Range", result.get("range")), *filters.items(),
+                       ("Total", result.get("totals")), ("Total", result.get("total")),
+                       ("Total", result.get("totals_by_currency")),
+                       ("Currency split", result.get("currency_split"))):
+        if value or value == 0:
+            if key in ("Sort", "Group by"):
+                value = field_name(value)
+            add(key, value)
+    if result.get("layout") in ("ledger", "statement"):
+        from .report_html import to_amount
+
+        def ledger_line(prefix, cells):
+            # Subtotals vary in width. Aged balances and percentages span several cells.
+            amounts = {i: amount for i, v in enumerate(cells) if (amount := to_amount(v)) is not None}
+            if not amounts:
+                info.append((prefix, " | ".join(filter(None, cells))))
+                return
+            words = " | ".join(v for i, v in enumerate(cells) if v and i not in amounts)
+            label = f"{prefix} · {words}" if words else prefix
+            for i, amount in amounts.items():
+                info.append((label if len(amounts) == 1 else f"{label} | c{i + 1}", amount))
+
+        for block in result.get("block_footers", []):
+            ledger_line(" | ".join(filter(None, (block["code"], block["name"]))), block["footer"])
+        for cells in result["footer"]:
+            ledger_line("Full report footer", cells)
+    else:
+        for footer in result.get("footer", []):
+            info.append(("Full report footer", " | ".join(map(str, footer))))
+    if not register:
+        # Keep unfamiliar warnings, including any the report adds to its own notes.
+        for note in result.get("notes", []):
+            if note == reports.LABELS_NOTE or note in result.get("chat_notes", ()):
+                continue
+            info.append(("Note", preview_texts.report_note(note, language)))
+    info.extend(("Note", note) for note in preview_texts.excel_notes(result, language, columns))
+    if "notice" in result:
+        info.append(("Notice", page_texts.translated(language, "excel.gdpr", preview_texts.EXCEL_GDPR)))
+    if "log_notice" in result:
+        notice = result["log_notice"]
+        if notice == server_log.LOGINS_NOTICE:
+            notice = page_texts.translated(language, "note.log", (notice, notice))
+        info.append(("Notice", notice))
+    return privacy.mask_private_keys(info)[0]
+
+
+def _excel_download(live, result, columns, filters, doc, language):
+    """Only a complete, privacy-checked answer can reach the workbook or the preview."""
+    groups = result.get("groups")
+    rows = groups or result.get("rows") or result.get("accounts") or result.get("modes") or []
+    expected = result.get("groups_total" if groups else "row_count_total", len(rows))
+    if (result.get("partial") or result.get("truncated") or "records_more_than" in result
+            or len(rows) != expected or len(rows) > 100_000):
+        return {"error": "too_many_records",
+                "why": "No file was created. Excel needs a complete read of at most 100,000 rows. "
+                       "Narrow the period or the register range, or use more specific filters."}
+    if not rows:
+        return {"error": "no_rows", "why": "No rows matched. No Excel file was created.",
+                "notes": result.get("notes", [])}
+    if groups and result.get("register") and ":" in filters.get("Group by", ""):
+        field, period = filters["Group by"].split(":", 1)
+        label = preview_texts.label(result["register"], field, language)
+        pattern = "YYYY-MM" if period == "month" else "YYYY"
+        filters = {**filters, "Group by": f"{label} ({pattern})"}
+    title, columns, headings = _excel_table(result, columns, filters, doc, language)
+    rows = _excel_rows(_excel_groups(groups)[1] if groups else rows)
+    if not columns:
+        return {"error": "no_columns", "why": "No visible fields. No Excel file was created."}
+
+    # _excel_rows made copies. Keep the chat preview before filling in missing, unticked boxes.
+    preview = [{k: row[k] for k in columns if k in row} for row in rows[:3]]
+    kinds = {}
+    if doc and doc["id"].startswith("MCP/"):    # our own rows: text that looks like a number is a code
+        kinds = {c: "text" for c in columns
+                 if any(isinstance(r.get(c), str) and excel._kind(r[c]) == "number" for r in rows)}
+    if register := result.get("register"):
+        types = result.get("field_types", {})
+        marked = set(result.get("mark_fields", []))
+        yes, no = (preview_texts.value(register, "", v, language) for v in (True, False))
+        fields = {"key": filters.get("Group by")} if groups else {c: c for c in columns}
+        for column, field in fields.items():
+            kind = types.get(field)
+            if kind and records.NUMBER_TYPE.fullmatch(kind):
+                kinds[column] = "number"
+            elif kind in ("M4Code", "M4Str", "M4UStr", "M4Set", "M4Text"):
+                kinds[column] = "text"
+            if register == "IVVc" and field == "InvType":
+                names = preview_texts.EXCEL_INVOICE_TYPES
+                if all(str(row.get(column)) in names for row in rows):
+                    for row in rows:
+                        code = str(row[column])
+                        row[column] = page_texts.translated(language, "invoice." + code, names[code])
+                continue
+            if field and (field in marked or field.casefold() == "invalid"
+                          or preview_texts.checkbox(register, field)) and all(
+                    r.get(column) in (None, "", 0, 1, "0", "1") for r in rows):
+                for row in rows:
+                    row[column] = yes if row.get(column) in (1, "1") else no
+
+    now = datetime.now().astimezone()
+    info = _excel_info(getattr(live, "cfg", None), title, now, len(rows), result, filters, language, doc, columns)
+    info = [(preview_texts.excel_label(key, language), value) for key, value in info]
+    stem = re.sub(r"[/\\]", "_", title).strip(" .") or "Books"
+    stem = stem.encode("utf-8")[:80].decode("utf-8", "ignore")
+    name = attachments.books_name(f"{stem} {now.date()}.xlsx")
+    try:
+        file = attachments.AttachedFile(name, excel.workbook(columns, rows, info, headings=headings, kinds=kinds))
+    except ValueError:
+        return {"error": "excel_limit", "why": "Narrow the selection to fit an Excel worksheet."}
+    answer = {k: result[k] for k in ("id", "register", "totals", "total", "totals_by_currency",
+                                     "currency_split", "footer", "notes", "notice", "log_notice",
+                                     "private_keys_withheld", "update") if result.get(k) not in (None, [])}
+    if result.get("unknown_fields"):
+        answer.update(unknown_fields=result["unknown_fields"], did_you_mean=result["did_you_mean"])
+    answer.update(row_count_total=len(rows), rows=preview)
+    if doc and not groups and len(rows) > 3:    # a report prints its result last
+        answer["last_rows"] = [{k: row[k] for k in columns if k in row} for row in rows[3:][-3:]]
+    file_link = _hosted_sessions().file_link if _hosted() else None
+    return documents.deliver_download(live, file, file_link, answer)
+
+
+async def _table_read(read, download, columns, filters, *, register=None, doc=None, report_language="", **options):
+    finish = partial(_finish, register=register, doc=doc)
+    if not download:
+        return await _erp(read, lambda result: _catalogue_age(finish(result)), **options)
+
+    try:
+        language = _caller_connection().language if _hosted() else _chat_language()
+    except erp_mod.SignInAgain:
+        return _sign_in_again()
+    if report_language:
+        language = page_texts.language_choice(report_language) or "en"
+
+    def work(live):
+        result = finish(read(live, full_table=True))
+        if "error" in result:
+            return result
+        # Build and deliver in the worker, while the caller still owns this session.
+        return _excel_download(live, result, columns, filters, doc, language)
+
+    # Session selection can still add a company label or return a refusal outside work().
+    return await _erp(work, lambda result: _catalogue_age(privacy.mask_private_keys(result)[0]), **options)
+
+
 @_desktop_read
 async def run_report(id: Annotated[str, Field(description=(
                          "Report id from find_report, such as NL/trial-balance. Never guess it."))],
@@ -1722,7 +2026,8 @@ async def run_report(id: Annotated[str, Field(description=(
                      select: Optional[list] = None,
                      where: Optional[dict] = None, sum: Optional[list] = None,
                      group_by: str = "", max_rows: int = 200,
-                     join: Optional[dict] = None, company: str | int | None = None) -> dict:
+                     join: Optional[dict] = None, company: str | int | None = None,
+                     language: str = "", download: str = "") -> dict:
     """Run a report and return a filtered, totalled table.
 
     For report questions, this runs a report from the Excellent Books report catalogue.
@@ -1744,10 +2049,22 @@ async def run_report(id: Annotated[str, Field(description=(
             {"column": "Customer", "register": "CUVc", "field": "CountryCode", "value": "LV"}.
             The register field must match exactly — the ERP supports no ranges or wildcards here.
         company: the configured Books company code or name (required when several are configured)
+        language: optional report language on Books 8.5.56.1381 or newer (en, et, ru, fi, lv, lt,
+            no, sv). Leave empty for the Books user's language. For comparisons, pass the chat
+            language (et or en). An empty or unsupported comparison language gives English.
+            For where, sum and group_by, use column names as printed in that language.
+        download: "excel" for all matching rows or groups in one file. Give the person the link
+            or path. Only the first three rows appear in the answer.
     """
     spec = spec or {}
-    if credentials.contains_config([id, spec, select, where, sum, group_by, join, company]):
+    if credentials.contains_config([id, spec, select, where, sum, group_by, join, company, language, download]):
         return _config_refusal("run_report")
+    if download not in ("", "excel"):
+        return _unknown_download(download)
+    if id in comparisons.ENTRIES:
+        language = "et" if language == "et" else "en"
+    if refusal := reports.language_refusal(language):
+        return refusal
     company, connection, refusal = await asyncio.to_thread(_company_choice, company)
     if refusal:
         return refusal
@@ -1755,28 +2072,51 @@ async def run_report(id: Annotated[str, Field(description=(
     refusal, doc = await asyncio.to_thread(_report_entry, id, join)
     if refusal:                                  # before the lock and before any connection
         return refusal
+    if download and doc.get("reader") == "server_log":
+        return {"error": "no_file", "why": "The server log has no Excel file: a log read can start late. "
+                                           "Run it without download."}
     if doc["id"] in ("TC/export-import-format", "TC/record-count"):
         refusal = _hr_gate(register=str((spec or {}).get("f1") or "").strip())
         if refusal:
             return refusal
     try:
-        reports.check_given(doc, spec or {})
+        if id in comparisons.ENTRIES:
+            if refusal := await asyncio.to_thread(comparisons.refusal, doc, spec, _hr_gate):
+                return refusal
+            comparisons.check_spec(doc, spec)
+        else:
+            reports.check_given(doc, spec or {})
     except reports.SpecError as exc:
         return {"error": "bad_spec", "id": doc.get("id"), "why": str(exc)}
 
-    return await _erp(
-        lambda erp_: reports.run(
+    if id in comparisons.ENTRIES:
+        return await _table_read(
+            lambda live, **table: comparisons.run(doc, live, spec, select, where, sum, group_by,
+                                                  max_rows, language, _hr_gate, **table),
+            download, select, {"Where": where, "Group by": group_by}, doc=doc, report_language=language,
+            company=company, expected_connection=connection, discover=False, hosted_read_seconds=comparisons.SECONDS)
+
+    options = {"language": language} if language else {}
+    return await _table_read(
+        lambda erp_, **table: reports.run(
             doc, erp_, spec, select, where, sum, group_by or None, max_rows,
-            erp_mod.desktop_read_timeout(60.0), join),
-        lambda result: _catalogue_age(_finish(result, doc=doc, register=_hr_join(join))),
+            erp_mod.desktop_read_timeout(60.0), join, **options, **table),
+        download, select, {"Where": where, "Group by": group_by},
+        doc=doc, register=_hr_join(join), report_language=language,
         company=company, expected_connection=connection,
         # With the caller's own session, apply the report gate before field discovery.
-        preflight=lambda live: reports.gate(doc, live))
+        preflight=lambda live: reports.gate(doc, live), hosted_read_seconds=150)
 
 
 def _report_entry(id, join) -> tuple:
     """(refusal, None) or (None, entry). The control file's refusal comes before a missing
     catalogue, so a stop is never reported as one (Task 16 review S4)."""
+    if id in comparisons.ENTRIES:
+        doc = comparisons.ENTRIES[id]
+        refused = _control_refusal() or _hr_gate(register=_hr_join(join)) or control.report_refusal(doc)
+        if not refused and join is not None:
+            refused = {"error": "bad_spec", "id": id, "why": "A comparison does not accept join."}
+        return refused, doc
     refused, catalogue = _read_catalogue(id=id)
     if refused:
         return refused, None
@@ -1828,19 +2168,21 @@ async def find_records(register: Annotated[str, Field(description=(
                        fields: Optional[list] = None, match: Optional[dict] = None,
                        where: Optional[dict] = None, sum: Optional[list] = None,
                        max_rows: Optional[int] = None, group_by: str = "",
-                       company: str | int | None = None) -> dict:
+                       company: str | int | None = None, download: str = "") -> dict:
     """Read a register directly — the fast way to answer a question about current state.
 
     For current balances and overdue amounts, `ARVc` holds open sales invoices and supports
     an indexed range on `DueDate`. This tool also returns grouped totals from matching records.
-    A total, count or group reads 5,000 records at a time. The first read has a 60-second
-    timeout. Further pages use the time left from the start of the call (25 seconds hosted,
-    60 seconds locally, or earlier on Desktop). Narrow the period or filter first when possible.
-    A partial total covers records before `stopped_at`. Resume with `continue_range` when supplied.
-    If one key value fills a read, split that value with server-side `match` filters. An
-    `after_key_range` covers only later dates. A paged sum omits rows unless you request them
-    with max_rows. A listing reads at most 5,000. Activities (ActVc) need a range with both ends,
+    Narrow the range first. A partial total covers records before `stopped_at`. Resume with
+    `continue_range` when supplied. If one key fills a read, split it with server-side `match`
+    filters. An `after_key_range` covers only later dates. Ask for max_rows to see rows with
+    a paged sum. A listing reads at most 5,000, one with `where` reads on the same way until
+    the page is full. Activities (ActVc) need a range with both ends,
     and their text is the line field `Text`.
+
+    `INVc` — items. Key: `Code`. Fields include `Name`, `Group`, `InPrice` (cost price),
+    `Unittext` and `ItemType`. For transactions (`TRVc`), use `TransDate` for a date range.
+    Both `IntYc` and `Number` identify a transaction.
 
     Catalogued so far:
 
@@ -1854,25 +2196,27 @@ async def find_records(register: Annotated[str, Field(description=(
     - `IVVc` — sales invoices, ALL of them: the fast answer to "how much did we sell". Keys:
       `InvDate` (a period), `CustCode`, `SerNr`. Counted the way the Invoice Journal counts —
       confirmed only, credit notes subtracted — and the answer says what it left out. Sum
-      `Sum1` (excl. VAT) and `Sum4` (incl. VAT).
+      `Sum1` for sales excluding VAT. The total takes the VAT off documents whose prices
+      include it. Use `Sum4` for sales including VAT.
     - `OPVc` — payments to suppliers. Keys: `TransDate`, `SerNr`, `DoneFlag`. The invoice
       paid, the supplier and the amount are on the lines; only OK'd payments count as paid.
     - `CUVc` — contacts, customers and suppliers. Keys: `Code`, `Name`, `CustCat`, `VECat`,
       `SalesMan`. A private person's birth date, place and country are fields too.
     - `PMBlock` — money in the bank and cash: every payment mode's account balance in one
       call, sort="Code".
-    - `TRVc` — transactions. Use `TransDate` for a date range. Each record is identified by
-      both `IntYc` and `Number`.
+    - `POVc` — purchase orders.
+    - `VIVc` — purchase invoices.
     - `ORVc` — sales orders. Keys: `SerNr`, `OrdDate`, `CustCode`, `PlanShipDate`. What is still
       to deliver is on the lines: `Quant` minus `Shipd2` on orders not `Closed`.
+      For delivered but not invoiced, use `where={"ToInvoice": ">0"}`, `sum=["ToInvoiceSum"]`,
+      for example with `group_by="CustCode"`.
     - `SVOVc` — service orders. Keys: `SerNr`, `TransDate`, `CustCode`, `PlanShipDate` (when the
       job is due; a technician's visit time is on the work order). Line amounts are per currency.
 
     `ARVc` and `APVc` hold `RVal`, what is still OUTSTANDING on the invoice — a total over it is a debt,
     never turnover. On `APVc`, `InvoiceNr` is the SUPPLIER's number and `SerNr` is ours. On
     `ARVc`, `InvoiceNr` is OUR number, and `ARVc` has no `SerNr`. Any other register can be read
-    too: its field names are checked against this ERP's own listing, its keys and meanings are
-    not, and the result says so.
+    too. A catalogued register may have line fields that find_records cannot read.
 
     Args:
         register: the register code, e.g. "ARVc"
@@ -1882,21 +2226,11 @@ async def find_records(register: Annotated[str, Field(description=(
             inclusive at both ends: "from:to" ("2025-12-01:2025-12-31", "C000001:C000050"),
             "from:" (from that value to the end), ":to" (from the start up to that value), or
             a bare value for exactly that value ("10003" = one customer). Overdue on ARVc is
-            sort="DueDate", range=":<yesterday>" — never a guessed start date: one lost 3 of
-            2,210 open invoices. A range uses the index and is the FAST way to narrow; one
-            customer is sort="CustCode", range="<code>", never a match. Do NOT write a catch-all
-            like "0:zzzzzzzz" or "1:99999999" to mean "everything" — the ERP reads a span in
-            the key's own type, so a catch-all over a date key was read as the current month
-            and returned 0 of 2,210 open invoices. Omitting `range` reads the whole register
-            and, measured, is no slower.
-        fields: the fields to fetch. Defaults to the register's catalogued short list, which
-            is worth keeping — the same 5,611 records cost 1.82 s untrimmed against 0.57 s.
-        match: exact-match filters the ERP applies server-side, {field: value}. SLOW: the ERP
-            reads every record in the range to apply one, so use it only on a field that is
-            not the sort key, together with a range. Only on a field the register is known to
-            have (its catalogue, or this ERP's own listing), because the ERP silently ignores a
-            filter on a field a register does not have and returns everything as though it had
-            filtered.
+            sort="DueDate", range=":<yesterday>". Use the index for a single customer with
+            sort="CustCode", range="<code>". For all records, omit range.
+        fields: fields to fetch. Defaults to the register's catalogued short list.
+        match: exact server-side filters, {field: value}. SLOW. Use a range first and match
+            only on a known field other than the sort key.
         where: filters applied here instead, {column: value | "contains:x" | ">=1000"}. Use
             this for anything match cannot express, and for any uncatalogued register. A list
             matches ANY of its values: {"CustCode": ["10003", "10009"]} reads several customers
@@ -1905,14 +2239,18 @@ async def find_records(register: Annotated[str, Field(description=(
         max_rows: rows to return. Default 50 when nothing is filtered, summed or grouped, 200
             otherwise; the count and the totals always cover every row. Set it only when the
             person asked to see the rows themselves: a total is `sum`, "by customer" is `group_by`
-        group_by: a field to group on, e.g. "CustCode" — one call answers "by customer".
-            Groups come back largest first by the first `sum` field, each with its count and
+        group_by: a field, e.g. "CustCode": groups come largest first by the first `sum` field. Or a date with
+            :month or :year, e.g. "InvDate:month": groups come in date order. Each has its count and
             sums; the rows are left out. Never loop over customers with one call each.
         company: the configured Books company code or name (required when several are configured)
+        download: "excel" for all matching rows or groups in one file. Give the person the link
+            or path. Only the first three rows appear in the answer.
     """
     if credentials.contains_config([register, sort, range, fields, match, where, sum, group_by,
-                                    company]):
+                                    company, download]):
         return _config_refusal("find_records")
+    if download not in ("", "excel"):
+        return _unknown_download(download)
     company, connection, refusal = await asyncio.to_thread(_company_choice, company)
     if refusal:
         return refusal
@@ -1921,11 +2259,14 @@ async def find_records(register: Annotated[str, Field(description=(
         await asyncio.to_thread(_hr_gate, register=register)
     if refusal:
         return refusal
-    return await _erp(
-        lambda erp_: records.find(
-            erp_, register, sort, range, fields, match, where, sum, max_rows, None, None,
-            group_by or None),
-        lambda result: _catalogue_age(_finish(result, register=register)),
+    columns = _with_base_currency(register, fields) if download else fields
+    added = {"_added_currency": columns[-1]} if columns != fields else {}
+    return await _table_read(
+        lambda erp_, **table: records.find(
+            erp_, register, sort, range, columns, match, where, sum, max_rows, None, None,
+            group_by or None, **added, **table),
+        download, columns, {"Match": match, "Where": where, "Group by": group_by},
+        register=register, hosted_read_seconds=55,
         company=company, expected_connection=connection)
 
 
@@ -1933,36 +2274,59 @@ async def find_records(register: Annotated[str, Field(description=(
 async def show_documents(register: Annotated[str, Field(description=(
                              "Register code: IVVc sales invoices, ORVc sales orders, VIVc purchase "
                              "invoices, PUVc goods receipts, SHVc deliveries, TRVc transactions. "
+                             "For overviews use CUVc for customers and suppliers or INVc for items. "
                              "Choose it yourself."))],
                          numbers: Annotated[list, Field(description=(
-                             "One to three document numbers, such as [\"2154\"]. A TRVc number "
-                             "also needs its register (\"IVVc:2154\") or the date."))],
+                             "One to three document numbers, such as [\"2154\"]. For TRVc use the "
+                             "printed number (\"ARVE.286\"), register:number or number with date. "
+                             "For an overview give one contact or item code and set links=true."))],
                          max_lines: int = documents.MAX_LINES, date: str = "",
-                         company: str | int | None = None) -> dict:
-    """Fetch one to three documents and render them as a page a person can read.
+                         files: bool = False,
+                         company: str | int | None = None,
+                         links: Annotated[bool, Field(description=(
+                             "Set true for a customer, supplier or item overview, or to list "
+                             "related documents."))] = False,
+                         download: str = "") -> dict:
+    """Show one to three documents, with links=true also their related documents, or an overview of one
+    customer, supplier or item.
 
     Use this when someone asks what a specific document says — an invoice, an order, a goods
     receipt. It returns both a summary you can reason about and `html` to show them, laid out
     like the Books window they already know.
 
-    This renders specific documents and accepts at most three document numbers.
+    For an overview, give one code in numbers and set links=true. Overviews have no HTML page.
+    Use register="CUVc" for a customer or supplier. Open and overdue amounts use base currency.
+    Customers have receivables and the count and latest five invoices, orders, quotations,
+    deliveries and activities. Suppliers have payables and the count and latest five purchase
+    invoices, purchase orders and goods receipts. A contact can have both roles.
+    Use register="INVc" for an item's sales price, stock by location, total stock and price
+    list rows. Use the Item History report for recent sales.
 
     Args:
         register: the register code, e.g. "IVVc" invoices, "ORVc" orders, "VIVc" purchase
-            invoices, "PUVc" goods receipts, "SHVc" deliveries, "TRVc" transactions
-        numbers: one to three document numbers, e.g. ["2154"]. TRVc numbers repeat across
-            fiscal years and document sub-systems. Use ["60:1"] (or "60/1", as a write returns it) for a
-            journal entry in fiscal year code 60 or ["IVVc:1000"] for a transaction from a sales invoice. That lookup
-            takes about 30 seconds. Passing `date` takes under a second.
+            invoices, "PUVc" goods receipts, "SHVc" deliveries, "TRVc" transactions,
+            "CUVc" customers and suppliers, "INVc" items
+        numbers: one to three document numbers, e.g. ["2154"]. On Books 8.5.56.1381 or newer,
+            give TRVc numbers exactly as printed in the Books user's language ("ARVE.286", "2026.1").
+            On any build, use "60:1" or "60/1" for a journal entry in fiscal year code 60,
+            or "IVVc:286" or "201:286" for a transaction from a sales invoice.
+            For an overview, give one contact or item code.
         max_lines: lines rendered per document (default 50). `line_count` always reports the
             document's true length and `lines_omitted` what was cut; raise this only when the
             question genuinely needs every line.
-        date: the document's own date, ISO. Only TRVc needs it, and there it is worth finding:
-            a transaction looked up by date costs 0.25 s against 30 s by sub-system, and one
-            date finds every sub-system carrying that number at once.
+        date: for a bare TRVc number, give its ISO transaction date to search all sub-systems.
+        files: true only when the person asks about attached files: lists each document's file
+            names and sizes, never their contents.
         company: the configured Books company code or name (required when several are configured)
+        links: true for a customer, supplier or item overview or when the person asks which documents belong
+            together (order, delivery, invoice, credit note, receipt, payment).
+        download: only when asked for a file. Give one number and "pdf" for IVVc, ORVc,
+            QTVc or VIVc, or an attached file name listed by files=true. Requires Books
+            8.5.56.1381 or newer. Maximum 25 MB. Give the person the path or link.
+            Do not open the file. For IVVc PDFs, tell them Books marks the invoice as
+            printed without asking for approval.
     """
-    if credentials.contains_config([register, numbers, date, company]):
+    if credentials.contains_config([register, numbers, date, company, download]):
         return _config_refusal("show_documents")
     company, connection, refusal = await asyncio.to_thread(_company_choice, company)
     if refusal:
@@ -1972,27 +2336,30 @@ async def show_documents(register: Annotated[str, Field(description=(
                or await asyncio.to_thread(_hr_gate, register=register))
     if refusal:
         return refusal
-    return await _erp(lambda erp_: documents.show(erp_, register, numbers, max_lines, date),
+    options = {"links": True} if links else {}
+    if download:
+        options["download"] = download
+        if _hosted():
+            options["file_link"] = _hosted_sessions().file_link
+    return await _erp(lambda erp_: documents.show(erp_, register, numbers, max_lines, date, files, **options),
                       lambda result: _finish(result, register=register),
-                      company=company, expected_connection=connection)
+                      company=company, expected_connection=connection, discover=not download,
+                      hosted_read_seconds=55)
 
 
 @_desktop_read
 async def describe_register(register: str = "", search: str = "",
                             company: str | int | None = None) -> dict:
-    """List a register's fields, or find a register by a word from its title.
+    """Find registers or look up field names and types before a read or a planned change.
 
-    Use it before find_records, show_documents or plan_record_change when you are not sure of a
-    register code or a field name: it answers from this customer's own Excellent Books (or the
-    standard listing for their Books build), so the names are the real ones. Field names only,
-    never record data.
+    The listing comes from the customer's Books or the standard listing for its build.
+    Some line fields of a catalogued register cannot be read with find_records.
 
     Args:
-        register: a register code, e.g. "IVVc", "CUVc", "INVc": returns its header and line
-            fields with their types.
-        search: words from a register's code or title, e.g. "arve" or "Arved": returns up to 25
-            matching registers. Titles are in the Books user's language: search in that
-            language, or take the code from find_records' register list (CUVc = contacts).
+        register: a register code such as "IVVc". Returns header and line fields by name.
+        search: with register, keep only fields whose name or label contains the search words,
+            e.g. register="IVVc", search="price". Without register, find up to 25 registers
+            by code or title. Try a word in the Books user's language or an English term.
         company: the configured Books company code or name (required when several are configured)
     """
     if credentials.contains_config([register, search, company]):
@@ -2015,6 +2382,18 @@ async def describe_register(register: str = "", search: str = "",
     def work(session):
         from . import register_fields
         registers = register_fields.customer_registers(session)
+        build = getattr(session, "system_version", None)
+        failure = None if registers else register_fields.listing_failure(session)
+        if failure and failure.error is not TimeoutError and failure.tells_now():
+            failure.raise_error()
+        standard = register_fields._standard_only(session)
+        if not registers and build and not standard:
+            # Only describe_register may use this fallback. Leave the session's checks alone.
+            # A large company's own listing can time out every time: the standard one still helps.
+            registers = remote_catalog.register_fields(build)
+            standard = True
+        if not registers and failure and (failure.error is TimeoutError or failure.tells_now()):
+            failure.raise_error()
         if not registers:
             return {"error": "fields_unavailable",
                     "why": "The register listing could not be read from Excellent Books. Most "
@@ -2022,17 +2401,16 @@ async def describe_register(register: str = "", search: str = "",
                            "WebExcellentAPI, which this listing uses: the Books "
                            "administrator can allow it. Otherwise try again in a "
                            "few minutes."}
-        standard = register_fields._standard_only(session)
         result = register_fields.describe(registers, register, search, standard=standard,
-                                          build=getattr(session, "system_version", None))
+                                          build=build)
         miss = result.get("error") == "unknown_register" or result.get("count") == 0
         if not standard and (miss or "header" in result) and register_fields.refresh(
                 session, older_than=0 if miss else 3600):
-            return register_fields.describe(register_fields.held(session), register, search,
+            return register_fields.describe(register_fields.held(session) or registers, register, search,
                                             standard=False, build=getattr(session, "system_version", None))
         return result
 
-    return await _erp(work, company=company, expected_connection=connection)
+    return await _erp(work, company=company, expected_connection=connection, hosted_read_seconds=55)
 
 
 def _plan_refusal(register=None):
@@ -2079,8 +2457,13 @@ def _chat_language():
         header = getattr(getattr(request, "request", None), "headers", {}).get("accept-language")
         if header:
             return page_texts.language_from_header(header)
-    system_language = (locale.getlocale()[0] or "").split("_", 1)[0].lower()
-    return page_texts.language_from_header("et" if system_language == "estonian" else system_language)
+    # Windows names the language ("Norwegian Bokmål_Norway"), other systems give its code ("nb_NO").
+    system_language = re.split("[_ ]", (locale.getlocale()[0] or "").lower(), maxsplit=1)[0]
+    return page_texts.language_from_header(_WINDOWS_LANGUAGES.get(system_language, system_language))
+
+
+_WINDOWS_LANGUAGES = {"estonian": "et", "finnish": "fi", "latvian": "lv", "lithuanian": "lt",
+                      "norwegian": "nb", "swedish": "sv"}
 
 
 def _chat_code(plan) -> str:
@@ -2101,7 +2484,7 @@ def _review_by(plan: approval.Plan) -> dict[str, str]:
 
 
 def _plan_summary(plan, language, cfg, *, for_approval=False):
-    copy = page_texts.TEXTS[language]
+    copy = page_texts.page_copy(language)
     company = approval_page.plan_company_name(plan.envelope, cfg, copy["company"])
     register = _plan_register(plan)
     summary = approval_page.chat_confirmation(plan.envelope, register, language, company=company,
@@ -2115,6 +2498,8 @@ def _chat_confirmation(store, plan, language, *, cfg=None, conn=None):
     """Chat approval has the same eligibility when planning and applying. Inside a pinned
     settings read the plugin's chat word and connection come from that read, the one the owner
     check used (Astra recheck of 3485c9a, MUST 3). Hosted uses the grant's sign-in choice."""
+    if any(slot["route"] == "page" for slot in plan.payload.get("attach", ())):
+        return None  # The person must choose the file on the approval page.
     if conn is not None:
         if not conn.approve_in_chat:
             return None
@@ -2127,7 +2512,7 @@ def _chat_confirmation(store, plan, language, *, cfg=None, conn=None):
             cfg = pinned.cfg
     if store.unfinished_marker(plan) is not None:
         return None
-    copy = page_texts.TEXTS[language]
+    copy = page_texts.page_copy(language)
     summary = _plan_summary(plan, language, cfg, for_approval=True)
     if summary:
         confirmation = f"{summary}\n{copy['chat_code']}: {_chat_code(plan)}"
@@ -2146,7 +2531,7 @@ async def _plan(make, register=None, company=None, expected_connection=None, *,
     (`BooksConnection.issue_refusal`; Sol review of 9c12e6c, MUST-FIX 2). A caller's mistake
     is "refused" with its sentence; a failed Books read is answered without Books' text."""
     # The explicit language belongs in plan metadata. The envelope keeps the original preview.
-    language = page_texts.language_choice(language)
+    language = (page_texts.language_choice(language) or "en") if language and language.strip() else None
     if not _hosted():
         def preview(live):
             store = plans()
@@ -2247,25 +2632,28 @@ def _approve_url(plan_id: str) -> str:
     return hosted_approve.url(plan_id, {"EBMCP_ISSUER_URL": issuer})
 
 
-async def plan_goods_receipt(vendor: Annotated[str, Field(description=(
+async def plan_goods_receipt(vendor: Annotated[str | None, Field(description=(
                                  "The supplier: contact code, VAT number, registration number or "
-                                 "exact name."))],
+                                 "exact name. Optional with purchase_order."))] = None,
                              location: Annotated[str, Field(description=(
-                                 "The stock location the goods go into."))],
-                             lines: Annotated[list, Field(description=(
+                                 "The stock location code from LocationVc."))] = ...,
+                             lines: Annotated[list | None, Field(description=(
                                  "The delivered goods, one entry per line, as in the tool "
-                                 "description."))],
+                                 "description. Omit with purchase_order to receive the rest."))] = None,
                              date: str = "", comment: str = "",
                              supplier_invoice_nr: str = "", company: str | int | None = None,
-                             language: Literal["en", "et"] | None = None) -> dict:
+                             language: str | None = None,
+                             purchase_order: str | None = None) -> dict:
     """Work out exactly what taking a delivery into stock would do. Writes nothing.
 
-    Pass the language of the person's chat.
+    language: the chat's language: "et", "fi", "lv", "lt", "nb" or "sv", else "en".
 
     Use this when someone has a vendor's list of shipped goods — a spreadsheet, a packing
     list, a PDF — and wants the goods taken into stock. The input is structured delivery lines.
 
-    It resolves every line to one item and shows supplied prices, or says Books will price it.
+    For a confirmed purchase order, give purchase_order and location. Omit vendor and lines
+    to receive the remaining quantities at the order prices. For a partial delivery give lines.
+    If an item occurs twice, include its order unit_price to identify the row.
 
     **Show the preview to the person and wait.** For a chat preview, the result includes
     `confirm_text` and approval requires the person's explicit yes.
@@ -2275,20 +2663,22 @@ async def plan_goods_receipt(vendor: Annotated[str, Field(description=(
     If a line names a product this company has no item for, this returns
     `status: "needs_items"` with a proposed item for each. The item group determines the
     cost account. Missing items need approval separately from the delivery. A line matching
-    several existing items is refused as ambiguous.
+    several existing items is refused as ambiguous. With purchase_order an item that is not on
+    the order is refused: plan a separate receipt for it.
 
     Args:
+        purchase_order: the purchase order number, e.g. "86". Only base currency is supported.
         vendor: the vendor, as a Books contact code ("50"), a VAT number ("EE101897002"), a
             registration number, or the exact name. Whatever the vendor's own paperwork
             carries — it usually does not carry your Books code.
-        location: the stock location the goods go into, e.g. "PL"
+        location: the stock location code. Find it with find_records on LocationVc.
         lines: the delivery, one entry per line:
             {"item": "2011" | an EAN/barcode | an item name, "quantity": 5,
-             "unit_price": 12.50 (optional — the ERP prices the line if you omit it),
+             "unit_price": 12.50 (optional — defaults to the order price or, without an order, Books' price),
              "vendor_item_code": the vendor's own code for it (optional, stored on the row)}
             `item` is matched as a Books item code first, then a barcode, then an alternative
-            code, then a name. Names are the weakest: this demo has three stocked items
-            sharing a name with another, and an ambiguous name is refused, never guessed.
+            code, then a name. Use a code because two items can share a name.
+            An ambiguous name is refused.
         date: the receipt date, ISO. Defaults to today.
         comment: free text stored on the document, e.g. the delivery note number
         supplier_invoice_nr: the vendor's invoice number, stored on the document so the
@@ -2298,7 +2688,9 @@ async def plan_goods_receipt(vendor: Annotated[str, Field(description=(
     refused = await asyncio.to_thread(_writes_off)
     if refused:
         return refused
-    if credentials.contains_config([vendor, location, lines, date, comment,
+    if location is ...:
+        return {"error": "invalid_arguments", "why": receipts.LOCATION_REQUIRED}
+    if credentials.contains_config([vendor, location, lines, date, comment, purchase_order,
                                     supplier_invoice_nr, company]):
         return _config_refusal("plan_goods_receipt")
     company, connection, refused = await asyncio.to_thread(_company_choice, company)
@@ -2307,18 +2699,32 @@ async def plan_goods_receipt(vendor: Annotated[str, Field(description=(
     refused = await asyncio.to_thread(_plan_refusal)
     if refused:
         return refused
-    return await _plan(lambda erp_, store, lang: receipts.plan(
-        erp_, store, vendor, location, lines, date, comment, supplier_invoice_nr, language=lang),
-        company=company, expected_connection=connection, language=language)
+
+    def run(live, store, lang):
+        try:
+            return receipts.plan(live, store, vendor, location, lines, date, comment,
+                                 supplier_invoice_nr, language=lang, purchase_order=purchase_order)
+        except (erp_mod.CompanyAccessError, erp_mod.SignInAgain, erp_mod.RestApiNotAllowed,
+                erp_mod.MyStandardUnavailable, control.Stopped):
+            raise
+        except (receipts.PlanReadFailed, erp_mod.ErpError, OSError):
+            if purchase_order is None:
+                raise
+            return {"error": "read_failed", "why": PLAN_READ_FAILED}
+        except receipts.PlanError as exc:
+            if purchase_order is None or _hosted():
+                raise
+            return {"error": "refused", "why": str(exc)}
+    return await _plan(run, company=company, expected_connection=connection, language=language)
 
 
 async def plan_items(items: Annotated[list, Field(description=(
                          "The items to create, one entry each, as in the tool description."))],
                      company: str | int | None = None,
-                     language: Literal["en", "et"] | None = None) -> dict:
+                     language: str | None = None) -> dict:
     """Plan new stocked items. Nothing is written until the person approves the preview.
 
-    Pass the language of the person's chat.
+    language: the chat's language: "et", "fi", "lv", "lt", "nb" or "sv", else "en".
 
     Use for user-reviewed proposals for new items, such as items missing from a delivery preview.
     The item preview (`items`, `refused`, `warnings`) is approved separately from any delivery.
@@ -2357,10 +2763,10 @@ async def plan_items(items: Annotated[list, Field(description=(
 async def plan_contacts(new_contacts: Annotated[list, Field(description=(
                             "The contacts to create, one entry each, as in the tool description."))],
                         company: str | int | None = None,
-                        language: Literal["en", "et"] | None = None) -> dict:
+                        language: str | None = None) -> dict:
     """Plan contacts and added roles. The preview requires approval before saving to Books.
 
-    Pass the language of the person's chat.
+    language: the chat's language: "et", "fi", "lv", "lt", "nb" or "sv", else "en".
 
     Use for a new customer or supplier, a missing contact in a delivery preview, or an
     additional role for an existing contact. The returned preview awaits approval.
@@ -2368,7 +2774,7 @@ async def plan_contacts(new_contacts: Annotated[list, Field(description=(
     The default type is company. Use `"type": "person"` for a private person.
     Enter a person's personal code and birth data directly in Excellent Books.
 
-    Unsupported fields are refused by name for entry in Excellent Books.
+    For other supported fields, create the contact first, then use plan_record_change on CUVc.
 
     Args:
         new_contacts: the contacts to create, one entry each:
@@ -2379,7 +2785,8 @@ async def plan_contacts(new_contacts: Annotated[list, Field(description=(
              "email": "order@example.com", "phone": "+46 8 123 456",
              "mobile": "", "website": "", "comment": "", "contact_person": ""}
         A new contact needs `code` and `name`. A delivery preview may propose a code for the
-        person to review. A code already in use is refused for a new contact.
+        person to review. If you omit the code, plan_contacts suggests a free code too.
+        A code already in use is refused for a new contact.
             `"role"` is "supplier" (the default: a delivery, a purchase invoice) or "customer"
             (the sales side); it ticks that checkbox on the new contact and no other.
             To give an EXISTING contact the other role — a customer that now delivers goods —
@@ -2412,19 +2819,33 @@ async def plan_record_change(register: Annotated[str, Field(description=(
                                  "invoice, CUVc contact, INVc item. Choose it yourself."))],
                              fields: dict = None, rows: list = None,
                              record_id: str = "", company: str | int | None = None,
-                             language: Literal["en", "et"] | None = None) -> dict:
+                             language: str | None = None,
+                             attach: list[dict] | None = None,
+                             from_record: str | None = None) -> dict:
     """Preview creating or changing a record in a supported register. Writes nothing.
 
-    Pass the language of the person's chat.
+    language: the chat's language: "et", "fi", "lv", "lt", "nb" or "sv", else "en".
 
-    Use for a quotation, an order, a sales invoice, a delivery, a purchase order or invoice,
-    a payment record, or a field on a contact or item. Books enforces the user's own rights.
+    Use for a quotation, an order, a sales invoice, a delivery, a purchase order (POVc),
+    a purchase invoice (VIVc), a supplier payment (OPVc), an incoming payment,
+    or a field on a contact or item. Books enforces the user's own rights.
+
+    from_record makes a linked, unconfirmed document. With it, omit fields, rows, record_id and attach.
+    Order: register="ORVc", from_record="QTVc:322". Invoice a quotation through an order.
+    Delivery or invoice: register="SHVc" or "IVVc", from_record="ORVc:336".
+    Whole credit note: register="IVVc", from_record="IVVc:724" (confirmed invoice, no prior credit).
+
+    With record_id, attach files alone (even on approved documents) or alongside field changes.
+    Use attach=[{"file_name": "invoice.pdf"}] for the person to choose a file on the approval page.
+    For files up to 100 KB, use attach=[{"file_name": "x.pdf", "base64": "..."}].
+    On a local connector, use attach=[{"path": "C:/files/x.pdf"}] to read a local file.
 
     Create journal entries in TRVc with TransDate and lines of AccNumber with DebVal or CredVal.
     Books refuses unbalanced entries. Give the transaction ID as "<year code>/<number>".
     Only manual entries with a code from the company's fiscal years can be changed here.
     Correct document-made transactions at their source in Books or plan a correcting journal entry.
 
+    A supplier payment draft (OPVc): PayMode, PayDate; lines VISerNr, RecVal, Comment.
     An incoming payment (IPVc) is PayMode, TransDate (the day the money arrived) and one line
     per invoice with InvoiceNr and RecVal. A prepayment line is OrderNr and RecVal, or CustCode,
     CUPNr, VATCode and RecVal. The preview warns when a payment is more than an invoice's open amount.
@@ -2437,10 +2858,10 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     CustCode for one customer's own price; change one with record_id "<price list>/<item>", or
     "<price list>/<item>/<customer>" for that customer's own price.
 
-    Make an order linked to its quotation in Excellent Books (Operations menu, Create Order).
-    An order planned here from a quotation's lines is a new order, not linked to it.
-    Plan a credit note in IVVc with InvType 3, the credited invoice number in CredInv, and positive
-    quantities and prices, or use Create Credit Note in the original invoice's Operations menu.
+    Copying quotation lines makes an unlinked order. from_record needs Books 8.5.56.1381.
+    On older builds use Create Order or Create Credit Note in Books.
+    For partial credit, or any credit on an older build, use IVVc without from_record: InvType 3,
+    CredInv set to the invoice number and rows with positive quantities and prices.
 
     On orders, quotations and purchase orders the visible planned ship date is PlanShip (YYYY-MM-DD, or a week number where the company keeps weeks); PlanShipDate alone does not update it.
     A discount goes on each line as vRebate (per cent); Books does not apply a whole-document
@@ -2460,7 +2881,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     field Books requires (CustCode on a quotation or invoice, PayDeal on a purchase order or
     invoice, SerNr on a delivery, PayDate on a supplier payment, AccNumber on each purchase
     invoice line), Comment on a sales invoice (use InvComment), an approval field on a line or
-    on a register it does not approve, a payment field other than the measured ones, a value
+    on a register it does not approve, a payment field outside the lists above, a value
     with a line break or tab, a create over an existing code, more than 200 lines, an invoice
     to a contact not marked as a customer, HR or payroll registers. Setting the approval is allowed (OKFlag; a quotation has none).
     The preview includes the warning and
@@ -2480,8 +2901,12 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     refused = await asyncio.to_thread(_writes_off)
     if refused:
         return refused
-    if credentials.contains_config([register, fields, rows, record_id, company]):
+    if credentials.contains_config([register, fields, rows, record_id, company, attach, from_record]):
         return _config_refusal("plan_record_change")
+    # Even an open loopback HTTP server must not read a caller's path.
+    if _AUTH_MODE != "stdio" and any(isinstance(item, dict) and "path" in item
+                                     for item in attach or ()):
+        return {"error": "refused", "why": changes.PATH_UNAVAILABLE}
     company, connection, refusal = await asyncio.to_thread(_company_choice, company)
     if refusal:
         return refusal
@@ -2491,8 +2916,15 @@ async def plan_record_change(register: Annotated[str, Field(description=(
 
     def run(session_, store, lang):
         try:
-            return changes.plan(session_, store, register, fields, rows, record_id, language=lang)
-        except changes.ChangeError as exc:
+            if from_record is not None:
+                from . import conversions
+                if fields is not None or rows is not None or record_id or attach is not None:
+                    raise changes.ChangeError("With from_record, omit fields, rows, record_id and attach. "
+                                              "Change the new document afterwards with a separate plan.")
+                return conversions.plan(session_, store, register, from_record, lang)
+            return changes.plan(session_, store, register, fields, rows, record_id,
+                                language=lang, attach=attach)
+        except (changes.ChangeError, approval.AttachmentsBusy) as exc:
             return {"error": exc.code, "why": str(exc)}
     return await _plan(run, register=register, company=company,
                        expected_connection=connection, language=language)
@@ -2573,9 +3005,8 @@ HOSTED_CHAT_OFF = ("Chat approval is off for this connection, so a yes in the ch
                    "approve; they approve at approve_url. To switch chat approval on, the person "
                    "signs out (sign_out, when they ask), disconnects this connector in the AI app, "
                    "connects it again and ticks \"Approve changes in the chat\" when signing in.")
-HOSTED_CHAT_PAGE_ONLY = ("This change is approved at approve_url: it is not one a yes in the chat "
-                         "can approve. Saving a new document without OKFlag first and approving it "
-                         "as a separate change often can be.")
+HOSTED_CHAT_PAGE_ONLY = ("This change is approved at approve_url (a long preview, a file to choose, "
+                         "or a document created and confirmed in one step).")
 HOSTED_TOO_MANY = ("Three changes already wait for the person's approval on the Excellent Books "
                    "site. They approve or decline one of them there first; nothing was written.")
 HOSTED_WAITING = "Waiting for the approval on the Excellent Books site"
@@ -2671,6 +3102,8 @@ def _already_applied(outcome: dict) -> dict:
     """Return a completed plan's saved outcome. An AI can read `already_applied` as "it was written"."""
     status = outcome.get("status")
     if status in ("not_written", "not_attempted", write_outcome.REFUSED):
+        if outcome.get("attachments"):
+            return dict(outcome, replayed=True)
         return dict(outcome)
     return dict(outcome, already_applied=True)
 
@@ -2687,7 +3120,8 @@ def _local_write_outcome(live, outcome: dict, budget: Optional[erp_mod.DesktopWr
             outcome["note"] += (
                 f" Of the records, {verified} were written and read back. Another {len(unsent)} "
                 "were not sent because this call was running out of time.")
-    if unverified or "unverified" in (outcome.get("status"), outcome.get("posted")):
+    if (unverified or "unverified" in (outcome.get("status"), outcome.get("posted"))
+            or write_outcome.has_unverified_attachment(outcome)):
         live.suspend_writes()
 
     reason = getattr(live, "write_suspension_reason", None)
@@ -2719,8 +3153,13 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
     started = monotonic()
     hosted_mode = _hosted()
     conn = register = preview_language = record_id = None
+    planned = None
 
     def finish_result(outcome):
+        if (outcome.get("error") == "connection_unavailable" and isinstance(planned, approval.Plan)
+                and planned.state == "approved" and planned.payload.get("attach")):
+            outcome = dict(outcome, register=register,
+                           attachments=changes.unsent_attachments(planned.envelope))
         language = preview_language or (conn.language if conn is not None else _chat_language())
         result = preview_texts.write_result(_finish(outcome, register=register), register, language)
         if "summary" not in result:
@@ -2952,6 +3391,7 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
                 _execution_plan.reset(token)
 
         def execute_plan():
+            nonlocal planned
             current = store.get(plan_id)
             if current is None:
                 return _unknown_plan(hosted_mode)
@@ -2964,11 +3404,14 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
                 # again: a restored connection's new store would say "plan it again" (Sol review
                 # of 979dd950, MUST 1).
                 return _finished_outcome(current)
+            # A page pick replaces the envelope during the wait. Keep the same snapshot
+            # for the preflight, still_allowed between writes and any refusal summary.
+            planned = current
             # Resolve the live session inside the thread's ERP turn, not while queuing. The check
             # and the session it admits come from one settings read (blind judge of 3485c9a).
             snapshot = None if hosted_mode else config_mod.read_snapshot()
             with _one_settings_read(snapshot):
-                refused = _execution_check(planned.envelope)
+                refused = _execution_check(current.envelope)
             if refused is not None:
                 return refused
             if current.state == "done":
@@ -3006,15 +3449,20 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
                     return outcome
             executor_audit = audit.capture_executor() if hosted_mode else nullcontext()
             live = None
+            sign_in_error = None
             try:
                 with executor_audit as end:
                     with _one_settings_read(snapshot):   # the snapshot execute_plan checked
                         live = _planned_session(approved.envelope)
                     current = store.get(plan_id)
-                    kind = planned.envelope.kind
+                    kind = approved.envelope.kind
                     if kind == "record_change":
-                        outcome = changes.execute(live, approved, current,
-                                                  still_allowed=still_allowed if budget else None)
+                        outcome = changes.execute(
+                            live, approved, current,
+                            still_allowed=still_allowed if budget or current.payload.get("attach") else None)
+                        if (hosted_mode and outcome.get("attachments")
+                                and outcome.get("error") in ("sign_in_again", "token_expired")):
+                            sign_in_error = outcome.pop("error")
                     elif kind == "goods_receipt":
                         outcome = receipts.execute_receipt(live, approved, current)
                     elif kind == "items":
@@ -3027,6 +3475,10 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
                     outcome = {"status": "not_attempted", "note": "The Books connection "
                                "could not be opened. Nothing was sent.",
                                "next": "Check the connector settings and plan the change again."}
+                    if planned.payload.get("attach"):
+                        outcome.update(register=register, attachments=changes.unsent_attachments(approved.envelope))
+                        if hosted_mode:
+                            end.update(write_outcome.attachment_counts(outcome))
             finally:
                 if not hosted_mode and live is not None:
                     try:
@@ -3069,7 +3521,10 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
                 elif outcome.get("error") == "refused":
                     end["outcome"] = "refused"
                 audit.record("apply_approved", stage="end", **facts, **end)
-                if not conn.session.alive:
+                if sign_in_error == "token_expired":
+                    return {"error": "token_expired", "why": TOKEN_EXPIRED,
+                            "outcome": _finish(outcome, register=register)}
+                if sign_in_error or not conn.session.alive:
                     # Books ended the session, or the grant ended, during the write (Sol review
                     # of 38865f6): the grant goes and the person signs in again; what was
                     # already written is still answered.
@@ -3142,16 +3597,19 @@ def _registered_client_label(store, client_id: str) -> str | None:
 
 
 def _usage_subject(tool, kwargs, result, outcome):
-    """What the call was about, for the usage log: a catalogue report id (only when the catalogue
-    knew it), a register code, or product_help's first public page. Never free text."""
+    """Log only known reports, standard registers or product_help's first public page."""
     catalogue = remote_catalog.held()
     if tool == "run_report":
         value = kwargs.get("id")
-        known = catalogue is not None and value in catalogue.reports
-    elif tool in ("find_records", "show_documents"):
-        # Only a register the catalogue describes: an uncatalogued name is the caller's text.
+        if isinstance(value, str) and value.startswith("MCP/"):
+            known = value in comparisons.ENTRIES
+        else:
+            known = catalogue is not None and value in catalogue.reports
+    elif tool in ("find_records", "show_documents", "describe_register"):
         value = kwargs.get("register")
-        known = catalogue is not None and value in catalogue.registers
+        value = value.strip() if isinstance(value, str) else None
+        known = (catalogue is not None and value in catalogue.registers
+                 or remote_catalog.held_standard_register(value))
     elif tool == "product_help" and isinstance(result, dict):
         value = result.get("first_url")
         known = True
@@ -3207,6 +3665,12 @@ def _count(tool, outcome, seconds, subject=None, result=None):
         used = _usage_sessions.get()
         facts = {}
         write = usage.record
+        if tool == "apply_approved" and isinstance(result, dict):
+            applied = result.get("outcome", result)
+            if isinstance(applied, dict) and applied.get("attachments"):
+                facts["register"] = applied.get("register")
+                if not result.get("already_applied"):
+                    facts.update(write_outcome.attachment_counts(applied))
         if _hosted():
             from . import hosted
 
@@ -3214,6 +3678,8 @@ def _count(tool, outcome, seconds, subject=None, result=None):
             write = usage.record_later
             caller = hosted.caller_token()
             client_id = getattr(caller, "client_id", None)
+            if (getattr(caller, "grant_id", None) or "").startswith(hosted.GEMINI_GRANT_PREFIX):
+                client = "gemini"
             if client in (None, "other") and client_id and _hosted_provider is not None:
                 write = partial(write, resolve_client=partial(
                     _registered_client_label, _hosted_provider.store, client_id))
@@ -3235,6 +3701,9 @@ def _count(tool, outcome, seconds, subject=None, result=None):
                              records_read=counts.records)
             if tool == "apply_approved":
                 facts["writes_applied"] = _writes_applied(result)
+            if (tool in ("show_documents", "find_records", "run_report")
+                    and isinstance(result, dict) and "download" in result):
+                facts.update(file_count=1, file_kb=result["download"]["kb"])
         else:
             build = getattr(used[-1] if used else _session, "system_version", None)
         if not isinstance(build, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", build):
@@ -3285,6 +3754,13 @@ def _counted(tool_fn):
                 raise
             # FastMCP would turn the exception text into a tool result and chain the error.
             _log_hosted_read_failure(tool_fn.__name__, exc)
+            if tool_fn.__name__ in _TIMEOUT_NAMED_READS:
+                if erp_fields._is_timeout(exc):
+                    outcome = "too_slow" if tool_fn.__name__ == "run_report" else "books_timeout"
+                    return {"error": outcome, "why": BOOKS_TIMEOUT}
+                if erp_mod.books_unreachable(exc):
+                    outcome = "unreachable"
+                    return {"error": outcome, "why": BOOKS_UNREACHABLE}
             return {"error": "internal_error", "why": "The hosted connector could not finish this read."}
         finally:
             if usage_token is not None:
@@ -3299,6 +3775,16 @@ def _counted(tool_fn):
                 _hosted_call_subject.set(subject)
 
     return counted
+
+
+# Reads only: a write that timed out may still have been saved, so it never gets this text.
+_TIMEOUT_NAMED_READS = {"find_records", "show_documents", "run_report", "describe_register"}
+BOOKS_UNREACHABLE = ("Excellent Books did not answer. The server may be restarting or switched off. "
+                     "Wait a minute and try once more. If it still fails, tell the person to "
+                     "check that the Books server is running.")
+BOOKS_TIMEOUT = ("Excellent Books did not answer this read in time. Do not send the same read "
+                 "again. Try a shorter range or fewer fields first, or "
+                 "tell the person Books is slow and try again later.")
 
 
 def _log_hosted_read_failure(tool, exc):
@@ -3331,8 +3817,8 @@ async def sign_out() -> str | dict:
     await asyncio.to_thread(sessions.sign_out, grant_id)
     # Phone test 2026-11-27: claude.ai shows "Connect" after the 401 but never starts the
     # sign-in itself, so the reply says where to reconnect.
-    return ("Signed out of Excellent Books. To use it again, open Connectors in your AI app's "
-            "settings and connect it.")
+    return ("Signed out of Excellent Books. In your AI app, open Plugins (Connectors in older "
+            "layouts). Disconnect Excellent Books, connect it again and sign in with MyStandard.")
 
 
 def _argument_problems(exc, tool) -> str:
@@ -3358,7 +3844,7 @@ def _argument_problems(exc, tool) -> str:
 
 
 def _configure_hosted_tool_calls(mcp_server) -> None:
-    from mcp.types import CallToolResult, TextContent
+    from mcp.types import CallToolResult
     from mcp.server.fastmcp.exceptions import ToolError
 
     # The write tools are callable only when hosted writing listed them (EBMCP_HOSTED_WRITES).
@@ -3382,7 +3868,7 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
         if credentials.contains_config(arguments):
             result = _config_refusal(name)
             _count(name, result["error"], perf_counter() - started)
-            return result
+            return _compact_answer(result, structured=result)
 
         # Count after FastMCP converts the result. A conversion failure is a server error even
         # when the tool body finished successfully.
@@ -3391,19 +3877,21 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
         usage_token = _usage_sessions.set([])
         books_token = erp_mod.books_usage.set(erp_mod.BooksUsage())
         result = None
+        error = None
         try:
             tool = mcp_server._tool_manager.get_tool(name)
             try:
                 result = await tool.run(arguments, context=mcp_server.get_context())
             except ToolError as exc:
-                return {"error": "invalid_arguments", "why": _argument_problems(exc, tool)}
-            try:
-                return tool.fn_metadata.convert_result(result)
-            except Exception as exc:
-                _hosted_call_outcome.set("internal_error")
-                _log_hosted_read_failure(name, exc)
-                return {"error": "internal_error",
-                        "why": "The hosted connector could not format this read's result."}
+                error = {"error": "invalid_arguments", "why": _argument_problems(exc, tool)}
+            else:
+                try:
+                    converted = tool.fn_metadata.convert_result(result)
+                except Exception as exc:
+                    _hosted_call_outcome.set("internal_error")
+                    _log_hosted_read_failure(name, exc)
+                    error = {"error": "internal_error",
+                             "why": "The hosted connector could not format this read's result."}
         finally:
             outcome = _hosted_call_outcome.get()
             subject = _hosted_call_subject.get()
@@ -3414,6 +3902,9 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
             finally:
                 erp_mod.books_usage.reset(books_token)
                 _usage_sessions.reset(usage_token)
+        if error is not None:
+            return _compact_answer(error, structured=error)
+        return _compact_answer(result, converted=converted)
 
 
 def _configure_stdio_tool_calls(mcp_server) -> None:
@@ -3442,7 +3933,7 @@ def _configure_stdio_tool_calls(mcp_server) -> None:
             started = perf_counter()
             result = _config_refusal(name)
             _count(name, result["error"], perf_counter() - started)
-            return result
+            return _compact_answer(result, structured=result)
         return await fastmcp_call(name, arguments)
 
 
@@ -3646,6 +4137,9 @@ elif _AUTH_MODE == "stdio":
 
 guard_open_factory(mcp, _AUTH_MODE)          # every app the factory builds is guarded in open mode
 app = mcp.streamable_http_app() if _AUTH_MODE != "stdio" else None
+if app is not None:
+    from . import auth as _auth_mod
+    app.add_middleware(_auth_mod.BodyLimit)  # 51 MiB on /approve, 2 MiB elsewhere (Kaupo, 2026-12-21)
 if _AUTH_MODE == "hosted":
     # One MCP session id per grant (Sol review of 59de990, MUST 1).
     from . import hosted as _hosted_mod
@@ -3668,6 +4162,7 @@ def main():
         warm_fields()
         warm_register_fields()
     if _AUTH_MODE == "hosted":
+        remote_catalog.warm_standard_registers()
         # The drain starts at SIGTERM, before uvicorn's (bounded) wait for open requests (opus
         # review of 45f, M1); local mode keeps plain uvicorn.run.
         from . import hosted as _hosted_mod

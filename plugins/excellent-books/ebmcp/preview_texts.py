@@ -4,6 +4,7 @@ import re
 from decimal import Decimal
 
 from . import page_texts
+from .page_texts import translated
 
 from .money import FIELD_KEYS as _MONEY_FIELDS, pad as _money
 
@@ -50,6 +51,7 @@ _COMMON = {
     "basesum4": ("Total in base currency", "Kokku baasvaluutas"),
     "vatval": ("VAT amount", "Käibemaksusumma"),
     "curncycode": ("Currency", "Valuuta"),
+    "arcurncycode": ("Currency", "Valuuta"),
     "spec": ("Description", "Kirjeldus"),
     "vrebate": ("Discount %", "Allahindlus %"),
     "custordnr": ("Customer order number", "Kliendi tellimuse number"),
@@ -87,6 +89,9 @@ _COMMON = {
     "invalid": ("Invalid", "Kehtetu"),
     "closed": ("Closed", "Suletud"),
     # Connector-owned preview details and batch messages.
+    "contact_name": ("Contact name", "Kontakti nimi"),
+    "item_name": ("Item name", "Artikli nimetus"),
+    "rows_total": ("Rows in total (quantity x price)", "Ridade summa (kogus x hind)"),
     "register": ("Register", "Register"),
     "action": ("Action", "Tegevus"),
     "operation": ("Operation", "Toiming"),
@@ -94,10 +99,12 @@ _COMMON = {
     "field": ("Field", "Väli"),
     "value": ("Value", "Väärtus"),
     "why": ("Reason", "Põhjus"),
-    "refused": ("Refused", "Keeldutud"),
+    "refused": ("Refused", "Excellent Books lükkas tagasi"),
 }
 
 _OVERRIDES = {
+    ("orvc", "quotenr"): ("Quotation number", "Pakkumise number"),
+    ("shvc", "ship"): ("Quantity delivered", "Lähetatud kogus"),
     ("actvc", "okflag"): ("Done", "Tehtud"),
     ("actvc", "transdate"): ("Activity date", "Tegevuse kuupäev"),
     ("actvc", "cucode"): ("Contact code", "Kontakti kood"),
@@ -144,14 +151,32 @@ _OVERRIDES = {
     ("ivvc", "paydate"): ("Payment due date", "Laekumistähtaeg"),
     ("ivvc", "invcomment"): ("Invoice comment", "Arve kommentaar"),
     ("ivvc", "sernr"): ("Invoice number", "Arve number"),
+    ("ivvc", "sum1"): ("Total excluding VAT", "Kokku käibemaksuta"),
+    ("ivvc", "sum3"): ("VAT", "Käibemaks"),
+    ("invc", "uprice1"): ("Sales price", "Müügihind"),
+    ("arvc", "invoicenr"): ("Invoice number", "Arve number"),
+    ("arvc", "rval"): ("Outstanding", "Tasumata summa"),
+    ("arvc", "bookrval"): ("Outstanding in base currency", "Tasumata summa baasvaluutas"),
+    ("apvc", "sernr"): ("Document number", "Dokumendi number"),
+    ("apvc", "invoicenr"): ("Supplier invoice number", "Tarnija arve number"),
+    ("apvc", "rval"): ("Outstanding", "Tasumata summa"),
+    ("apvc", "bookrval"): ("Outstanding in base currency", "Tasumata summa baasvaluutas"),
     ("opvc", "orderedflag"): ("Ordered", "Tellitud"),
     ("opvc", "paydate"): ("Payment date", "Tasumise kuupäev"),
-    ("opvc", "recval"): ("Amount paid", "Tasutud summa"),
+    ("opvc", "recval"): ("Amount to pay", "Tasutav summa"),
     ("opvc", "visernr"): ("Purchase invoice number in Books", "Ostuarve number Booksis"),
     ("orvc", "sernr"): ("Order number", "Tellimuse number"),
     ("pldefvc", "code"): ("Price list code", "Hinnakirja kood"),
     ("plvc", "custcode"): ("Customer this price applies to", "Klient, kellele hind kehtib"),
     ("puvc", "transdate"): ("Goods receipt date", "Laosissetuleku kuupäev"),
+    ("puvc", "ordrow"): ("Order row (from 0)", "Tellimuse rida (alates 0)"),
+    ("puvc", "ordered"): ("Ordered", "Tellitud"),
+    ("puvc", "received"): ("Already received", "Varem saadud"),
+    ("puvc", "receiving_now"): ("Receiving now", "Saabub nüüd"),
+    ("puvc", "left_after"): ("Left after this receipt", "Jääb saada"),
+    ("puvc", "order_price"): ("Order unit price", "Ühikuhind tellimusel"),
+    ("puvc", "order_discount"): ("Order discount", "Tellimuse allahindlus"),
+    ("puvc", "order_sum"): ("Order row total used for unit price", "Ühikuhinna aluseks olev tellimuserea summa"),
     ("puvc", "name"): ("Item name", "Artikli nimetus"),
     ("puvc", "comment_in_books"): ("Comment in Books", "Kommentaar Booksis"),
     ("puvc", "closed_in_books"): ("Closed in Books", "Booksis suletud"),
@@ -189,6 +214,7 @@ _ALIASES = {
         "vendor": "vecode", "vendor_name": "vename", "date": "transdate",
         "supplier_invoice_nr": "excveinvoicenr", "item": "artcode", "quantity": "quant",
         "unit_price": "uprice", "vendor_item_code": "veitemcode",
+        "purchase_order": "ponr", "order_row": "ordrow", "currency": "curncycode",
     },
 }
 
@@ -205,6 +231,8 @@ _RECORD_TYPES = {
     "ipvc": ("Incoming payment", "Laekumine"),
     "expvc": ("Expense claim", "Kuluaruanne"),
     "actvc": ("Activity", "Tegevus"),
+    "plvc": ("Price", "Hind"),
+    "pldefvc": ("Price list", "Hinnakiri"),
     "puvc": ("Goods receipt", "Laosissetulek"),
     "orvc": ("Sales order", "Müügitellimus"),
     "qtvc": ("Quotation", "Pakkumine"),
@@ -217,6 +245,8 @@ _RECORD_TYPES = {
     "shvc": ("Delivery", "Lähetus"),
 }
 _BOOKS_VALUES = {("ivvc", "invtype"): {"3": ("Credit note", "Kreeditarve")}}
+EXCEL_INVOICE_TYPES = {"1": ("Invoice", "Arve"), "2": ("Cash note", "Sularahaarve"),
+                       **_BOOKS_VALUES[("ivvc", "invtype")]}
 
 
 def _number_key(value):
@@ -251,23 +281,171 @@ def _invoice_type(preview):
 
 def record_type(register, preview, language):
     key = register.casefold() if isinstance(register, str) else ""
-    names = _RECORD_TYPES.get(key)
     if key == "ivvc":
-        invoice_type = _invoice_type(preview)
-        names = _BOOKS_VALUES[(key, "invtype")].get(_number_key(invoice_type), names)
-    return names[language == "et"] if names else register or ""
+        code = _number_key(_invoice_type(preview))
+        if names := _BOOKS_VALUES[(key, "invtype")].get(code):
+            return translated(language, "books.ivvc.invtype." + code, names)
+    names = _RECORD_TYPES.get(key)
+    return translated(language, "record." + key, names) if names else register or ""
 
 
 def label(register, field, language):
     register = register.casefold() if isinstance(register, str) else ""
     key = _lookup_field(register, field)
-    captions = _OVERRIDES.get((register, key)) or _COMMON.get(key)
-    if captions is None:
-        return field
-    en, *translations = captions
-    if language == "et" and translations and translations[0]:
-        return translations[0]
-    return en
+    if captions := _OVERRIDES.get((register, key)):
+        return translated(language, f"field.{register}.{key}", captions)
+    if captions := _COMMON.get(key):
+        return translated(language, "field." + key, captions)
+    return field
+
+
+GROUP_HEADINGS = {"key": ("Group", "Rühm"), "name": ("Name", "Nimi"), "count": ("Count", "Arv"),
+                   "records": ("Records", "Kirjeid"), "currency": ("Currency", "Valuuta")}
+BALANCE_HEADINGS = {"account": ("Account", "Konto"), "payment_modes": ("Payment modes", "Makseviisid"),
+                     "names": ("Names", "Nimed"), "balance": ("Balance", "Saldo")}
+
+
+_EXCEL_INFO = {
+    "Register": ("Register", "Register"),
+    "Report": ("Report", "Aruanne"),
+    "Company": ("Company", "Ettevõte"),
+    "Time": ("Time", "Aeg"),
+    "Rows": ("Rows", "Ridu"),
+    "Period": ("Period", "Periood"),
+    "Spec": ("Report filter", "Aruande filter"),
+    "Sort": ("Sorted by", "Järjestus"),
+    "Range": ("Range", "Vahemik"),
+    "Match": ("Exact match", "Täpne vaste"),
+    "Where": ("Filter", "Filter"),
+    "Group by": ("Grouped by", "Rühmitus"),
+    "Total": ("Total", "Kokku"),
+    "Currency split": ("By currency", "Valuutade kaupa"),
+    "base_currency": ("Base currency", "Baasvaluuta"),
+    "other_currencies": ("Other currencies", "Muud valuutad"),
+    "totals": ("Totals", "Kokku"),
+    "totals_in_base_currency": ("Totals in base currency", "Kokku baasvaluutas"),
+    "serials": ("Document numbers", "Dokumentide numbrid"),
+    "invoices": ("Invoices", "Arveid"),
+    "orders": ("Sales orders", "Müügitellimusi"),
+    "service orders": ("Service orders", "Teenindustellimusi"),
+    "rows": ("Rows", "Ridu"),
+    "(blank)": ("(blank)", "(tühi)"),
+    "Full report footer": ("Full report footer", "Aruande lõpuread"),
+    "Note": ("Note", "Märkus"),
+    "Notice": ("Notice", "Teade"),
+}
+
+
+def excel_label(key, language):
+    """Translate the connector label, leaving any Books heading beside it intact."""
+    category, sep, field = key.partition(" · ")
+    words = _EXCEL_INFO.get(category)
+    return translated(language, "excel." + category, words) + sep + field if words else key
+
+
+EXCEL_GDPR = ("If you share personal data with AI, you are responsible for complying with the GDPR.",
+              "Kui saadate isikuandmeid tehisintellektile, vastutate andmekaitsenõuete (GDPR) täitmise eest.")
+
+
+def report_note(text, language):
+    """Keep unfamiliar report warnings and all data in a join filter intact."""
+    if text == page_texts.EXTRA["note.language"][0]:
+        return translated(language, "note.language")
+    if language not in page_texts.TRANSLATIONS or not isinstance(text, str):
+        return text
+    for key, en in page_texts.REPORT_NOTES.items():
+        if text == en:
+            return translated(language, key)
+    if not text.startswith("restricted to the "):
+        return text
+    limit = page_texts.REPORT_NOTES["note.join_limit"]
+    suffix = re.search(re.escape(limit).replace(re.escape("{limit}"), r"(\d+)") + "$", text)
+    main = text[:suffix.start()] if suffix else text
+    match = re.fullmatch(r"restricted to the (\d+) (\w+) records where (\w+) = (.*); (\d+) of (\d+) rows matched\.",
+                         main, re.DOTALL)
+    if not match:
+        return text
+    fields = ("count", "register", "field", "value", "kept", "total")
+    shown = translated(language, "note.join").format(**dict(zip(fields, match.groups())))
+    if suffix:
+        shown += translated(language, "note.join_limit").format(limit=suffix[1])
+    return shown
+
+
+def file_note(key, args, language):
+    if key.startswith("file.lines_"):
+        fields = args["fields"]
+        names = ", ".join(fields)
+        if language == "en" and len(fields) > 1:
+            names = ", ".join(fields[:-1]) + " and " + fields[-1]
+        args = dict(args, fields=names)
+    elif key.startswith("file.due_"):
+        credit = translated(language, "file.credit").format(**args) if args["negative"] else ""
+        args = dict(args, credit=credit)
+    return translated(language, key).format(**args)
+
+
+def _file_notes(result, language):
+    templates = result.get("file_note_templates", ())
+    for index, pair in enumerate(result.get("file_notes", ())):
+        if language in page_texts.TRANSLATIONS and index < len(templates):
+            key, args = templates[index]
+            if page_texts.TRANSLATIONS[language].get(key):
+                yield file_note(key, args, language)
+                continue
+        yield pair[1] if language == "et" else pair[0]
+
+
+def excel_notes(result, language, columns=()):
+    """Describe the selection and totals in the workbook, using the counts from the read."""
+    def note(key, **args):
+        return translated(language, "note." + key).format(**args)
+
+    if accounts := result.get("accounts"):
+        yield note("balances", date=result["date"])
+        if unknown := [a["account"] for a in accounts if a["balance"] is None]:
+            yield note("unknown", names=", ".join(unknown))
+    rule = result.get("count_rule")
+    if rule:
+        if rule["invoice_types"]:
+            yield note("confirmed_invoices" if rule["confirmed"] else "invoices")
+        elif rule["confirmed"] and result["register"] == "OPVc":
+            yield note("payments")
+        elif rule["confirmed"]:
+            yield note("confirmed")
+        if rule["credit_notes"]:
+            yield note("credit")
+        for reason, n in rule["left_out"].items():
+            yield note(reason + (".one" if n == 1 else ".many"), n=n)
+        if not rule["left_out"]:
+            yield note("none")
+    yield from _file_notes(result, language)
+    if result.get("base_currency_only"):
+        yield note("base")
+    split = result.get("currency_split") or {}
+    for noun, other in split.get("other_currencies", {}).items():
+        if isinstance(other, int) and noun in split.get("base_currency", {}):
+            total = other + split["base_currency"][noun]
+            key = "currency.one" if other == 1 else "currency.many"
+            name = excel_label(noun, language) if language == "et" or (
+                "note." + key in page_texts.TRANSLATIONS.get(language, {})) else noun
+            yield note(key, noun=name, total=total, other=other)
+    if missing := result.get("missing_defaults"):
+        yield note("defaults") + " · " + ", ".join(missing)
+    if details := result.get("block_details_left_out"):
+        yield note("details", details=details)
+    # The ledger parser appends at most one unlabelled comment after the balance.
+    # Use the original order even when the file contains only selected columns.
+    balance = None
+    if result.get("layout") == "ledger" and (header := result.get("header")):
+        balance = header[-1]
+        if len(header) > 1 and re.fullmatch(r"c\d+", balance) and not any(
+                isinstance(row.get(balance), (int, float)) for row in result.get("rows", ())):
+            balance = header[-2]
+    if balance and balance in columns:
+        yield note("ledger")
+    if result.get("block_footers"):
+        yield note("subtotals")
 
 
 def labels(register, fields, language):
@@ -312,6 +490,8 @@ _RESULT_LINE = re.compile(r"line ([0-9]+)(?: (.+))?")
 
 def write_result(outcome, register, language, *, person=False):
     """Label write evidence for the approval page or the tool caller."""
+    if not person and language in page_texts.TRANSLATIONS:
+        language = "en"
     result = dict(outcome)
 
     def evidence(row):
@@ -340,7 +520,7 @@ def write_result(outcome, register, language, *, person=False):
         for name in names:
             if line := _RESULT_LINE.fullmatch(name):
                 number, field = line.groups()
-                place = ("Rida " if language == "et" else "Line ") + number
+                place = translated(language, "preview.line") + number
                 captions.append(f"{place} {field_name(field)}" if field else place)
             else:
                 captions.append(field_name(name))
@@ -359,11 +539,35 @@ _SUMMARY_BUCKETS = {
 
 def outcome_summary(outcome, register, language, *, record_id=None):
     """Describe the verified outcome and identify records without exposing result internals."""
+    outcome = outcome.get("outcome", outcome)
+    summary = _record_summary(outcome, register, language, record_id)
+    if found := outcome.get("conversion_found"):
+        summary += "\n" + render(message("conversion_found", numbers=", ".join(found)), language)
+    elif outcome.get("conversion_nothing"):
+        key = "credit_nothing" if outcome.get("credit_note") else "conversion_nothing"
+        summary += "\n" + render(message(key), language)
+    if not outcome.get("attachments"):
+        return summary
+    labels = [(key, translated(language, "preview." + key))
+              for key in ("saved", "already_attached", "unverified", "not_attempted")]
+    buckets = [f["outcome"] for f in outcome["attachments"]]
+    parts = [f"{label} {buckets.count(key)}" for key, label in labels if key in buckets]
+    title = translated(language, "preview.attachments")
+    summary = f"{summary}\n{title} — {', '.join(parts)}.".strip()
+    for retry in dict.fromkeys(f.get("retry_after") for f in outcome["attachments"]):
+        if retry:
+            summary += "\n" + render(message("attach_uncertain", time=retry), language)
+    return summary
+
+
+def _record_summary(outcome, register, language, record_id):
     from . import write_outcome
 
-    outcome = outcome.get("outcome", outcome)
-    name = record_type(outcome.get("register") or register, {}, language)
-    copy = {key: pair[language == "et"] for key, pair in page_texts.WRITE_SUMMARY.items()}
+    if outcome.get("credit_note"):
+        name = translated(language, "books.ivvc.invtype.3", _BOOKS_VALUES[("ivvc", "invtype")]["3"])
+    else:
+        name = record_type(outcome.get("register") or register, {}, language)
+    copy = {key: translated(language, "summary." + key, pair) for key, pair in page_texts.WRITE_SUMMARY.items()}
     status = outcome.get("status")
     if status in ("awaiting_approval", "approved", "executing"):
         return copy[status]
@@ -375,8 +579,16 @@ def outcome_summary(outcome, register, language, *, record_id=None):
                 sentences.append(f"{name} {codes}. {copy[key]}")
         return "\n".join(sentences) or copy["unsaved"]
     number = outcome.get("record_id") or outcome.get("document") or record_id
-    if status in ("created", "updated", "written") or outcome.get("posted") is True:
+    target = " ".join(str(part) for part in (name, number) if part)
+    if outcome.get("attachments_only") and status in ("updated", "already_attached", "not_attempted"):
+        return target
+    if (status in ("created", "updated", "written") or outcome.get("posted") is True
+            or (status == "not_saved" and outcome.get("confirmed") is True)):
         message = copy["saved"]
+        if outcome.get("confirmed") is True:
+            message = copy["confirmed"]
+        elif outcome.get("confirmed") is False:
+            message = copy["unconfirmed"]
         if outcome.get("not_saved"):
             message += f" {copy['partial']} {copy['check']}"
         elif outcome.get("changed_after_write"):
@@ -393,7 +605,6 @@ def outcome_summary(outcome, register, language, *, record_id=None):
         message = copy["unsaved"]
     else:
         return outcome.get("why") or outcome.get("note") or outcome.get("message") or ""
-    target = " ".join(str(part) for part in (name, number) if part)
     return f"{target}. {message}" if target else message
 
 
@@ -413,28 +624,33 @@ _CONNECTOR_VALUES = {
 }
 
 
+def checkbox(register, field):
+    register = str(register or "").casefold()
+    key = _lookup_field(register, field)
+    return key in _CHECKBOXES or (register, key) in _REGISTER_CHECKBOXES
+
+
 def value(register, field, value, language, *, connector=False):
     register = register.casefold() if isinstance(register, str) else ""
     key = _lookup_field(register, field)
     if connector and isinstance(value, str):
-        known = _CONNECTOR_VALUES.get((register, field)) or _CONNECTOR_VALUES.get((None, field)) or {}
+        owner = register if (register, field) in _CONNECTOR_VALUES else None
+        known = _CONNECTOR_VALUES.get((owner, field), {})
         if names := known.get(value):
-            return names[language == "et"]
+            return translated(language, f"value.{owner or '*'}.{field}.{value}", names)
     elif not connector and type(value) in (str, int, float):
         known = _BOOKS_VALUES.get((register, key), {})
         if known and (names := known.get(_number_key(value))):
-            return names[language == "et"]
+            return translated(language, f"books.{register}.{key}.{_number_key(value)}", names)
     if isinstance(value, bool):
         checked = value
     else:
-        if key not in _CHECKBOXES and (register, key) not in _REGISTER_CHECKBOXES:
+        if not checkbox(register, field):
             return _field_amount(register, field, value)
         if value is not None and (type(value) not in (int, str) or value not in (0, 1, "0", "1", "")):
             return value
         checked = value in (1, "1")
-    if language == "et":
-        return "Jah" if checked else "Ei"
-    return "Yes" if checked else "No"
+    return translated(language, "preview.yes" if checked else "preview.no")
 
 
 _NOT_WRITTEN = ("Nothing is written yet.", "Midagi pole veel salvestatud.")
@@ -468,10 +684,47 @@ _DATE_END = (" Through the connector Books stores this date as 2027-01-31-style 
              "takes no further change of this quotation; change it in Excellent Books.")
 _DATE_END_ET = (" Kui Books kuupäeva salvestab, kuvatakse see kujul 2027-01-31. Pärast seda saab "
                 "pakkumist muuta ainult Excellent Booksis.")
-_RECEIPT_STOCK = "The receipt is created already OK'd, so stock moves immediately."
+_RECEIPT_STOCK = "The receipt is created already confirmed, so stock moves immediately."
 
 # Each pair uses the same named placeholders. Planners supply the original display precision.
 _MESSAGES = {
+    "conversion": (
+        "The customer, rows and total shown are from the source document. Excellent Books "
+        "chooses the rows and quantities and creates an unconfirmed document. "
+        "The connector reads the new document back to check it.",
+        "Klient, read ja kogusumma pärinevad alusdokumendilt. Excellent Books valib read ja "
+        "kogused ning koostab kinnitamata dokumendi. Ühendus loeb uue dokumendi kontrolliks uuesti."),
+    "conversion_credit": (
+        "Excellent Books creates an unconfirmed credit note for the whole invoice with today's date. "
+        "Approving the credit note later lowers the customer's balance.",
+        "Excellent Books koostab kogu arve kohta tänase kuupäevaga kinnitamata kreeditarve. "
+        "Kui kinnitate kreeditarve hiljem, väheneb kliendi saldo."),
+    "credit_nothing": ("Books made no credit note.", "Books ei koostanud kreeditarvet."),
+    "conversion_links": (
+        "Existing deliveries: {deliveries}. Existing invoices: {invoices}. "
+        "Check the quantities on the new document before you confirm it.",
+        "Senised lähetused: {deliveries}. Senised arved: {invoices}. "
+        "Enne uue dokumendi kinnitamist kontrollige selle koguseid."),
+    "conversion_nothing": (
+        "Books made no document. Usually everything on the order is already delivered or invoiced.",
+        "Books ei koostanud dokumenti. Tavaliselt on kogu tellimus siis juba lähetatud või arve koostatud."),
+    "conversion_found": (
+        "New on the source document since the preview: {numbers}. It can also be another user's document.",
+        "Pärast eelvaadet lisandus alusdokumendile: {numbers}. See võib olla ka teise kasutaja dokument."),
+    "attach_duplicate": (page_texts.TEXTS["en"]["attachments_duplicate"],
+                         page_texts.TEXTS["et"]["attachments_duplicate"]),
+    "attach_access": (
+        "This Excellent Books server does not allow the connector's file route. "
+        "Ask your administrator to allow WebExcellentAPI for this user.",
+        "See Excellent Booksi server ei luba ühenduse kaudu faile lisada. "
+        "Paluge administraatoril lubada sellel kasutajal kasutada teenust WebExcellentAPI."),
+    "attach_uncertain": (
+        "Check the record in Excellent Books. If the file is missing, try again after {time}.",
+        "Kontrollige kirjet Excellent Booksis. Kui fail puudub, proovige uuesti pärast {time}."),
+    "attach_unsupported": (
+        "Books cannot keep files on this kind of record through the connector. "
+        "Attach the file in Excellent Books.",
+        "Selle ühenduse kaudu ei saa sellisele kirjele faile lisada. Lisage fail Excellent Booksis."),
     "own_register": (
         "{register} is your company's own register. It must have an entry window in Excellent Books. "
         "Without one, saving restarts Excellent Books for all users.",
@@ -548,6 +801,24 @@ _MESSAGES = {
         "Dokument kinnitatakse. Arve kohta tehakse raamatupidamiskanne, lähetus vähendab "
         "laoseisu ja tellimus muudab tellitud koguseid. " + _CORRECT_IN_BOOKS_ET,
     ),
+    "payment_draft": (
+        "This saves a payment draft. Nothing is sent to the bank. Order it in Excellent Books.",
+        "Salvestatakse tasumise mustand. Panka ei saadeta midagi. Tasumise märgite tellituks Excellent Booksis.",
+    ),
+    "contact_default": (
+        "Excellent Books ticks Customer on a new contact. If this is a supplier, say so in the chat.",
+        "Excellent Books märgib uue kontakti kliendiks. Kui see on tarnija, öelge seda vestluses.",
+    ),
+    "journal_saved": (
+        "A journal entry is in the ledger as soon as it is saved.",
+        "Kanne on pearaamatus kohe, kui see on salvestatud.",
+    ),
+    "invoice_missing_price": (
+        "Excellent Books sets the price, VAT and total when it saves: they are not shown here. "
+        "To see them first, create the invoice without confirming it.",
+        "Hinna, käibemaksu ja kogusumma paneb Excellent Books salvestamisel ning siin neid ei näe. "
+        "Kui soovite need enne üle vaadata, looge arve kinnitamata.",
+    ),
     "invoice_approval": (
         "This approves the invoice (OK). Excellent Books posts it to the ledger. It cannot be "
         "undone through this connector: an approved invoice is reversed with a credit note, "
@@ -614,6 +885,8 @@ _MESSAGES = {
                                  _CREDIT_UNAVAILABLE_ET + " Arved on eri valuutades."),
     "credit_history": (_CREDIT_OPEN + " Earlier credit notes are {history}.",
                        _CREDIT_OPEN_ET + " Varasemad kreeditarved: {history}."),
+    "credit_earlier": ("Invoice {invoice} already has credit notes: {history}.",
+                       "Arvel {invoice} on juba kreeditarved: {history}."),
     "credit_history_empty": (_CREDIT_OPEN + " There are no earlier credit notes.",
                              _CREDIT_OPEN_ET + " Varasemaid kreeditarveid pole."),
     "credit_history_limited": (
@@ -640,6 +913,18 @@ _MESSAGES = {
                             "Klient {customer} kasutab hinnakirja {own_list}" + _PRICE_MISMATCH_ET),
     "price_list_missing": ("Customer {customer} uses no price list" + _PRICE_MISMATCH,
                            "Kliendil {customer} pole hinnakirja" + _PRICE_MISMATCH_ET),
+    "unknown_item_code": (
+        "Excellent Books has no item with the code {code}. Check the code before you approve.",
+        "Excellent Booksis ei ole artiklit koodiga {code}. Kontrollige koodi enne kinnitamist.",
+    ),
+    "unknown_item_codes": (
+        "Excellent Books has no items with the codes {codes}. Check the codes before you approve.",
+        "Excellent Booksis ei ole artikleid koodidega {codes}. Kontrollige koode enne kinnitamist.",
+    ),
+    "row_without_price": (
+        "A row has no price: Excellent Books fills it in from its price list or the item when it saves.",
+        "Real puudub hind: Excellent Books lisab selle salvestamisel hinnakirjast või artiklilt.",
+    ),
     "price_list_edit": (
         _LIST_PRICE_EDIT + ".",
         "See on artikli hind hinnakirjas {list}. Kui kliendil on oma hind, jääb see kehtima.",
@@ -669,6 +954,7 @@ _APPROVAL_DIRECTION = (" Say this to the person in plain words and apply only if
 _PAYMENT_DIRECTION = (" Say this to the person in plain words and apply only if they confirm "
                       "this payment step itself.")
 _TOOL_TEMPLATES = {
+    "contact_default": "Excellent Books ticks Customer on a new contact. For a supplier use plan_contacts.",
     "bank_fee_invoice": "Bank fee {fee} on invoice {invoice}" + _FEE,
     "bank_fee_line": "Bank fee {fee} on this line" + _FEE,
     "credit_missing_invoice": "This preview could not compare the credit note without an invoice number in CredInv.",
@@ -726,27 +1012,22 @@ def _is_message(value):
             and isinstance(value["args"], dict))
 
 
-def _credit_history(entries, estonian):
+def _credit_history(entries, language):
     parts = []
     for entry in entries:
-        if estonian:
-            status = "kinnitatud" if entry["approved"] else "mustand"
-            total_label = "kokku"
-        else:
-            status = "approved" if entry["approved"] else "draft"
-            total_label = "total"
+        status = translated(language, "preview.approved" if entry["approved"] else "preview.draft")
+        total_label = translated(language, "preview.total")
         total = f", {total_label} {_money(entry['total'])}" if "total" in entry else ""
         parts.append(f"{entry['number']} ({status}{total})")
     return ", ".join(parts)
 
 
-def _item_lengths(entries, estonian):
-    if estonian:
-        return ". ".join(f"{label('INVc', entry['field'], 'et')}: {entry['length']} märki "
-                         f"(lubatud kuni {entry['limit']})" for entry in entries)
-    return "; ".join(f"{entry['key']} ({entry['field']}) is {entry['length']} characters; "
-                     f"an item's {entry['field']} in Excellent Books holds {entry['limit']}"
-                     for entry in entries)
+def _item_lengths(entries, language):
+    template = translated(language, "preview.item_length")
+    if language == "et":
+        return ". ".join(template.format_map(dict(entry, field=label("INVc", entry["field"], language)))
+                         for entry in entries)
+    return "; ".join(template.format_map(entry) for entry in entries)
 
 
 def _render(value, language, *, tool=False):
@@ -757,28 +1038,36 @@ def _render(value, language, *, tool=False):
     tool_template = _TOOL_TEMPLATES.get(key) if tool else None
     et = tool_template is None and language == "et" and bool(translations and translations[0])
     template = tool_template or (translations[0] if et else en)
-    if key in ("credit_history", "credit_history_limited"):
-        args = dict(args, history=_credit_history(args["history"], et))
+    if not tool and (message_text := page_texts.TRANSLATIONS.get(language, {}).get("message." + key)):
+        template = message_text
+    elif not et:
+        language = "en"
+    localized = language != "en"
+    if key in ("credit_history", "credit_history_limited", "credit_earlier"):
+        args = dict(args, history=_credit_history(args["history"], language))
     elif key in ("bank_fee_invoice", "bank_fee_line"):
         args = dict(args, fee=_money(args["fee"]))
     elif key == "credit_price":
         args = dict(args, price=_money(args["price"]), highest=_money(args["highest"]))
+    elif key == "unknown_item_codes":
+        codes = ", ".join(args["codes"])
+        if more := args["more"]:
+            codes += translated(language, "preview.more").format(more=more)
+        args = dict(args, codes=codes)
     elif key == "receipt_closed":
         args = dict(args, codes=", ".join(args["codes"]))
     elif key == "receipt_seen":
         args = dict(args, receipts=", ".join(f"{r['document']} ({r['date']})" for r in args["receipts"]))
     elif key == "item_duplicate_code":
         field = args["field"]
-        args = dict(args, field=label("INVc", field, "et") if et else field.replace("_", " "))
+        args = dict(args, field=label("INVc", field, language) if localized else field.replace("_", " "))
     elif key == "item_control":
-        args = dict(args, fields=", ".join(label("INVc", f, "et") if et else f for f in args["fields"]))
+        args = dict(args, fields=", ".join(label("INVc", f, language) if localized else f for f in args["fields"]))
     elif key == "item_too_long":
-        args = dict(args, fields=_item_lengths(args["fields"], et))
+        args = dict(args, fields=_item_lengths(args["fields"], language))
     elif key == "contact_duplicate_number":
         field = args["number_kind"]
-        number = label("CUVc", field, "et").lower() if et else {
-            "VATNr": "VAT number", "RegNr1": "registration number",
-        }[field]
+        number = translated(language, {"VATNr": "preview.vat", "RegNr1": "preview.registration"}[field])
         args = dict(args, number_kind=number)
     return template.format_map(args)
 
@@ -786,6 +1075,11 @@ def _render(value, language, *, tool=False):
 def render(message, language):
     """Render a message from a planner-owned position for the person."""
     return _render(message, language)
+
+
+def attachment_tool_message(message, language):
+    """Preserve the two existing tool languages independently of the approval page."""
+    return render(message, language if language in page_texts.TEXTS else "en")
 
 
 def english_message(message):
@@ -799,7 +1093,29 @@ def _warning(value, format_message):
     return format_message(value)
 
 
-def _project(preview, format_message, *, tool=False):
+def _attachment_summary(preview, language):
+    if preview["action"] == "create":
+        header = {f["field"]: f.get("value") for f in preview["fields"]}
+        record = page_texts.page_copy(language)["chat_new_record"]
+    else:
+        header = preview["document_now"]["header"]
+        record = preview["record_id"]
+    party = next((header[key] for key in ("Name", "CustName", "VEName", "CUName", "Addr0",
+                                          "CustCode", "VECode", "CUCode") if header.get(key)), "")
+    title = translated(language, "preview.attachments")
+    target = f"{preview['register']} {record}"
+    parts = [f"{title} — {target}" + (f" ({party})" if party else "")]
+    for item in preview["attachments"]:
+        if item["route"] == "page" and item["kb"] is None:
+            detail = translated(language, "preview.choose")
+        else:
+            detail = f"{item['kb']} KB"
+        source = f" — {item['path']}" if "path" in item else ""
+        parts.append(f"{item['file_name']} ({detail}){source}")
+    return ". ".join(parts)
+
+
+def _project(preview, format_message, *, tool=False, language="en"):
     result = dict(preview)
     register = result.get("register")
     if (isinstance(register, str) and register.casefold() == "expvc"
@@ -812,6 +1128,9 @@ def _project(preview, format_message, *, tool=False):
         # An approved sales invoice is reversed by a credit note, which this connector plans
         # (Kaupo's test 2026-12-07); a credit note itself keeps the document warning.
         result["warning"] = message("invoice_approval")
+        if result.get("price_note"):
+            result["warning"] = (format_message(result["warning"]) + " "
+                                 + format_message(message("invoice_missing_price")))
     for key in ("warning", "warnings"):
         if key in result:
             value = result[key]
@@ -823,9 +1142,21 @@ def _project(preview, format_message, *, tool=False):
                 result[key] = _warning(value, format_message)
     if isinstance(result.get("refused"), list):
         result["refused"] = [_warning(entry, format_message) for entry in result["refused"]]
-    for key in ("note", "confirm"):
+    for key in ("note", "confirm", "price_note"):
         if key in result:
             result[key] = format_message(result[key])
+    if result.get("attachments"):
+        if tool:
+            # Only the approval page and chat confirmation need the local source path.
+            result["attachments"] = [{k: v for k, v in item.items() if k != "path"}
+                                     for item in result["attachments"]]
+        summary = _attachment_summary(result, language)
+        if tool:
+            result["attachment_summary"] = summary
+        else:
+            # Both the approval window and chat show the note. Keep the slots in the stored preview.
+            result.pop("attachments")
+            result["note"] = f"{summary}. {result['note']}"
     fields = result.get("fields")
     if result.get("register") == "QTVc" and result.get("action") == "create" and isinstance(fields, list):
         rendered = []
@@ -854,7 +1185,8 @@ def tool_preview(preview, language):
     """Render the chat preview in the existing tool result shape."""
     if language != "et":
         return english(preview)
-    result = _project(preview, lambda value: _render(value, language, tool=True), tool=True)
+    result = _project(preview, lambda value: _render(value, language, tool=True),
+                      tool=True, language=language)
     if "plan_id" in result and "note" in result:
         # Keep the operational directions for the AI, including hosted's note replacement.
         result["note"] = english_message(preview["note"])
@@ -863,4 +1195,4 @@ def tool_preview(preview, language):
 
 def project(preview, language):
     """Render only the planner's display positions, leaving customer data alone."""
-    return _project(preview, lambda value: render(value, language))
+    return _project(preview, lambda value: render(value, language), language=language)

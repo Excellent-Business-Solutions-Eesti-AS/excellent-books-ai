@@ -3,7 +3,7 @@
 Küsige oma Excellent Booksi andmete kohta tavaliste sõnadega. Ühendada saab nelja viisil, kõik algavad lehelt https://booksmcp.excellent.ee/start:
 
 - **Claude veebis ja telefonis**: midagi ei paigaldata. Logite sisse MyStandardiga. See on lihtsaim viis.
-- **ChatGPT veebis, arvutis ja telefonis**: midagi ei paigaldata. Lisate ühenduse üks kord Codexi rakenduses ja logite sisse MyStandardiga.
+- **ChatGPT veebis, arvutis ja telefonis**: midagi ei paigaldata. Avage Excellent Books ChatGPT kataloogis, vajutage **Connect** ja logige sisse MyStandardiga.
 - **Microsoft Copilot (Copilot Studio)**: midagi ei paigaldata. Keegi Teie ettevõttest lisab Excellent Booksi Copilot Studio agendile ühe korra ja iga kolleeg logib sisse MyStandardiga.
 - **Claude Desktop** (Windows, macOS): laiendus, mille paigaldate Claude Desktopis.
 
@@ -23,12 +23,12 @@ Enne sisselogimist:
 
 ### Sisselogimine
 
-1. Avage lehel [claude.ai](https://claude.ai) **Plugins → Add → Add custom connector** ja lisage ühendus `https://booksmcp.excellent.ee/mcp`. Seda tuleb teha üks kord. Seejärel on ühendus Teie telefoni Claude'i rakenduses olemas, kui kasutate sama kontot. Kui kasutate Claude'i Team- või Enterprise-paketti, lisab ühenduse organisatsiooni omanik menüüs **Organization settings → Connectors → Add connector → Add a custom connector**. Seejärel saavad liikmed ühenduse luua.
+1. Avage [Excellent Books Claude'i kataloogis](https://claude.ai/plugins/id/plugin_01UMBMszCMV1WeBRVoaWiHXV) ja lisage see. Seda tuleb teha üks kord. Seejärel töötab see kõikjal, kus kasutate sama kontoga Claude'i: claude.ai, Claude Desktopi rakendus, Claude'i telefonirakendused ja Claude Code. Kui kasutate Claude'i Team- või Enterprise-paketti, lisab Excellent Booksi üks kord organisatsiooni omanik. Seejärel saavad liikmed ühenduse luua. Kui kataloogist lisamine ei õnnestu, lisage `https://booksmcp.excellent.ee/mcp` käsitsi [claude.ai](https://claude.ai) lehel **Plugins → Add → Add custom connector**. Team- või Enterprise-paketis teeb seda omanik menüüs **Organization settings → Connectors → Add connector → Add a custom connector**.
 2. Sisestage lehel **Logige Excellent Booksi sisse** Booksi serveri aadress ja nende ettevõtete koodid, mida soovite kasutada. Logige sisse MyStandardiga. Teie Booksi kasutaja sisselogimise e-posti aadress peab olema sama mis MyStandardis. Saate kasutada selle serveri ettevõtteid, millele Teie Booksi kasutajal on ligipääs. Ühendus töötab ainult nende Excellent Booksi serveritega, mille Excellent on selle jaoks lubanud; kui Teie aadress lükatakse tagasi, küsige oma Excellenti konsultandilt. Kui Teie Booksi server lubab REST API päringuid ainult kindlatelt IP-aadressidelt (seadistus „Ligipääs funktsioonidele veebist“, lahter „Lubatud IP-d“), lisage sinna booksmcp.excellent.ee aadress 80.79.116.217.
-3. Märkige isikuandmete ruut (kohustuslik). Salvestamise ruut on näha ainult seal, kus Excellent on majutatud salvestamise sisse lülitanud: Teie märge otsustab, kas Teie ühendus võib salvestada. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ panna ega seda panka saata.
-4. Isikuandmete teksti uuesti lugemiseks või salvestamise või vestluses kinnitamise valiku muutmiseks kirjutage kõigepealt oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Seejärel eemaldage ühendus oma tehisintellekti rakendusest ja looge see uuesti: sisselogimise leht küsib uuesti. Uus sisselogimine teeb uue ühenduse ning vana hoiab oma valikuid, kuni see välja logitakse. Kui olete ühenduse juba eemaldanud, tühistage juurdepääs MyStandardis.
+3. Märkige isikuandmete ruut (kohustuslik). Kui Excellent on lubanud salvestamise veebiühenduse kaudu, näete ka salvestamise ruutu. Märkige see ruut, kui soovite muudatusi salvestada. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa märkida ruutu „Tellitud“ ega saata tasumist panka.
+4. Isikuandmete teksti uuesti lugemiseks või salvestamise või vestluses kinnitamise valiku muutmiseks kirjutage kõigepealt oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Seejärel eemaldage ühendus oma tehisintellekti rakendusest ja looge see uuesti: sisselogimise leht küsib uuesti. Uus sisselogimine teeb uue ühenduse ning vana hoiab oma valikuid, kuni see välja logitakse. Kui olete ühenduse juba eemaldanud, tühistage ligipääs MyStandardis.
 
-Tehisintellekt näeb seitset tööriista, kui majutatud salvestamine on välja lülitatud, ja kahtteist, kui see on sisse lülitatud. Ilma Teie enda salvestamise märketa ei saa Teie ühendus kirjutamistööriistu kasutada. Mõned aruanded sellel ühendusel ei tööta, mõnel Booksi versioonil ei tööta ükski: siis ütleb tehisintellekt seda ja võib proovida vastata Teie registrite põhjal.
+Tehisintellekt näeb seitset tööriista, kui salvestamine veebiühenduse kaudu on välja lülitatud, ja kahtteist, kui see on sisse lülitatud. Kui Te ei märgi salvestamise ruutu, ei saa tehisintellekt salvestamise tööriistu kasutada. Mõned aruanded sellel ühendusel ei tööta, mõnel Booksi versioonil ei tööta ükski: siis ütleb tehisintellekt seda ja võib proovida vastata Teie registrite põhjal.
 
 Kasutage arvutis Claude Desktopi laiendust ja telefonis majutatud ühendust. Kui Claude Desktopis on mõlemad saadaval, lülitage vestluses välja see, mida Te parajasti ei kasuta.
 
@@ -68,9 +68,9 @@ Kinnituslehe kasutamisel:
 1. Tehisintellekt koostab muudatuse ja näitab Teile eelvaadet koos lingiga selle muudatuse kinnituslehele. Midagi ei salvestata.
 2. Avage kinnitusleht. **Kontrollige kõigepealt aadressi: see peab algama sõnadega `https://booksmcp.excellent.ee/approve`.**
 3. Leht näitab salvestatud eelvaadet: kuhu see läheb (server, ettevõte, Teie Booksi kasutaja), milline tehisintellekti rakendus seda palus ja iga välja, mis määratakse või muudetakse. Muudatus, mis kannab pearaamatusse, liigutab laoseisu või muudab makset, palub enne kinnitamist märkida, et Te sellest aru saate.
-4. Vajutage **Kinnita** või **Keeldu**. Seejärel minge tagasi vestlusse. Üksnes klõps ei saada salvestust teele: tehisintellekt viib kinnitatud muudatuse läbi ja loeb selle tagasi. Kui tehisintellekt on ootamise lõpetanud, paluge tal jätkata.
+4. Vajutage **Kinnita** või **Loobu**. Seejärel minge tagasi vestlusse. Pärast Teie kinnitust salvestab tehisintellekt muudatuse ja kontrollib tulemust. Kui tehisintellekt on ootamise lõpetanud, paluge tal jätkata.
 
-Kui sellel brauseril on kinnitusligipääs, lisage järjehoidjatesse `https://booksmcp.excellent.ee/approve`: see näitab kõiki selles brauseris Teie kinnitust ootavaid muudatusi, seega saate lingi asemel kasutada järjehoidjat. **Keeldu kõigist** seal keeldub selles brauseris veel ootavatest muudatustest; juba kinnitatud muudatusi see ei mõjuta. Et anda kinnitusligipääs teisele brauserile, eemaldage oma tehisintellekti rakendusest majutatud ühendus ja logige selles brauseris uuesti MyStandardiga sisse.
+Kui sellel brauseril on kinnitusligipääs, lisage järjehoidjatesse `https://booksmcp.excellent.ee/approve`: see näitab kõiki selles brauseris Teie kinnitust ootavaid muudatusi, seega saate lingi asemel kasutada järjehoidjat. Kui vajutate **Loobu kõigist**, loobute kõigist selles brauseris veel ootavatest muudatustest. See ei mõjuta juba kinnitatud muudatusi. Et anda kinnitusligipääs teisele brauserile, eemaldage oma tehisintellekti rakendusest majutatud ühendus ja logige selles brauseris uuesti MyStandardiga sisse.
 
 Brauseris kinnitamisel ei salvestata midagi enne, kui kinnitusaknas on vajutatud Kinnita. Igaüks, kes kasutab brauseriprofiili, kus kinnitusaken on, saab seda vajutada, seega kinnitage ainult oma profiilis. Ainult vestlust võimaldav tehisintellekti klient, millel ei ole tööriista Teie brauseri, ekraani ega selle arvuti käsurea juhtimiseks, ei saa seda vajutada. Tehisintellekt, millel selline tööriist on (brauserilaiendus, arvuti kasutamine või käsurida nagu Claude Code'is), tegutseb Teie nimel ja võiks samuti Kinnita vajutada; ühendus ei erista tema klõpsu Teie omast.
 
@@ -83,13 +83,32 @@ Piirangud:
 - Kinnitusleht vajab brauserit, millega sisse logisite. Tehisintellekti kliendi ligipääs ühendusele ei anna talle ligipääsu sellele lehele.
 - Kui Te ei ole kindel, kas muudatus salvestati, kontrollige Excellent Booksis, enne kui uuesti palute.
 
+### Ühendus lakkas mõne nädala pärast töötamast
+
+Kui Te ühendust 30 päeva ei kasuta, logib see Teid välja.
+
+1. Avage tehisintellekti rakenduses **Plugins** (vanemas versioonis **Connectors**).
+2. Eemaldage Excellent Booksi ühendus.
+3. Looge ühendus uuesti.
+4. Logige sisse MyStandardiga.
+
 ## ChatGPT veebis, arvutis ja telefonis: midagi ei paigaldata
 
 Töötab veebis, telefonis ning arvutirakenduses nii Windowsis kui ka Macis.
 
-### Teie ettevõte kasutab ChatGPT Businessi või Enterprise'i
+### Lisage Excellent Books ChatGPT kataloogist
 
-Liikmed ei saa serverit ise lisada, seega lisab ChatGPT administraator Excellent Booksi kogu tööruumile ühe korra:
+1. Avage [Excellent Books ChatGPT kataloogis](https://chatgpt.com/plugins/plugin_asdk_app_6b0dc5b85ed88191a04d370e7103e8df) ja vajutage **Connect**.
+2. Sisestage Excellent Booksi sisselogimislehel Booksi serveri aadress ja nende ettevõtete koodid, mida soovite kasutada. Seejärel logige sisse MyStandardiga.
+3. Alustage uut vestlust ja küsige midagi oma Booksi andmete kohta.
+
+ChatGPT Businessis ja Enterprise'is otsustab ChatGPT administraator, millised pluginad on saadaval. Kui Te ei saa Excellent Booksi lisada, saatke administraatorile ülalolev link. Igaüks logib sisse oma Booksi andmetega ja näeb ainult seda, mida tema enda Booksi kasutaja tohib näha.
+
+Kas lisasite Excellent Booksi varem käsitsi? See töötab edasi ja Te ei pea midagi muutma.
+
+### Käsitsi: ChatGPT Business või Enterprise
+
+Kasutage neid samme ainult siis, kui kataloogist lisamine ei õnnestu. ChatGPT administraator lisab Excellent Booksi kogu tööruumile ühe korra:
 
 1. Avage admin.openai.com-is **Plugins**, vajutage **Add** ja valige **Create MCP plugin**.
 2. Name: `Excellent Books`. Server URL: `https://booksmcp.excellent.ee/mcp`. Authentication: OAuth.
@@ -99,7 +118,7 @@ Liikmed ei saa serverit ise lisada, seega lisab ChatGPT administraator Excellent
 
 Seejärel lülitab igaüks ChatGPT-s jaotises **Plugins** Excellent Booksi sisse ja logib esimesel korral sisse oma Booksi andmetega. Igaüks näeb ainult seda, mida tema enda Booksi kasutaja tohib näha.
 
-### Teie oma ChatGPT (Plus või Pro)
+### Käsitsi: Teie oma ChatGPT (Plus või Pro)
 
 1. Avage **Plugins**, vahekaart **MCPs**, vajutage **Add** ja valige **Add MCP server**.
 2. Name: `Excellent Books`. Type: **Streamable HTTP**. URL: `https://booksmcp.excellent.ee/mcp`. Vajutage **Save**.
@@ -182,15 +201,15 @@ Paluge Claude'il avada Excellent Booksi seaded. Avage lehel **Excellent Booksi �
 
 Kui salvestamine on sees:
 
-- Tehisintellekt võib koostada uusi kirjeid ja muudatusi toetatud registrites ja väljades, Teie Excellent Booksi õiguste piires: pakkumisi, tellimusi, müügiarveid, tarneid, ostutellimusi, ostuarveid, makseid, kontakte, artikleid ja muud. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa sellele linnukest „Tellitud“ panna ega seda panka saata.
-- Vaikimisi avab ühendus Teie arvutis brauseris kinnitusakna. Aken näitab, mis salvestatakse. Keeldu viskab selle eelvaate minema. Mis sai enne seda kinnitatud, näiteks tarne jaoks tehtud uus tarnija või artikkel, jääb Excellent Booksi.
+- Tehisintellekt võib koostada uusi kirjeid ja muudatusi toetatud registrites ja väljades, Teie Excellent Booksi õiguste piires: pakkumisi, tellimusi, müügiarveid, tarneid, ostutellimusi, ostuarveid, makseid, kontakte, artikleid ja muud. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa märkida ruutu „Tellitud“ ega saata tasumist panka.
+- Vaikimisi avab ühendus Teie arvutis brauseris kinnitusakna. Aken näitab, mis salvestatakse. Kui vajutate **Loobu**, ei salvestata seda muudatust. Mis sai enne seda kinnitatud, näiteks tarne jaoks tehtud uus tarnija või artikkel, jääb Excellent Booksi.
 - Brauseris kinnitamisel ei salvestata midagi enne, kui kinnitusaknas on vajutatud Kinnita. Igaüks, kes kasutab brauseriprofiili, kus kinnitusaken on, saab seda vajutada, seega kinnitage ainult oma profiilis. Ainult vestlust võimaldav tehisintellekti klient, millel ei ole tööriista Teie brauseri, ekraani ega selle arvuti käsurea juhtimiseks, ei saa seda vajutada.
 - Kui lülitate sisse vestluses kinnitamise, salvestatakse muudatus pärast seda, kui ütlete vestluses „jah“. Kui muudatus mõjutab pearaamatut, laoseisu või makset, on see kokkuvõttes kirjas enne, kui vastate. Teie tehisintellekt edastab selle vastuse ja ühendus ei saa kontrollida, kas vastus tuli Teilt. Lisage oma jah-le eelvaates olev kinnituskood. Selle valiku sisselülitamiseks valige lehel Excellent Booksi ühendamine jaotises **Muud seaded** **Kinnita vestluses**. Vajutage **Salvesta need valikud**, seejärel sulgege Claude Desktop ja avage see uuesti. Väljalülitamine hakkab kehtima kohe pärast valiku salvestamist. Pikad eelvaated ja muudatused, mille puhul tuleb kontrollida pooleli jäänud salvestamist, avavad endiselt kinnitusakna.
 - Tehisintellekt, millel selline tööriist on (brauserilaiendus, arvuti kasutamine või käsurida nagu Claude Code'is), tegutseb Teie nimel ja võiks samuti Kinnita vajutada; ühendus ei erista tema klõpsu Teie omast. Ärge laske sellisel tehisintellektil Excellent Booksiga töötada, kui salvestamine on sees.
 - Claude Code võib sellel arvutil käske käivitada, seega jätke Claude Code'i puhul salvestamine välja.
 - Eelvaade jääb avatuks 15 minutiks. Kui Te ei ole umbes kahe minuti pärast Kinnita vajutanud, öeldakse tehisintellektile, et aken ootab veel. Kui olete selle vajutanud, paluge tehisintellektil jätkata. Kui salvestamine ei ole alanud viie minuti jooksul Teie kinnitusest ja nende 15 minuti jooksul, kinnitus aegub ja midagi ei salvestata. Alanud salvestus lõpetatakse.
-- Kui Te ei ole kindel, kas muudatus salvestati, kontrollige Excellent Booksis, enne kui uuesti palute. Kui ühendus katkes kirjutamise ajal, kontrollige kõigepealt tulemust. Seejärel taaskäivitage Claude Desktop.
-- Hoidke Claude Desktopi enda kinnitus ühenduse kirjutamistööriista jaoks sisse lülitatud. See on teine kontroll, mitte see, millele ühendus tugineb.
+- Kui Te ei ole kindel, kas muudatus salvestati, kontrollige Excellent Booksis, enne kui uuesti palute. Kui ühendus katkes salvestamise ajal, kontrollige kõigepealt tulemust. Seejärel taaskäivitage Claude Desktop.
+- Jätke Claude Desktopis salvestamise tööriista kasutamiseks kinnituse küsimine sisse. See on teine kontroll, mitte see, millele ühendus tugineb.
 
 ### Isikuandmed Claude Desktopis
 
@@ -207,6 +226,21 @@ Näiteid:
 - Näita mulle eelmise kuu saldoandmikku.
 - Mis on meie laoseisu väärtus?
 - Kui palju me septembris sellele kliendile müüsime?
+- Anna mulle sellest kliendist ülevaade: kui palju ta võlgu on ning viimased arved, tellimused ja tegevused.
+- Kui palju me sellele tarnijale võlgu oleme? Näita mulle ka viimaseid ostuarveid ja ostutellimusi.
+- Näita mulle artikli 2007 müügihinda ja laoseisu ladude kaupa.
+- Näita mulle kannet ARVE.286.
+- Salvesta müügiarve nr 728 PDF-failina.
+- Salvesta kõik tasumata müügiarved Exceli failina.
+- Kuu lõpu kontroll detsembri kohta: näita kinnitamata müügiarveid, ostuarveid, lähetusi, laosissetulekuid, laekumisi, tasumisi ja kuluaruandeid. Näita ka tellimusi, mis on lähetatud, aga arveldamata, ning kaupa, mis on saabunud ostuarveta.
+
+Exceli failis on kõik päringule vastavad read või rühmad, isegi kui vestluses näete ainult kolme esimest rida. Kui ridu on liiga palju, ütleb ühendus seda ja faili ei tee: küsige lühema perioodi kohta.
+
+Saate küsida korraga üht dokumenti PDF-failina või üht dokumendile lisatud faili nime järgi. Faili suurus võib olla kuni 25 MB. Kui vajate Booksi uuemat versiooni, annab ühendus sellest teada. PDF-failina saate küsida müügiarvet, müügitellimust, pakkumist ja ostuarvet. **Kui Books loob müügiarvest PDF-faili, märgib ta arve trükituks ilma Teilt kinnitust küsimata.** Faili sisu vestlusse ei saadeta.
+
+Kui kasutate majutatud ühendust, avage vestluses saadud link ja valige **Laadi alla**. **Igaüks, kellel on link, saab faili kuni 10 minuti jooksul alla laadida.** Ärge jagage linki teistega. Server hoiab mälus iga ühenduse kohta kuni viis faili. Uutele failidele ruumi tegemiseks võivad vanemad lingid aeguda varem. Kui logite välja, kaotavad kõik selle ühenduse lingid kehtivuse.
+
+Kui ühendus töötab Teie arvutis, salvestab see faili kausta **Downloads/Excellent Books**. Kui kausta **Downloads** pole, kasutab ühendus selle asemel Teie kodukausta. Vestluses näete faili asukohta.
 
 Küsige mis tahes keeles. Ühendus leiab õige aruande või registri ise. Kui vastus näib tulevat valest aruandest, küsige uuesti ja nimetage, mida soovite.
 
@@ -218,24 +252,29 @@ Mitme ettevõtte puhul nimetab tehisintellekt igas vastuses ettevõtte või, kui
 
 ## Mida kinnitamine teeb
 
-Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK) teeb sedasama, mis selle kinnitamine Excellent Booksis: arve kantakse pearaamatusse, tarne võtab laost kauba välja ja tellimus muudab tellitud koguseid. Laosissetulek salvestatakse juba kinnitatuna, seega laoseis muutub kohe. Laekumise kinnitamine vähendab müügiarve avatud summat. Eelvaade hoiatab iga sellise tegevuse eest ja ühtegi neist ei saa ühenduse kaudu tagasi võtta. Tarnijale tehtav tasumine salvestatakse ainult mustandina; linnukese „Tellitud“ panete sellele Excellent Booksis ise.
+Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK) teeb sedasama, mis selle kinnitamine Excellent Booksis: arve kantakse pearaamatusse, tarne võtab laost kauba välja ja tellimus muudab tellitud koguseid. Laosissetulek salvestatakse juba kinnitatuna, seega laoseis muutub kohe. Laekumise kinnitamine (OK) vähendab müügiarve avatud summat. Eelvaade hoiatab iga sellise tegevuse eest ja ühtegi neist ei saa ühenduse kaudu tagasi võtta. Tarnijale tehtav tasumine salvestatakse ainult mustandina. Ruudu „Tellitud“ märgite Excellent Booksis ise.
 
-- Dokumendi kinnitamine (OK), laekumise kinnitamine ja laosissetulek salvestatakse alles siis, kui olete andnud teada, et saate eelvaates näidatud hoiatusest aru: kinnitusaknas linnukesega või, kui vestluses kinnitamine on sisse lülitatud, vestluses jaatavalt vastates. Ühendus ei võta dokumendilt kinnitust ära ega märgi dokumenti kehtetuks.
+- Dokumendi või laekumise kinnitamine (OK) ja laosissetuleku salvestamine eeldavad, et annate teada, et mõistate eelvaates näidatud hoiatust. Selleks märkige kinnitusaknas ruut. Kui olete vestluses kinnitamise sisse lülitanud, vastake vestluses „jah“. Ühendus ei võta dokumendilt kinnitust ära ega märgi dokumenti kehtetuks.
 - See ei kustuta midagi. Kustutage Excellent Booksis.
 - See ei muuda seadeplokke, ligipääsuõigusi, sisselogimisi, litsentse, ajastatud töid, järjekordi, serveriregistreid, ajalugusid ega registreid, mida Books ise peab (avatud arved, ettemaksed, laoseis).
 - Kannetest loob ühendus käsitsi kandeid ja muudab ainult neid, mis on endiselt käsitsi tehtud; dokumendist tekkinud kannet see ei muuda.
 - See ei sea ega eemalda postitamise ja oleku märkeid peale kinnituse, näiteks laoliikumise saadetud märget või tootmise valmis märget. Määrake need Excellent Booksis.
 - Teine kasutaja võib dokumenti muuta lõppkontrolli ja kinnituse salvestamise vahel. Pärast salvestamist kontrollib ühendus dokumendi uuesti üle. Kui ühendus annab muudatusest teada, avage dokument Excellent Booksis ja parandage see seal.
-- Tarnijale tehtava tasumise mustandile saab ühendus kirjutada makseviisi, kuupäeva, kommentaari, arve ja summa. Märked „Tellitud“ ja „Kinnita“ panete Excellent Booksis ise.
+- Tarnijale tehtava tasumise mustandile saab ühendus salvestada makseviisi, kuupäeva, kommentaari, arve ja summa. Ruudud „Tellitud“ ja „Kinnita“ märgite Excellent Booksis ise.
 - Müügiarve läheb ainult kontaktile, mis on märgitud kliendiks.
-- Ostuarvete kirjutamine nõuab kontrollitud Booksi versiooni. Kui ühendus ei saa versiooni kontrollida, sisestage arve Excellent Booksis.
+- Ostuarvete salvestamine nõuab kontrollitud Booksi versiooni. Kui ühendus ei saa versiooni kontrollida, sisestage arve Excellent Booksis.
 
 ## Igapäevased muudatused
 
+- „Koosta pakkumise nr 322 põhjal müügitellimus.“ Kui kiidate eelvaate heaks, koostab Books kinnitamata müügitellimuse ja seob selle pakkumisega.
+- „Võta ostutellimuse nr 86 ülejäänud kaup lattu PL.“ Enne laosissetuleku kinnitamist kontrollige koguseid ja hindu.
 - **Kreeditarve**: paluge kreeditarvet mõnele arvele. Tehisintellekt koostab selle arve numbriga ning positiivsete koguste ja hindadega. Ühendus kontrollib, et arve on kinnitatud ja kuulub samale kliendile, ning hoiatab, kui krediteeritakse rohkem, kui arvel oli või on veel tasumata. Kinnitatud kreeditarvet parandatakse Excellent Booksis.
 - **Laekumine pangatasuga**: andke summa, mille klient tegelikult maksis, ja pangatasu, mitte kontole jõudnud netosumma. Books kirjendab tasu pangakuludesse.
 - **Kulutus**: iga tšekk eraldi real koos konto, käibemaksuga summa, käibemaksukoodi, kuupäeva, tarnija ja dokumendi numbriga. Kui real pole käibemaksukoodi, valib Books koodi ise; eelvaade ütleb seda. Kinnitatud kulutust ühenduse kaudu ei muudeta.
 - **Tegevus (kõne, kohtumine, ülesanne)**: andke tegevuse tüüp, klient ja kellaaeg 24-tunnisena, näiteks 14:30. Tegevuse tehtuks märkimine on lõplik: Books ei luba tehtud tegevust muuta ega uuesti avada.
+- **Fail kirjele, valitud kinnituslehel**: paluge tehisintellektil lisada fail kirjele, näiteks müügitellimusele, pakkumisele, arvele, ostuarvele, artiklile, kontaktile, tegevusele või tarnijale tehtava tasumise mustandile. Kinnituslehel on kirje näha; valige fail seal ja vajutage siis Kinnita. Fail liigub Teie brauserist otse ühendusse, mitte vestluse kaudu. Pärast salvestamist kontrollib ühendus, et Excellent Books näitab faili kirje juures. Faili, mis on seal juba sama nime ja suurusega olemas, teist korda ei lisata. Laosissetulekutele, kulutustele, kannetele ja hindadele nii faile lisada ei saa; lisage need Excellent Booksis.
+- **Väike fail vestlusest**: kuni 100 KB faili saab tehisintellekt ise kaasa saata, nii et kui vestluses kinnitamine on sisse lülitatud, saate selle kinnitada vestluses. Suurema faili valite kinnituslehel.
+- **Fail Teie enda arvutis**: kui ühendus töötab Teie enda arvutis, andke tehisintellektile faili täielik asukoht. Kinnitusaknas on näha faili nimi ja suurus. Salvestamisel loeb ühendus faili uuesti ja peatub, kui fail on vahepeal muutunud. Veebis töötav ühendus Teie arvutis olevaid faile lugeda ei saa.
 
 ## Mida see ei tee, kes iganes palub
 

@@ -22,11 +22,13 @@ import json
 import os
 import re
 import time
+from collections import OrderedDict
 from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 from urllib.error import URLError
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, ref
 
 from . import config
 
@@ -54,7 +56,34 @@ _TIMED_OUT = object()
 
 _memory: dict = {}          # (server, version) -> (windows or None, when, background only)
 _hosted_memory = WeakKeyDictionary()  # per-session failures and lists without a known build
-_hosted_success: dict[tuple[str, str], dict] = {}
+
+
+class _HostedListings:
+    """Successful listings shared by server, company and build across hosted workers."""
+
+    def __init__(self):
+        self._entries = OrderedDict()
+        self._lock = Lock()
+
+    def get(self, key):
+        with self._lock:
+            if key in self._entries:
+                self._entries.move_to_end(key)
+                return self._entries[key]
+
+    def __setitem__(self, key, value):
+        with self._lock:
+            self._entries[key] = value
+            self._entries.move_to_end(key)
+            if len(self._entries) > 20:
+                self._entries.popitem(last=False)
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+
+
+_hosted_success = _HostedListings()
 
 
 def forget() -> None:
@@ -138,6 +167,64 @@ def _is_timeout(exc: Exception) -> bool:
         isinstance(exc, URLError) and isinstance(exc.reason, TimeoutError))
 
 
+class _ListingFailure:
+    """Hosted discovery keeps only the type, never the exception, message or traceback."""
+
+    def __init__(self, exc, error, *, blocked=False):
+        from . import erp
+        self.error_type = getattr(exc, "books_error_type", type(exc).__name__)
+        self.error = error
+        self.blocked = blocked
+        self.when = time.time()
+        self.retry_next = error is not TimeoutError and not erp.looks_like_a_crash(exc)
+        # Hosted warm-up and work share a clock. Identify the turn without retaining it.
+        clock = erp.desktop_read_remaining.get()
+        self.turn = ref(clock) if clock is not None else None
+
+    def current_turn(self):
+        from . import erp
+        clock = erp.desktop_read_remaining.get()
+        return clock is not None and self.turn is not None and self.turn() is clock
+
+    def tells_now(self):
+        """Still the answer: this call saw it, or Books went away within the last minute. Later
+        the server may be up again while the retry waits, so the caller says that instead."""
+        return self.current_turn() or (self.error is ConnectionError and time.time() - self.when < 60)
+
+    def raise_error(self):
+        error = self.error()
+        error.books_error_type = self.error_type
+        raise error
+
+
+def _failure(exc):
+    from . import erp
+    if config.mode() != "hosted":
+        return _TIMED_OUT if _is_timeout(exc) else None
+    if _is_timeout(exc):
+        return _ListingFailure(exc, TimeoutError)
+    if erp.books_unreachable(exc):
+        return _ListingFailure(exc, ConnectionError)
+    if isinstance(exc, (RuntimeError, AssertionError, TypeError)):
+        return _ListingFailure(exc, RuntimeError)
+    return None
+
+
+def listing_failure(session, memory=None):
+    """The reason a required listing is missing, for this session and build only."""
+    if config.mode() != "hosted":
+        return None
+    cache = (_hosted_memory if memory is None else memory).get(session, {})
+    key = (str(getattr(getattr(session, "cfg", None), "api_base", "") or ""),
+           getattr(session, "system_version", None))
+    cached = cache.get(key)
+    if cached and isinstance(cached[0], _ListingFailure):
+        failure = cached[0]
+        # The marker lasts. Only the call that saw the reset lost its connection.
+        if not failure.blocked or failure.current_turn():
+            return failure
+
+
 def _use_cached(memory, key, session, read, retry, retry_after) -> bool:
     """Honor each failure's backoff. Local timeouts use the background retry when installed.
     Hosted failures use the foreground, inside the origin's gate."""
@@ -145,6 +232,15 @@ def _use_cached(memory, key, session, read, retry, retry_after) -> bool:
     if cached is None:
         return False
     value, when, background_only = cached
+    if isinstance(value, _ListingFailure):
+        if value.blocked:
+            return True
+        if value.retry_next:
+            if value.current_turn():
+                return True
+            memory.pop(key)
+            return False
+        return time.time() - when < retry_after
     now = time.time()
     if not background_only:
         return value is not None or now - when < retry_after
@@ -171,7 +267,7 @@ def _fetch(session, timeout):
         return windows_from(response.json()) or None
     except Exception as exc:  # an older build without the endpoint, a timeout, a body that is not JSON
         _raise_a_stop(exc)
-        return _TIMED_OUT if _is_timeout(exc) else None
+        return _failure(exc)
 
 
 def customer_windows(session, *, retry=False) -> Optional[dict]:
@@ -193,22 +289,29 @@ def customer_windows(session, *, retry=False) -> Optional[dict]:
         try:
             session.login()
         except Exception as exc:
+            from . import erp
             _raise_a_stop(exc)
-            memory[(server, "login failed")] = (None, time.time(), False)
+            if local or not erp.books_unreachable(exc):
+                memory[(server, "login failed")] = (None, time.time(), False)
             return None
     version = getattr(session, "system_version", None)
     key = (server, version)
     if _use_cached(memory, key, session, customer_windows, retry, RETRY_AFTER):
-        return memory[key][0]
+        return held(session)
     shared_key = _shared_key(session, version) if not local else None
-    if key not in memory and shared_key in _hosted_success:
-        return _hosted_success[shared_key]
+    if shared_key is not None and key not in memory:
+        cached = _hosted_success.get(shared_key)
+        if cached is not None:
+            return cached
     windows = _read_disk(_cache_file(server, version)) if version and local else None
     if windows is None:
         windows = _fetch(session, RETRY_TIMEOUT if retry else FETCH_TIMEOUT)
         # A re-login inside the fetch can reveal a new build: the list is that build's (N5).
         version = getattr(session, "system_version", None) or version
         key = (server, version)
+        if isinstance(windows, _ListingFailure):
+            memory[key] = (windows, time.time(), False)
+            return None
         if windows and windows is not _TIMED_OUT and version and local:
             _write_disk(_cache_file(server, version), version, windows)
     timed_out = windows is _TIMED_OUT
@@ -232,7 +335,8 @@ def held(session) -> Optional[dict]:
            getattr(session, "system_version", None))
     memory = _memory_for(session, _memory, _hosted_memory)
     if key in memory:
-        return memory[key][0]
+        value = memory[key][0]
+        return None if isinstance(value, _ListingFailure) else value
     if memory is not _memory:
         return _hosted_success.get(_shared_key(session, key[1]))
     return None

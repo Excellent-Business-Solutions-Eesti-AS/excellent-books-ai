@@ -5,15 +5,18 @@ import asyncio
 import logging
 import os
 import re
+import secrets
 import sys
 import weakref
 from pathlib import Path
 from collections import OrderedDict, deque
 from collections.abc import Callable
-from contextlib import asynccontextmanager, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from hashlib import sha256
 from ipaddress import IPv6Address, ip_address
 from math import ceil
 from threading import Event, Lock
@@ -35,7 +38,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import approval, audit, auth, config, consent, erp, page_texts, privacy, usage
+from . import approval, attachments, audit, auth, config, consent, erp, page_texts, privacy, usage
 
 if TYPE_CHECKING:
     from . import hosted_store, standardid
@@ -43,7 +46,8 @@ if TYPE_CHECKING:
 # Released 2026-11-27 (Kaupo: "make live switch when you think its ready for first customers").
 RELEASED = True
 PKOREA = "pkorea.excellent.ee:4455"
-REGISTRATIONS_PER_HOUR = 10
+REGISTRATIONS_PER_HOUR = 60
+MAX_REGISTRATION_BYTES = 16 * 1024  # stored without a sign-in; the largest real one is 616 bytes
 MAX_CONNECTIONS = 500
 WAIT_TIMEOUT = 60.0
 # Hosted writing (design 2026-11-17, section 11): per connection.
@@ -52,6 +56,8 @@ PLANS_PER_HOUR = 30
 MAX_WAITING = 3
 PREVIEW_BYTES = 256 * 1024
 CLIENT_NAME_CHARS = 60
+# Distinguish grants that an administrator can end from another process.
+GEMINI_GRANT_PREFIX = "gemini."
 # apply_approved's wait for the click (design sections 2 and 11): up to OPEN_WAIT seconds for the
 # approval page to be opened, then up to CLICK_WAIT for the click. Settings, each at most
 # MAX_WAIT_SETTING: the tool-call time limit of claude.ai and ChatGPT is not verified (Task 45h).
@@ -182,6 +188,7 @@ def write_lifespan(app, sessions) -> None:
     @asynccontextmanager
     async def lifespan(app):
         global _active_writes
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=64))
         async with original(app) as state:
             _active_writes = sessions._write_drain
             await prune_logs()
@@ -431,6 +438,8 @@ class ConnectionPlans(approval.PlanStore):
     and a90dac7). `issued()` is told once a plan is issued (the hourly count). `close()` (the
     connection was dropped) refuses every later plan."""
 
+    uncertain_seconds = 15 * 60
+
     def __init__(self, may_issue=None, issued=None):
         super().__init__(max_plans=MAX_PLANS)
         self._may_issue = may_issue
@@ -442,14 +451,18 @@ class ConnectionPlans(approval.PlanStore):
         """No new plan from now on. A plan already executing still finishes in this store."""
         with self._changed:
             self.closed = True
+            for pid in self._held_files.keys() | self._file_sessions.keys():
+                plan = self._plans[pid]
+                if plan.state != "executing":
+                    self._close(plan, "expired")
 
-    def issue(self, envelope, payload):
+    def issue(self, envelope, payload, *, file_session=None, reservation=None):
         if len(envelope.preview.encode("utf-8")) > PREVIEW_BYTES:
             raise PreviewTooLarge(PREVIEW_TOO_LARGE)
         refusal = self._may_issue(True) if self._may_issue is not None else None
         if refusal:                         # may fetch: outside the store's lock
             raise PlanRefused(refusal)
-        plan_id = super().issue(envelope, payload)
+        plan_id = super().issue(envelope, payload, file_session=file_session, reservation=reservation)
         if self._issued is not None:
             self._issued()
         usage.hosted_plan("issued")
@@ -464,23 +477,30 @@ class ConnectionPlans(approval.PlanStore):
     def _closed_plan(self, plan, state):
         if state == "expired" and plan.state == "approved":
             state = "approval_expired"
-        return approval.ClosedPlan(plan.plan_id, state)
+        return approval.ClosedPlan(plan.plan_id, state, preview_language=plan.payload.get("preview_language"))
 
     def _done_plan(self, plan, outcome):
         # The preview and the write data go; the outcome stays for a repeated apply_approved.
         return approval.DonePlan(plan.plan_id, "done", outcome, approval.plan_register(plan),
-                                 plan.payload.get("preview_language"))
+                                 preview_language=plan.payload.get("preview_language"))
 
     def expire_plans(self) -> None:
         with self._changed:
             for plan in self._plans.values():
                 self._expire(plan)
 
-    def approve(self, plan_id, digest, acknowledged, *, via=None) -> None:
-        with self._write_drain.lock:
-            if self._write_drain.stopping:
-                raise Draining()
-            super().approve(plan_id, digest, acknowledged, via=via)
+    def approve(self, plan_id, digest, acknowledged=False, *, via=None, files=None,
+                reservation=None, guard=nullcontext) -> None:
+        @contextmanager
+        def while_running():
+            # Take the shared drain lock only for the final swap, after the connection lock.
+            with guard(), self._write_drain.lock:
+                if self._write_drain.stopping:
+                    raise Draining()
+                yield
+
+        super().approve(plan_id, digest, acknowledged, via=via, files=files,
+                        reservation=reservation, guard=while_running)
 
     def draining(self) -> bool:
         return self._write_drain.draining()
@@ -802,7 +822,7 @@ class _OriginTurns:
 class ServerGate:
     """Bound Books work per HTTPS origin and alternate among queued grants on the event loop."""
 
-    def __init__(self, max_running=1, max_waiting=8, max_waiting_per_grant=2):
+    def __init__(self, max_running=1, max_waiting=24, max_waiting_per_grant=8):
         if max_running < 1 or min(max_waiting, max_waiting_per_grant) < 0:
             raise ValueError("The gate needs a running slot and non-negative queue limits.")
         self.max_running = max_running
@@ -934,20 +954,91 @@ def restorer(store: hosted_store.HostedOAuthStore, client: standardid.Client, en
     return restore
 
 
+@dataclass(frozen=True, repr=False)
+class _Download:
+    grant: str
+    language: str
+    file: attachments.AttachedFile
+    expires: float
+
+
+class FileLinks:
+    """Public links hold no Books session. Only the tool answer gets the raw token."""
+
+    MAX_BYTES = 100 * 1024 * 1024
+    MAX_GRANT_BYTES = 30 * 1024 * 1024
+    SECONDS = 600
+
+    def __init__(self, issuer_base: str):
+        self._base = issuer_base + "/file/"
+        self._lock = Lock()
+        self._files: dict[bytes, _Download] = {}
+
+    def _expire_locked(self, now):
+        for key in [k for k, item in self._files.items() if item.expires <= now]:
+            del self._files[key]
+
+    def expire(self):
+        with self._lock:
+            self._expire_locked(monotonic())
+
+    def forget(self, grant):
+        with self._lock:
+            for key in [k for k, item in self._files.items() if item.grant == grant]:
+                del self._files[key]
+
+    def issue(self, grant, language, file):
+        with self._lock:
+            now = monotonic()
+            self._expire_locked(now)
+            # Dict order is issue order. Only evict if the new file will fit.
+            own = deque(k for k, item in self._files.items() if item.grant == grant)
+            total = file.size + sum(item.file.size for item in self._files.values())
+            own_bytes = sum(self._files[k].file.size for k in own)
+            if file.size > self.MAX_GRANT_BYTES or total - own_bytes > self.MAX_BYTES:
+                return {"error": "downloads_busy", "why": "Please try again in a few minutes."}
+            while len(own) >= 5 or total > self.MAX_BYTES or own_bytes + file.size > self.MAX_GRANT_BYTES:
+                size = self._files.pop(own.popleft()).file.size
+                total -= size
+                own_bytes -= size
+            token = secrets.token_urlsafe(32)
+            expires = datetime.fromtimestamp(time() + self.SECONDS, timezone.utc)
+            self._files[sha256(token.encode()).digest()] = _Download(
+                grant, language, file, now + self.SECONDS)
+            return {"name": file.name, "kb": file.kb, "url": self._base + token,
+                    "expires_utc": expires.isoformat().replace("+00:00", "Z")}
+
+    def get(self, token: str) -> _Download | None:
+        with self._lock:
+            self._expire_locked(monotonic())
+            return self._files.get(sha256(token.encode()).digest())
+
+
 class BooksSessions:
     """Keep process-local Books sessions, restoring sealed grants on demand."""
 
     def __init__(self, restore: Callable[[str], BooksConnection | None] | None = None,
-                 *, store: hosted_store.HostedOAuthStore | None = None) -> None:
+                 *, store: hosted_store.HostedOAuthStore | None = None, issuer_base: str = "") -> None:
         self._write_drain = _WriteDrain()
         self._connections: OrderedDict[str, BooksConnection] = OrderedDict()
         self._slots: set[Slot] = set()
         self._lock = Lock()
         self._drop_listeners: list[Callable[[str], None]] = []
+        self.files = FileLinks(issuer_base)
+        self.add_drop_listener(self.files.forget)
         self._restore = restore
         self._store = store
         if store is not None:
             store.on_purge = self._after_purge
+
+    def file_link(self, session, file):
+        # A sign-out during the Books read must not leave a new link behind.
+        with self._lock:
+            conn = self._connections.get(session.grant_id)
+            if (conn is None or not session.alive or conn.ended()
+                    or conn.session_for(session.cfg.company) is not session):
+                return _signed_out()
+            return self.files.issue(conn.grant_id, conn.language, file)
 
     def add_drop_listener(self, listener: Callable[[str], None]) -> None:
         """Register an in-memory listener that must not call back into this store."""
@@ -989,6 +1080,7 @@ class BooksSessions:
             self._end_locked(key)
 
     def expire_plans(self) -> None:
+        self.files.expire()
         with self._lock:
             stores = [conn.plans for conn in self._connections.values()]
         for store in stores:
@@ -1094,13 +1186,6 @@ class BooksSessions:
                 return conn.origin
         return None
 
-    def matching(self, label: str) -> list[BooksConnection]:
-        """Return live connections for a proved Books identity without extending their lifetime."""
-        with self._lock:
-            grants = [conn.grant_id for conn in self._connections.values() if conn.label == label]
-            return [conn for grant in grants if (conn := self._live_locked(grant, touch=False))
-                    is not None]
-
     def _live(self, grant_id: str, touch: bool) -> BooksConnection | None:
         with self._lock:
             return self._live_locked(grant_id, touch)
@@ -1116,6 +1201,10 @@ class BooksSessions:
                     self._drop_locked(next(iter(self._connections)), evict=True)
                 self._remember_locked(conn)
         if conn is None:
+            return None
+        if (grant_id.startswith(GEMINI_GRANT_PREFIX) and self._store is not None
+                and not self._store.existing_connections([grant_id])):
+            self._drop_locked(grant_id)
             return None
         now = int(time())
         if self._expired(conn, now) or not conn.session.alive:
@@ -1429,7 +1518,7 @@ def _redirect_entries(env) -> frozenset[str]:
 def _redirect_url(uri: str, env) -> AnyHttpUrl | None:
     url = _http_url(uri)
     # A callback host must be a literal CSP host source, with no wildcard or policy delimiter.
-    if url is None or any(char in url.host for char in ";*"):
+    if url is None or str(url) == auth.GEMINI_REDIRECT or any(char in url.host for char in ";*"):
         return None
     if _is_loopback(url.host):
         return url if _dev(env) else None
@@ -1494,7 +1583,9 @@ def _rate_key(address: str) -> str:
 
 
 class _RegistrationLimit:
-    def __init__(self):
+    def __init__(self, limit=REGISTRATIONS_PER_HOUR, window=3600):
+        self._limit = limit
+        self._window = window
         self._lock = Lock()
         self._by_address: dict[str, deque[float]] = {}
         self._requests: deque[tuple[float, str]] = deque()
@@ -1502,13 +1593,13 @@ class _RegistrationLimit:
     def retry_after(self, address: str) -> int:
         """Reserve a request slot, or return seconds until the next slot opens.
 
-        An IPv6 client is counted by its /64 (one household or server can rotate inside it), and
-        at most _MAX_TRACKED addresses are tracked: past that every new address waits, so the
+        An IPv6 client is counted by its /64. At most _MAX_TRACKED addresses are tracked:
+        past that every new address waits, so the
         table cannot grow without bound (Task 37 review S2)."""
         address = _rate_key(address)
         with self._lock:
             now = monotonic()
-            cutoff = now - 3600
+            cutoff = now - self._window
             while self._requests and self._requests[0][0] <= cutoff:
                 _, expired = self._requests.popleft()
                 times = self._by_address[expired]
@@ -1518,7 +1609,7 @@ class _RegistrationLimit:
             if address not in self._by_address and len(self._by_address) >= _MAX_TRACKED:
                 return ceil(self._requests[0][0] - cutoff) if self._requests else 60
             times = self._by_address.setdefault(address, deque())
-            if len(times) >= REGISTRATIONS_PER_HOUR:
+            if len(times) >= self._limit:
                 return ceil(times[0] - cutoff)
             times.append(now)
             self._requests.append((now, address))
@@ -1610,7 +1701,7 @@ def configure_http(mcp_server, env) -> auth.HostedProvider:
                           if (url := _redirect_url(uri, env)) is not None)
     cfg = auth.HostedAuthConfig.from_env(env, issuer_base, str(resource), redirects)
     restore = restorer(store, standardid.client_from_env(env, issuer_base), env)
-    provider = auth.HostedProvider(cfg, store, BooksSessions(restore, store=store))
+    provider = auth.HostedProvider(cfg, store, BooksSessions(restore, store=store, issuer_base=issuer_base))
 
     registration = ClientRegistrationOptions(enabled=False, valid_scopes=auth.DEFAULT_SCOPES,
                                               default_scopes=auth.DEFAULT_SCOPES)
@@ -1659,6 +1750,10 @@ def configure_http(mcp_server, env) -> auth.HostedProvider:
         if retry_after:
             return JSONResponse({"error": "too_many_requests"}, status_code=429,
                                 headers={"Retry-After": str(retry_after)})
+        if len(await request.body()) > MAX_REGISTRATION_BYTES:
+            return JSONResponse({"error": "invalid_client_metadata",
+                                 "error_description": "The registration is too large."},
+                                status_code=400)
         try:
             body = await request.json()
         except ValueError:

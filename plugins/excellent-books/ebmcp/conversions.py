@@ -1,0 +1,290 @@
+"""Approved, one-shot Books conversions. Only a read-back can establish what was made."""
+
+import re
+from xml.etree import ElementTree
+
+from . import approval, audit, changes, control, documents, erp, unfinished_write, write_outcome
+from .preview_texts import message
+
+
+_NUMBER = re.compile("[1-9][0-9]*")
+_LINK = {"QTVc": "QuoteNr", "ORVc": "OrderNr", "IVVc": "CredInv"}
+_HEADER = ("CustCode", "CustName", "Addr0", "CurncyCode", "Sum4")
+_ROW = ("ArtCode", "Spec", "Quant", "UnitCode", "Ship", "Price", "vRebate", "Sum", "VATCode")
+_DELIVERY_COMPLETE = "Nothing to deliver on this order."
+_NOTHING = ("Books made nothing and gave no reason. Usually everything on the order "
+            "is already delivered or invoiced.")
+_UNCERTAIN = ("The new document could not be verified. Check the linked documents in "
+              "Excellent Books before planning another change.")
+
+
+def _document(session, register, number):
+    if not documents._link_allowed(register):
+        raise changes.ChangeError(f"Cannot read {register} to check the conversion.")
+    reply = session.rest_get(f"/{register}/{number}")
+    if reply.status == 404:
+        raise changes.ChangeError(f"No {register} record {number} was found.")
+    root = erp.link_data(reply, session.company)
+    records = erp.records_with_lines(reply.body, register)
+    elements = root.findall(".//" + register)
+    if len(records) != 1 or len(elements) != 1 or root.get("register", register) != register:
+        raise changes.ChangeError(f"Could not identify {register} {number} in Excellent Books.")
+    header, rows = records[0]
+    # A repeated header field (or text that looks like one) is not evidence of identity.
+    for field in (*_HEADER, "SerNr", "OrderNr", "QuoteNr", "Closed", "Invalid", "Rejected",
+                  "RejectedFlag", "OKFlag", "InvType", "CredInv"):
+        values = elements[0].findall(field)
+        if len(values) > 1 or elements[0].findtext(field, "").strip() != header.get(field, ""):
+            raise changes.ChangeError(f"Could not verify {field} on {register} {number}.")
+    if header.get("SerNr") != number or not header.get("CustCode"):
+        raise changes.ChangeError(f"Could not verify the number and customer on {register} {number}.")
+    raw, = erp._elements(reply.body, register)
+    return header, rows, changes.fingerprint(header, rows, raw)
+
+
+def _orders(header):
+    order = documents._number_key(header.get("OrderNr", ""))
+    if order in ("", "0", "-1"):
+        return ()
+    if not _NUMBER.fullmatch(order):
+        raise changes.ChangeError("The quotation's order number could not be checked.")
+    return (order,)
+
+
+def _linked(session, target, number):
+    if not documents._link_allowed(target):
+        raise changes.ChangeError(f"Cannot check linked documents in {target}.")
+    field = documents._LINK_SEARCHES["ORVc"][target]
+    rows = documents._indexed_links(session, target, field, number, 30, complete=True)
+    if any(not _NUMBER.fullmatch(key) or documents._number_key(parent) != number
+           for key, parent in rows):
+        raise changes.ChangeError("Books returned an incomplete or unrelated document link.")
+    return tuple(sorted(key for key, _ in rows))
+
+
+def _credits(session, number):
+    """Credit notes that name this invoice, drafts included. An invalidated one credits nothing."""
+    if not documents._link_allowed("IVVc"):
+        raise changes.ChangeError("Cannot check linked credit notes in IVVc.")
+    span = f"{number}:{number}"
+    reply = session.rest_get("/IVVc", sort="CredInv", range=span, timeout=30,
+                             fields="SerNr,InvType,CredInv,Invalid")
+    root = erp.link_data(reply, session.company)
+    if (root.get("register", "IVVc") != "IVVc" or root.get("sort") != "CredInv"
+            or root.get("range") not in (number, span)):
+        raise changes.ChangeError(f"Could not check the credit notes for invoice {number}.")
+    credits = []
+    for row in root:
+        key = row.findtext("SerNr", "").strip()
+        if (row.tag != "IVVc" or not _NUMBER.fullmatch(key)
+                or any(len(row.findall(field)) != 1 for field in ("SerNr", "InvType", "CredInv"))
+                or documents._number_key(row.findtext("CredInv")) != number
+                or row.findtext("InvType").strip() != "3"):
+            raise changes.ChangeError(f"Could not verify a credit note for invoice {number}.")
+        if row.findtext("Invalid", "").strip() != "1":
+            credits.append(key)
+    return tuple(sorted(credits))
+
+
+def _snapshot(session, source, number, target):
+    header, rows, digest = _document(session, source, number)
+    if source == "QTVc" and (orders := _orders(header)):
+        raise changes.ChangeError(f"Quotation {number} already has order {orders[0]}.")
+    for field in ("Closed", "Invalid", "Rejected", "RejectedFlag"):
+        if header.get(field, "0") != "0":
+            if source == "QTVc" and field == "Rejected" and header[field] == "2":
+                raise changes.ChangeError(f"Quotation {number} has already been made into an order.")
+            raise changes.ChangeError(f"{source} {number} cannot be used because {field} is set.")
+    links = {"ORVc": ()} if source == "QTVc" else {}
+    if source == "IVVc":
+        if documents._number_key(header.get("InvType", "")) == "3":
+            raise changes.ChangeError(f"Invoice {number} is itself a credit note.")
+        if header.get("OKFlag") != "1":
+            raise changes.ChangeError(
+                f"Invoice {number} is not confirmed, so it needs no credit note. Change it, or "
+                "confirm it first if it must be credited.")
+        links[target] = _credits(session, number)
+        if links[target]:
+            raise changes.ChangeError(
+                f"Invoice {number} already has credit notes {', '.join(links[target])}. "
+                "If a draft exists, change or approve it. For the part left, plan a credit note "
+                f"in IVVc with InvType 3, CredInv {number} and rows with positive quantities and prices.")
+    for reg in documents._LINK_SEARCHES[source] if source == "ORVc" else ():
+        try:
+            links[reg] = _linked(session, reg, number)
+        except (changes.ChangeError, erp.ErpError, OSError):
+            if reg == target:
+                raise
+            links[reg] = None               # the other register only informs the preview
+    return header, rows, digest, links
+
+
+def _fields(values, names):
+    return [{"field": key, "value": values[key]} for key in names if key in values]
+
+
+def plan(session, store, register, from_record, language):
+    source, _, number = from_record.partition(":")
+    if (source, register) == ("QTVc", "IVVc"):
+        raise changes.ChangeError("Books can make duplicate invoices from a quotation. Make the order "
+                                  "from the quotation, then the invoice from the order.")
+    if (source, register) not in erp.CONVERSIONS or not _NUMBER.fullmatch(number):
+        raise changes.ChangeError("Give QTVc:<number> for an ORVc order or ORVc:<number> for "
+                                  "a SHVc delivery or IVVc invoice, or IVVc:<number> for a credit note in IVVc.")
+    if session.system_version is None and not session.cookie:
+        session.login()
+    build = session.system_version
+    if not erp.supports_1381(build):
+        if source == "IVVc":
+            raise changes.ChangeError("Creating a credit note with from_record requires Books 8.5.56.1381 or newer. "
+                                      "On older builds, use IVVc without from_record. Use InvType 3. "
+                                      "Set CredInv to the invoice number. Use positive quantities and prices on the lines.")
+        raise changes.ChangeError("This requires Books 8.5.56.1381 or newer. Make the document "
+                                  "in Excellent Books itself.")
+    if refused := control.register_refusal(register, write=True):
+        return refused
+    changes._register(register)
+    changes._check_write_crash(session, register)
+    if not changes._listing(session, register)[1]:
+        raise changes.ChangeError(f"The field listing for {register} is unavailable.")
+    try:
+        header, rows, digest, links = _snapshot(session, source, number, register)
+    except (control.Stopped, erp.SignInAgain, erp.CompanyAccessError):
+        raise
+    except (erp.ErpError, OSError) as exc:
+        raise changes.ChangeError("Could not check the source and its linked documents in Books.") from exc
+    if session.system_version != build:
+        raise changes.ChangeError("The Books build changed. Plan the document again.")
+
+    warnings = [message("conversion_credit" if source == "IVVc" else "conversion")]
+    if source == "ORVc":
+        warnings.append(message("conversion_links", **{
+            name: "?" if links[reg] is None else ", ".join(links[reg]) or "–"
+            for name, reg in (("deliveries", "SHVc"), ("invoices", "IVVc"))}))
+    fields = [{"field": _LINK[source], "value": number}, *_fields(header, _HEADER)]
+    if source == "IVVc":
+        fields.append({"field": "InvType", "value": "3"})
+    preview = {"status": "planned", "register": register, "action": "create",
+               "fields": fields,
+               "lines": [{"line": n, "fields": _fields(row, _ROW)} for n, row in rows.items()],
+               "warnings": warnings, "note": approval.APPLY_NOTE}
+    payload = {"register": register, "record_id": "", "from_record": from_record,
+               "links": links, "preview_language": language, "system_version": build,
+               **unfinished_write.plan_identity(session)}
+    path = erp.conversion_url(session.cfg, source, register, number).removeprefix(session.cfg.origin)
+    return changes._issue_change(session, store, preview, payload, (("GET", path, ""),),
+                                 None, digest, approving=False)
+
+
+def _reply(response):
+    """The number Books gives, or "" for a measured "nothing made". Anything else proves nothing."""
+    if response is None or response.status != 200:
+        raise ValueError("No usable conversion reply")
+    root = ElementTree.fromstring(response.text)
+    entries = list(root)
+    # Exactly what Books sends (measured 12-23): <data><res newdata='736' errstr=""></res></data>
+    if (root.tag != "data" or [e.tag for e in entries] != ["res"] or len(entries[0])
+            or "newdata" not in entries[0].attrib):
+        raise ValueError("Missing or ambiguous conversion reply")
+    reason = entries[0].get("errstr", "").strip()
+    # An unrecognized diagnostic can be an access refusal. It must keep the marker.
+    measured = reason in ("", _DELIVERY_COMPLETE)
+    if not measured and erp.withholds_books_wording():
+        reason = erp.WITHHELD
+    return entries[0].get("newdata").strip(), reason, measured
+
+
+def _links_now(session, source, number, target):
+    if source == "QTVc":
+        return _orders(_document(session, source, number)[0])
+    if source == "IVVc":
+        return _credits(session, number)
+    return _linked(session, target, number)
+
+
+def _verify(session, source, number, target, original, before, sequence, response):
+    """`created` needs the number in Books' own reply: a new link alone can be another user's document."""
+    key, reason, measured = _reply(response)
+    if not key:
+        if _links_now(session, source, number, target) != before:
+            raise ValueError("The links changed although Books reported no new document")
+        # A delivery diagnostic is never evidence about a credit note.
+        measured = not reason if source == "IVVc" else measured
+        proven = measured and changes._unchanged_sequence(session, target, sequence)
+        note = reason or _NOTHING
+        if source == "IVVc":
+            note = "Books made no credit note." if proven else reason or _UNCERTAIN
+        return {"status": "refused", "note": note,
+                "proof": write_outcome.WRITE_SEQUENCE_PROOF if proven else write_outcome.MESSAGE_PROOF,
+                **({"conversion_nothing": True} if proven and source in ("ORVc", "IVVc") else {})}
+    if not _NUMBER.fullmatch(key) or key in before:
+        raise ValueError("No unique new number")
+    header, rows, _ = _document(session, target, key)
+    if (documents._number_key(header.get(_LINK[source], "")) != number
+            or header["CustCode"] != original["CustCode"]
+            or (header.get("OKFlag") or "0") != "0"):      # Books leaves a zero field out
+        raise ValueError("Could not verify the new unconfirmed document")
+    if source == "IVVc":
+        if (header.get("InvType") != "3" or header.get("Invalid", "0") != "0"
+                or header.get("CurncyCode") != original.get("CurncyCode")
+                or documents._decimal(header.get("Sum4", "0")) != documents._decimal(original.get("Sum4", "0"))):
+            raise ValueError("Could not verify the whole credit note")
+    return {"status": "created", "record_id": key, "confirmed": False,
+            "rows": [{"line": n, **{k: row[k] for k in _ROW if k in row}} for n, row in rows.items()],
+            "total": header.get("Sum4"), "currency": header.get("CurncyCode"),
+            "note": "The new document was read back from Excellent Books. It is not confirmed."}
+
+
+def _unverified(session, source, number, target, before):
+    """Name what is new on the source, so the person knows where to look. It proves nothing."""
+    result = {"status": "unverified", "note": _UNCERTAIN}
+    try:
+        found = sorted(set(_links_now(session, source, number, target)).difference(before))
+    except Exception:
+        return result
+    return {**result, "conversion_found": found} if found else result
+
+
+def _convert(session, approved, plan, target):
+    source, number = plan.payload["from_record"].split(":")
+    method, path, _ = approved.envelope.writes[0]
+    try:
+        changes._check_write_crash(session, target)
+        header, _, digest, links = _snapshot(session, source, number, target)
+    except Exception as exc:
+        if source == "IVVc" and isinstance(exc, changes.ChangeError):
+            return {"status": "not_attempted", "note": f"{exc} Nothing was sent."}
+        return {"status": "not_attempted", "note": "The source or its links could not be verified. "
+                "Nothing was sent. Plan the change again."}
+    if digest != approved.envelope.before or links[target] != plan.payload["links"][target]:
+        return {"status": "not_attempted", "note": "The source or its links changed. "
+                "Nothing was sent. Plan the change again."}
+    sequence = changes._server_sequence(session, target)
+    try:
+        reply = session.request(session.cfg.origin + path, method=method, approved=approved)
+    except erp.NotSent as exc:
+        return {"status": "not_attempted", "note": write_outcome.not_sent_why(exc)}
+    except (erp.WriteConnectionLost, erp.DesktopWriteTimeout, erp.RedirectRefused, OSError):
+        reply = None
+    try:
+        return _verify(session, source, number, target, header, links[target], sequence, reply)
+    except Exception:
+        return _unverified(session, source, number, target, links[target])
+
+
+def execute(session, approved, plan):
+    target = plan.payload["register"]
+    try:
+        result = _convert(session, approved, plan, target)
+    except Exception:
+        # A failed check after dispatch proves nothing. Keep the marker and audit the uncertainty.
+        result = {"status": "unverified", "note": _UNCERTAIN}
+    result["register"] = target
+    if plan.payload["from_record"].startswith("IVVc:"):
+        result["credit_note"] = True
+    status = result["status"]
+    audit.record("apply_record_change", register=target, lines=len(result.get("rows", ())),
+                 outcome={"created": "ok", "not_attempted": "failed"}.get(status, status),
+                 document=result.get("record_id") if isinstance(session, erp.HostedSession) else None,
+                 **audit.approval_facts(approved))
+    return result

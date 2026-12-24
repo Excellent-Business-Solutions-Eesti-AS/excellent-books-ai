@@ -7,6 +7,7 @@ it. The ERP drops idle sessions, so a 401/403 triggers one re-login and retry. A
 "no access to company" is an access refusal and stops the request immediately.
 
 WebExcellentAPI honours the same cookie (measured 2026-09-14), so one login serves both APIs.
+Attachment uploads are never replayed.
 """
 from __future__ import annotations
 
@@ -23,13 +24,14 @@ import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from io import BytesIO
 from threading import Event
 from typing import Callable, Iterator, Optional
+from xml.etree import ElementTree
 
 from .config import Config, ConfigError, _API_COMPANY_PATH, _company_code, _decode_company_code
-from . import approval
+from . import approval, attachments
 
 
 # A form without a charset is read as Latin-1 by the ERP: "OÜ" is stored as "OÃ" (measured 15.10).
@@ -42,6 +44,10 @@ UUID_SORT_REFUSAL = ("Sorting by UUID restarts Excellent Books. Sort by the reco
 
 class ErpError(Exception):
     pass
+
+
+class AttachmentAccessDenied(ErpError):
+    """The Books user cannot read the WebExcellentAPI attachment list."""
 
 
 class CompanyAccessError(ErpError):
@@ -113,6 +119,13 @@ class SignInAgainNotSent(SignInAgain, NotSent):
 
 class CallerTokenExpiredNotSent(CallerTokenExpired, NotSent):
     """Hosted: the caller's token expired before the first send of a write; nothing left."""
+
+
+def attachment_sign_in_error(exc: SignInAgain, *, sent: bool) -> SignInAgain:
+    """A failed list login describes the list request. Classify the upload separately."""
+    if isinstance(exc, CallerTokenExpired):
+        return CallerTokenExpired() if sent else CallerTokenExpiredNotSent()
+    return SignInAgain() if sent else SignInAgainNotSent()
 
 
 class DesktopWriteDeadline(WritePolicyRefused):
@@ -197,6 +210,7 @@ desktop_read_remaining: ContextVar[Optional[Callable[[], float]]] = ContextVar(
 
 
 def desktop_read_timeout(timeout: float) -> float:
+    """Cap each dispatch, including login and retries, by the plugin call or hosted turn."""
     remaining = desktop_read_remaining.get()
     if remaining is not None:
         timeout = min(timeout, remaining())
@@ -231,11 +245,49 @@ class WriteConnectionLost(ErpError):
         self.dropped = dropped
 
 
-# Current callers: run_report (top level) and erp_fields.allowed (the `action=action`
-# dispatcher's register). Two sets, so `action=action&register=report` is not a read
+# Current callers: run_report (top level), erp_fields.allowed, attach_list, record_links and TRVc
+# (the `action=action` dispatcher). Two sets, so `action=action&register=report` is not a read
 # (Task 11 review NIT).
 READ_ACTIONS = frozenset({"report"})
-READ_SUB_ACTIONS = frozenset({"getreportfilters"})
+READ_SUB_ACTIONS = frozenset({"getreportfilters", "getattachlist", "getrecordlinks",
+                              "getreporttransaction"})
+PDF_REGISTERS = ("IVVc", "ORVc", "QTVc", "VIVc")
+DOWNLOAD_REPLY_BYTES = 36 * 1024 * 1024     # a 25 MB file as base64, with its wrapper
+
+
+def supports_1381(version) -> bool:
+    parts = str(version).split(".")
+    return (len(parts) == 4 and _VERSION.fullmatch(str(version)) is not None
+            and tuple(map(int, parts)) >= (8, 5, 56, 1381))
+
+
+supports_record_links = supports_1381
+
+
+# These action names are writes even though Books requires GET. Never add them to
+# READ_SUB_ACTIONS. The same constructor binds the preview and checks the raw wire URL.
+CONVERSIONS = {
+    ("QTVc", "ORVc"): "createsalesorderfromquotation",
+    ("ORVc", "SHVc"): "createdeliveryfromorder",
+    ("ORVc", "IVVc"): "createslinvoicefromorder",
+    ("IVVc", "IVVc"): "createslcreditinvoicefrominvoice",
+}
+
+
+def conversion_url(cfg, source, target, number):
+    query = dict(action="action", register=CONVERSIONS[source, target], id=number, compno=cfg.company)
+    if source in ("QTVc", "IVVc"):
+        query["regname"] = source
+    return cfg.server_root + "/WebExcellentAPI.hal?" + urllib.parse.urlencode(query)
+
+
+def _conversion_target(cfg, url, query):
+    number = query.get("id", [""])[0]
+    if re.fullmatch("[1-9][0-9]*", number):
+        for (source, target), action in CONVERSIONS.items():
+            if query.get("register") == [action] and url == conversion_url(cfg, source, target, number):
+                return target
+    return None
 
 
 def _read_action(action: str, params: dict) -> bool:
@@ -245,7 +297,23 @@ def _read_action(action: str, params: dict) -> bool:
     return action in READ_ACTIONS
 
 
-def _web_gate(url: str, method: str, server_root: str, company: str | None = None) -> tuple:
+def _download_register(query: dict) -> str | None:
+    """File reads have their own exact allowlist. Neither is a general web read."""
+    if any(len(values) != 1 or not values[0].strip() for values in query.values()):
+        return None
+    if (query.keys() == {"action", "register", "id", "compno"}
+            and query["action"] == ["document"] and query["register"][0] in PDF_REGISTERS):
+        return query["register"][0]
+    if (query.keys() == {"action", "register", "regname", "id", "file", "compno"}
+            and query["action"] == ["action"] and query["register"] == ["getfile"]
+            and query["regname"][0] in attachments.UPLOAD_REGISTERS):
+        return query["regname"][0]
+    return None
+
+
+def _web_gate(url: str, method: str, server_root: str, company: str | None = None, *,
+              attachment_list: bool = False, record_links: bool = False,
+              report_transaction: bool = False, download_register: str | None = None) -> tuple:
     """(web, read): whether `url` is a WebExcellentAPI call, and whether it is one allowlisted
     read. Parameter names case-folded: whether HAL reads `Action` as `action` is not measured,
     so `Action=x&action=report` counts as two actions and is refused. Shared by a first request
@@ -265,9 +333,24 @@ def _web_gate(url: str, method: str, server_root: str, company: str | None = Non
                if key.casefold() == "compno"]
     named = [key for key, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
              if key.casefold() == "compno"]
+    download = (method == "GET" and download_register is not None
+                and _download_register(params) == download_register)
     read = (web and parts.path == web_path and method in ("GET", "POST")
-            and len(actions) == 1 and _read_action(actions[0], params)
+            and len(actions) == 1 and (download or _read_action(actions[0], params))
+            and not any(name in CONVERSIONS.values() for name in params.get("register", ()))
             and company is not None and compnos == [company] and named == ["compno"])
+    if read and actions == ["action"] and params["register"] == ["getattachlist"]:
+        # Only the session can confirm the exact user and target. A redirect cannot.
+        read = method == "GET" and attachment_list
+    if read and actions == ["action"] and params["register"] == ["getrecordlinks"]:
+        # A redirect cannot check the build or the target register.
+        read = (method == "GET" and record_links
+                and params.keys() == {"action", "register", "regname", "id", "compno"}
+                and all(len(values) == 1 and values[0] for values in params.values()))
+    if read and actions == ["action"] and params["register"] == ["getreporttransaction"]:
+        read = (method == "GET" and report_transaction
+                and params.keys() == {"action", "register", "number", "compno"}
+                and len(params["number"]) == 1 and bool(params["number"][0]))
     return web, read
 
 
@@ -350,6 +433,16 @@ _BEFORE_SEND = "_ebmcp_before_send"
 _UNSENT_WRITE = "_ebmcp_unsent_write"
 
 
+def write_register(write, api_base: str) -> Optional[str]:
+    """Target for the plan's policy check and local recovery marker."""
+    method, path, _ = write
+    if method == "GET":
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        return next((target for (_, target), action in CONVERSIONS.items()
+                     if query.get("register") == [action]), None)
+    return rest_register(path, api_base)
+
+
 def rest_register(url: str, api_base: str) -> Optional[str]:
     """The register a REST URL (or path) names: the first segment after the configured base's
     own path, so a base like /proxy/api/archive/api/1 is not misread. None for any other path."""
@@ -367,6 +460,8 @@ def rest_register(url: str, api_base: str) -> Optional[str]:
         return None
     first = rest[2].split("/", 1)[0]
     return urllib.parse.unquote(first) or None
+
+
 class _SendCheck(urllib.request.BaseHandler):
     """Runs right before EVERY send: the first request and each redirect hop, after urllib has
     read the previous answer's body (http_error_302 drains it only after redirect_request). A
@@ -409,7 +504,7 @@ books_usage: ContextVar[BooksUsage | None] = ContextVar("books_usage", default=N
 _RECORD_URL = re.compile(rb"""<[A-Za-z]\w*(?:Vc|Block)(?=\s)[^<>]*?\surl\s*=\s*['"]/api/""")
 
 
-def _books_io(*, request=None, timeout=None, response=None, records=False):
+def _books_io(*, request=None, timeout=None, response=None, records=False, limit=None):
     """Time the opener and the existing body read separately, including failed attempts."""
     counts = books_usage.get()
     try:
@@ -420,7 +515,12 @@ def _books_io(*, request=None, timeout=None, response=None, records=False):
     try:
         if request is not None:
             return _OPENER.open(request, timeout=timeout)
-        body = response.read()
+        if limit is None:
+            body = response.read()
+        else:
+            body = response.read(limit + 1)
+            if len(body) > limit:
+                raise ErpError("The file from Books is over the size limit.")
         return body
     except (SignInAgain, NotSent):
         counts = None  # The last pre-send check stopped dispatch.
@@ -584,12 +684,23 @@ class Session:
                     f"saved, then {self._write_reset} to resume writing.")
         return None
 
-    def _still_signed_in(self, *, follow_redirects: bool = True) -> bool:
+    def _read_refused(self, method, web, timeout) -> bool:
+        """A register read outside the user's access group: Books answers 401 with the cookie still
+        good (docs/probes/2026-11-P1-P2.md). A new login would only build one more server session.
+        A MyStandard session asks the same in its own `_login_again`."""
+        if method != "GET" or web or not self.cookie or isinstance(self, MyStandardSession):
+            return False
+        try:
+            return self._still_signed_in(timeout=min(15.0, timeout))
+        except (ErpError, OSError, HTTPException):
+            return False
+
+    def _still_signed_in(self, *, follow_redirects: bool = True, timeout: float = 15.0) -> bool:
         # The same small CUVc read as sign-in, with no re-login if the cookie is refused.
         in_login, self._in_login = self._in_login, True
         try:
             response = self.request(self.cfg.api_base + "/CUVc?fields=Code&limit=1",
-                                    timeout=15.0, follow_redirects=follow_redirects)
+                                    timeout=timeout, follow_redirects=follow_redirects)
         finally:
             self._in_login = in_login
         # A proxy's sign-in page can also answer HTTP 200.
@@ -773,8 +884,35 @@ class Session:
         self.usercode, self.usercode_resolved = self.cfg.user, False
         return self.usercode
 
+    def _attachment_list_url(self, register: str, record_id: str) -> str:
+        if not self.cookie:
+            self.login()  # Login may resolve the Books usercode.
+        return self.cfg.server_root + attachments.request_path(
+            "getattachlist", register, record_id, self.company, usercode=self.usercode or self.cfg.user)
+
+    def _attachment_target(self, url: str, method: str) -> tuple[str, str] | None:
+        """Accept only the exact attachment URL for this user, company and action."""
+        if (method not in ("GET", "POST") or not (self.usercode or self.cfg.user)
+                or not url.startswith(self.cfg.server_root + "/WebExcellentAPI.hal?")):
+            return None
+        # Refuse other actions and ambiguous targets before a raw GET can trigger login.
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query, keep_blank_values=True)
+        action = "doupload" if method == "POST" else "getattachlist"
+        if (params.keys() != {"action", "register", "regname", "id", "usercode", "compno"}
+                or any(len(values) != 1 or not values[0] for values in params.values())
+                or params["action"] != ["action"] or params["register"] != [action]
+                or params["compno"] != [self.company]):
+            return None
+        target = params["regname"][0], params["id"][0]
+        if method == "GET":
+            expected = self._attachment_list_url(*target)
+        else:
+            expected = self.cfg.server_root + attachments.request_path(
+                "doupload", *target, self.company, usercode=self.usercode or self.cfg.user)
+        return target if url == expected else None
+
     # -- one request, with the single re-login --------------------------------------------
-    def request(self, url: str, body: Optional[bytes] = None, headers: Optional[dict] = None,
+    def request(self, url: str, body: bytes | str | None = None, headers: Optional[dict] = None,
                 timeout: Optional[float] = None, method: Optional[str] = None,
                 approved=None, *, follow_redirects: bool = True) -> Response:
         """POST with a body, GET without; `method="PATCH"` updates the record at `url` in place
@@ -784,8 +922,8 @@ class Session:
         origin than the configured one (by scheme, host and port, so `host.` and the IP literal
         are other origins); a GET with a body; a header other than Content-Type (the approval
         covers method, path, query and body, not a Content-Length that cuts the body); any
-        WebExcellentAPI call that is not one allowlisted read, whatever the verb (a GET there
-        creates orders); and a POST or PATCH without the live approval of exactly these bytes.
+        WebExcellentAPI call outside the read list, exact conversion GETs and doupload POST,
+        and any write without the live approval of exactly these bytes.
         """
         method = (method or ("POST" if body is not None else "GET")).upper()
         if method in {"PUT", "DELETE"}:
@@ -798,19 +936,57 @@ class Session:
         if any(str(name).casefold() != "content-type" for name in (headers or {})):
             raise UnapprovedWrite("Only Content-Type may be set on a request. Nothing was sent.")
         parts = urllib.parse.urlsplit(url)
-        web, read = _web_gate(url, method, self.cfg.server_root, self.cfg.company)
-        if web and not read:
-            raise UnapprovedWrite("This WebExcellentAPI call is not a read this connector "
-                                  "makes. Nothing was sent.")
-        protected = method != "GET" and not read
+        attachment = self._attachment_target(url, method)
+        link_register = None
+        download_register = None
+        conversion = None
+        report_transaction = False
+        if method == "GET" and parts.path.endswith("/WebExcellentAPI.hal"):
+            query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+            download_register = _download_register(query)
+            if query.get("action") == ["action"]:
+                conversion = _conversion_target(self.cfg, url, query)
+                if query.get("register") == ["getrecordlinks"]:
+                    link_register = query.get("regname", [None])[0]
+                elif query.get("register") == ["getreporttransaction"]:
+                    report_transaction = "number" in query
+        web, read = _web_gate(url, method, self.cfg.server_root, self.cfg.company,
+                              attachment_list=bool(attachment and method == "GET"),
+                              download_register=download_register,
+                              record_links=bool(link_register), report_transaction=report_transaction)
+        upload = bool(attachment and method == "POST")
+        if web and not (read or ((upload or conversion) and isinstance(approved, approval.Approved))):
+            raise UnapprovedWrite("This WebExcellentAPI call is not allowed. Nothing was sent.")
+        # The signed control file and local HR check identify registers by REST path.
+        # Use the target register for those checks only. The approved URL stays unchanged.
+        policy_url = (self.cfg.api_base + "/" + urllib.parse.quote(attachment[0], safe="")
+                      if attachment else url)
+        if link_register:
+            policy_url = self.cfg.api_base + "/" + urllib.parse.quote(link_register, safe="")
+        if download_register:
+            policy_url = self.cfg.api_base + "/" + download_register
+        if report_transaction:
+            policy_url = self.cfg.api_base + "/TRVc"
+        # Control classifies REST writes by method and register. Give it the equivalent
+        # create, while approval and the actual request always use the exact GET.
+        policy_method = method
+        if conversion:
+            policy_method, policy_url = "POST", self.cfg.api_base + "/" + conversion
+        protected = bool(conversion) or (method != "GET" and not read)
         budget = desktop_write_budget.get()
 
         def guard(attempt):
             """The signed control file's check. Before the first send of a write, a check that
             cannot decide (its catch-up fetch failed, say) refuses cleanly: not_attempted, in
             fixed words (Astra recheck of 3485c9a, NEW MUST 2). A read keeps its own failure."""
+            if link_register and not supports_record_links(self.system_version):
+                raise ErpError("Reading document links requires Books 8.5.56.1381 or newer.")
+            if download_register and not supports_1381(self.system_version):
+                raise ErpError("Downloading files requires Books 8.5.56.1381 or newer.")
+            if report_transaction and not supports_1381(self.system_version):
+                raise ErpError("Printed transaction numbers require Books 8.5.56.1381 or newer.")
             try:
-                self._guard(method, url)
+                self._guard(policy_method, policy_url)
             except NotSent as exc:
                 if protected and attempt == 2:
                     # The first attempt went out, so this is no pre-dispatch refusal.
@@ -834,19 +1010,33 @@ class Session:
                     and approved.matches(self.cfg.origin, self.cfg.company,
                                          self.usercode or self.cfg.user))
 
+        def before_upload():
+            self._before_send()
+            approved.check_upload_window()
+
         triple = None
         if protected:
             if reason := self.write_suspension_reason:
                 raise WritePolicyRefused(reason)
-            # Executors store ASCII form text and send its ASCII bytes. Never parse/re-encode
-            # the form: spaces, escapes, field order and the query must match exactly.
-            form = body.decode("ascii") if isinstance(body, bytes) and body.isascii() else None
+            # REST forms are ASCII. Upload approvals map each UTF-8 byte to one
+            # Latin-1 character, including when a caller supplies raw wire bytes.
+            form = "" if conversion else None
+            if upload and type(body) is str:
+                form = body
+            elif isinstance(body, bytes):
+                try:
+                    form = body.decode("latin-1" if upload else "ascii")
+                except UnicodeDecodeError:
+                    pass
             triple = (method, urllib.parse.urlunsplit(("", "", parts.path, parts.query, "")), form)
             # Checked, not consumed: a login that fails next sent nothing (Task 11 review NIT).
             if not matching_approval() or form is None or not approved.peek_next(*triple):
                 raise UnapprovedWrite("The approval does not cover this write. Nothing was sent.")
             if budget:
                 budget.check_write()
+            if upload and type(body) is str:
+                # Keep the stored string in the triple for take_next.
+                body = form.encode("latin-1")
         if not self.cookie:
             try:
                 self.login()
@@ -869,6 +1059,9 @@ class Session:
                 raise
         for attempt in (1, 2):
             if protected:
+                if conversion and not supports_1381(self.system_version):
+                    raise WritePolicyRefused("Conversions require Books 8.5.56.1381 or newer. "
+                                             "Use the function in Excellent Books itself.")
                 register = rest_register(url, self.cfg.api_base)
                 if register and register.casefold() == "vivc":
                     from .changes import vivc_build_reason
@@ -894,7 +1087,7 @@ class Session:
                 # send that is a clean not_attempted, never a write that may have landed
                 # (Astra recheck of the slice 2 fix, NEW MUST).
                 try:
-                    self.write_check(method, url)
+                    self.write_check(policy_method, policy_url)
                 except Exception as exc:
                     if attempt == 2:
                         stopped = ErpError("Writing was stopped during re-authentication; this "
@@ -932,7 +1125,12 @@ class Session:
                 # Consumed LAST, after every check that can refuse, so a refusal leaves the entry
                 # unsent and the approval's counter where it was; after it only the socket can
                 # fail (Astra recheck, NEW MUST; recheck of 3485c9a, NEW MUST 2).
-                if not matching_approval() or not approved.take_next(*triple, cfg=self.cfg):
+                matched = matching_approval()
+                if matched:
+                    created_id = approved.created_upload_id() if upload else None
+                    matched = (approved.take_next_created(*triple, created_id, cfg=self.cfg)
+                               if created_id is not None else approved.take_next(*triple, cfg=self.cfg))
+                if not matched:
                     raise UnapprovedWrite("The connection or approval changed before dispatch. "
                                           "Nothing was sent.")
             hdrs = dict(headers or {})
@@ -942,9 +1140,10 @@ class Session:
                 method=method)
             setattr(req, _ROOT, self.cfg.server_root)
             setattr(req, _COMPANY, self.cfg.company)
-            setattr(req, _NO_REDIRECT, not follow_redirects)
+            setattr(req, _NO_REDIRECT, bool(attachment or download_register or conversion)
+                    or not follow_redirects)
             setattr(req, _GUARD, self._hop_guard())
-            setattr(req, _BEFORE_SEND, self._before_send)    # every redirect hop asks again
+            setattr(req, _BEFORE_SEND, before_upload if upload else self._before_send)
             # This request object is only ever the first hop (a redirect builds a new one): a
             # liveness refusal in its pre-send check is before any byte left (judge SHOULD 3).
             setattr(req, _UNSENT_WRITE, protected and attempt == 1)
@@ -952,7 +1151,9 @@ class Session:
             try:
                 try:
                     with _books_io(request=req, timeout=request_timeout) as r:
-                        return Response(r.status, _books_io(response=r, records=not web and method == "GET"),
+                        return Response(r.status, _books_io(response=r, records=not web and method == "GET",
+                                                            limit=DOWNLOAD_REPLY_BYTES if download_register
+                                                            else None),
                                         time.time() - started,
                                         r.headers.get("Content-Type", ""), resent=attempt > 1)
                 except urllib.error.HTTPError as exc:
@@ -960,12 +1161,17 @@ class Session:
                     mystandard_write = protected and isinstance(self, MyStandardSession)
                     if exc.code == 401:
                         error_body, company_denied = _inspect_unauthorized(exc)
-                        if company_denied and not mystandard_write:
+                        if company_denied and not conversion and (upload or not mystandard_write):
                             # A refusal on the retry cannot establish what the first write did.
                             if protected and attempt == 1:
                                 raise _CompanyAccessWriteRefused(self.cfg.company) from None
                             raise CompanyAccessError(self.cfg.company) from None
-                    if exc.code in (401, 403) and attempt == 1 and not self._in_login:
+                    # A second linked receipt could exceed the balance we just checked.
+                    linked_receipt = (protected and approved.envelope.kind == "goods_receipt"
+                                      and "set_row_field.0.OrdRow=" in form)
+                    if (exc.code in (401, 403) and attempt == 1 and not self._in_login
+                            and not upload and not conversion and not linked_receipt
+                            and not self._read_refused(method, web, request_timeout)):
                         before = self.system_version
                         try:
                             if budget:
@@ -996,6 +1202,8 @@ class Session:
                         if mystandard_write:
                             raise ErpError("Excellent Books returned an access error after this "
                                            "write was sent. Check in Books before trying again.") from None
+                        if attachment and method == "GET":
+                            url = self._attachment_list_url(*attachment)
                         continue
                     if error_body is None:
                         error_body = _books_io(response=exc)
@@ -1051,13 +1259,26 @@ class Session:
         group up from it and answers "Access denied" without it — the same words it uses for a
         repname it cannot find, so check the name before blaming rights.
         """
+        if action == "document" or (action == "action" and params.get("register") == "getfile"):
+            if body is not None or "compno" in params:
+                raise UnapprovedWrite("Invalid download request. Nothing was sent.")
+            query = urllib.parse.urlencode({"action": action, **params, "compno": self.company})
+            return self.request(self.cfg.server_root + "/WebExcellentAPI.hal?" + query, timeout=timeout)
         if not _read_action(action, {"register": [params.get("register", "")]}):
             raise UnapprovedWrite("This WebExcellentAPI action is not read-only. Nothing was sent.")
+        if action == "action" and params["register"] == "getattachlist":
+            if (body is not None or not params.get("regname") or not params.get("id")
+                    or params.keys() - {"register", "regname", "id", "usercode", "compno"}):
+                raise UnapprovedWrite("Invalid attachment list request. Nothing was sent.")
+            url = self._attachment_list_url(params["regname"], params["id"])
+            return self.request(url, timeout=timeout)
         # `compno` is the configured company, always, and last so no caller can name another:
         # Books answers from the company it names even on a cookie logged in to a different
         # one (P6, measured on pkorea 2026-11-18: docs/probes/2026-11-P6-company.md).
         params = {"action": action, "usercode": self.usercode or self.cfg.user, **params,
                   "compno": self.cfg.company}
+        if action == "action" and params["register"] in ("getrecordlinks", "getreporttransaction"):
+            params.pop("usercode")
         url = "%s/WebExcellentAPI.hal?%s" % (self.cfg.server_root, urllib.parse.urlencode(params))
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else None
@@ -1065,19 +1286,81 @@ class Session:
 
     def sub_action(self, register: str, **params) -> Response:
         """The `action=action&register=<name>` family: getreportfilters, getstartupitems, …"""
-        if register not in READ_SUB_ACTIONS:
+        if register != "getfile" and register not in READ_SUB_ACTIONS:
             raise UnapprovedWrite("This sub-action is not read-only. Nothing was sent.")
         return self.web_api("action", register=register, **params)
 
+    def record_links(self, register: str, record_id: str,
+                     timeout: float | None = None) -> list[tuple[str, str, str]]:
+        """Only the linked register, number and company. An error is never an empty list."""
+        response = self.sub_action("getrecordlinks", regname=register, id=record_id, timeout=timeout)
+        root = link_data(response, self.company)
+        if not len(root) or root[0].tag != "res" or root[0].get("regname") != "LinkVc":
+            raise ErpError("Books did not return a document link list.")
+        links = []
+        for row in root[1:]:               # the rows follow <res>, they are not inside it
+            target = row.findtext("VcName", "").strip()
+            number = row.findtext("ID", "").strip()
+            company = row.findtext("CompNr", "").strip()
+            if row.tag != "LinkVc" or not target or not number:
+                raise ErpError("Books returned an incomplete document link.")
+            links.append((target, number, company))
+        return links
+
+    def attach_list(self, register: str, record_id: str,
+                    timeout: float | None = None) -> list[tuple[str, str, int]]:
+        response = self.sub_action("getattachlist", regname=register, id=record_id, timeout=timeout)
+        if response.status in (401, 403):
+            if b"no access to company" in response.body.lower():
+                raise CompanyAccessError(self.company)
+            raise AttachmentAccessDenied(f"Books attachment list returned HTTP {response.status}.")
+        if response.status == 405 and "not allowed" in response.text.casefold():
+            raise AttachmentAccessDenied("Books denied access to the attachment list.")
+        if response.status != 200:
+            raise ErpError(f"Books attachment list returned HTTP {response.status}.")
+        text = response.text
+        if re.search(r"""(?:^\s*|<(?:res|error)\b[^>]*\s(?:errstr|description)\s*=\s*["'])"""
+                     r"""(?:access denied|not allowed)\b""", text, re.I):
+            raise AttachmentAccessDenied("Books denied access to the attachment list.")
+        try:
+            return attachments.parse_list(text)
+        except ValueError:
+            raise ErpError("Books returned an invalid attachment list.") from None
+
+    def attach_triple(self, register: str, record_id: str,
+                      f: attachments.AttachedFile | str, *, allow_login: bool = True) -> tuple[str, str, str]:
+        """Build the exact upload for both approval and dispatch after resolving the user."""
+        if not self.cookie:
+            if not allow_login:
+                raise approval.AttachmentSessionEnded()
+            self.login()
+        return attachments.write_triple(
+            register, record_id, self.company, f, usercode=self.usercode or self.cfg.user,
+            root_path=urllib.parse.urlsplit(self.cfg.server_root).path)
+
+    def attach_upload(self, approved: approval.Approved, register: str, record_id: str,
+                      f: attachments.AttachedFile | str, timeout: float | None = None) -> Response:
+        if not isinstance(approved, approval.Approved) or not approved.live():
+            raise UnapprovedWrite("The approval does not cover this write. Nothing was sent.")
+        try:
+            method, path, body = self.attach_triple(register, record_id, f)
+        except SignInAgain as exc:
+            raise attachment_sign_in_error(exc, sent=False) from exc
+        except NotSent:
+            raise
+        except Exception as exc:
+            raise NotSent("Could not prepare the upload. Nothing was sent.") from exc
+        return self.request(self.cfg.origin + path, body,
+                            {"Content-Type": "application/xml; charset=UTF-8"}, timeout,
+                            method=method, approved=approved)
+
     def run_report(self, window_class: str, repname: str, spec: dict,
-                   timeout: Optional[float] = None) -> Response:
-        """POST action=report. `lang` is ignored by the server (the API user's language decides),
-        so it is not sent. Flag names are put into the shape this endpoint wants — see
-        `_wire_spec`, and note that nothing else may call the endpoint around this method."""
-        return self.web_api("report",
-                            {"reportwindow": window_class, "repname": repname,
-                             "spec": _wire_spec(spec)},
-                            timeout=timeout)
+                   timeout: Optional[float] = None, *, lang: str = "") -> Response:
+        """POST action=report. Only this method sends reports. The language belongs to the action."""
+        body = {"reportwindow": window_class, "repname": repname, "spec": _wire_spec(spec)}
+        if lang:
+            body["lang"] = lang
+        return self.web_api("report", body, timeout=timeout)
 
 
 def scrub_traceback(exc: BaseException) -> None:
@@ -1126,6 +1409,21 @@ def _answers_for_cuvc(body) -> bool:
 _HOSTED_TRANSPORT_ERRORS = (OSError, SignInAgain, RedirectRefused)
 
 
+def books_unreachable(exc: BaseException) -> bool:
+    """Read diagnosis only. A closed connection cannot prove a write was never sent."""
+    import errno
+
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    if getattr(exc, "books_unreachable", False) or _never_connected(exc):
+        return True
+    reason = getattr(exc, "reason", exc)
+    return (isinstance(reason, (ConnectionError, IncompleteRead))      # closed before or within its answer
+            or isinstance(exc, urllib.error.URLError) and isinstance(reason, str)
+            or isinstance(reason, OSError) and reason.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH)
+            or isinstance(reason, (OSError, HTTPException)) and looks_like_a_crash(reason))
+
+
 def _hosted_transport_error(exc: Exception) -> Exception:
     """Keep status and exception type while discarding the original transport details."""
     original = exc
@@ -1156,6 +1454,7 @@ def _hosted_transport_error(exc: Exception) -> Exception:
         else:
             error = OSError("Could not reach Excellent Books.")
     error.books_error_type = getattr(original, "books_error_type", type(original).__name__)
+    error.books_unreachable = books_unreachable(exc)
     return error
 
 
@@ -1171,7 +1470,7 @@ class HostedSession(Session):
     def end(self) -> None:
         self.cookie = None
 
-    def request(self, url: str, body: Optional[bytes] = None, headers: Optional[dict] = None,
+    def request(self, url: str, body: bytes | str | None = None, headers: Optional[dict] = None,
                 timeout: Optional[float] = None, method: Optional[str] = None,
                 approved=None, *, follow_redirects: bool = True) -> Response:
         try:
@@ -1404,6 +1703,9 @@ class MyStandardSession(HostedSession):
 
     def web_api(self, action: str, body: Optional[dict] = None, timeout: Optional[float] = None,
                 **params) -> Response:
+        if action == "document" or (action == "action"
+                                    and params.get("register") in ("getattachlist", "getfile")):
+            return super().web_api(action, body, timeout, **params)
         if action == "report" and not self.reports_allowed():
             from .reports import MYSTANDARD_REPORTS_OFF
 
@@ -1477,6 +1779,25 @@ def _write_transport_lost(exc: BaseException) -> bool:
         # urllib can wrap an exception or report the transport failure as text.
         return not isinstance(exc.reason, urllib.error.HTTPError)
     return isinstance(exc, (OSError, HTTPException))
+
+
+def link_data(response: Response, company: str) -> ElementTree.Element:
+    """Both the link list and the indexed lookups must return a complete data envelope."""
+    if response.status in (401, 403) and b"no access to company" in response.body.lower():
+        raise CompanyAccessError(company)
+    if response.status != 200:
+        raise ErpError(f"Books document links returned HTTP {response.status}.")
+    try:
+        # Books does not escape these free texts ("A & B"), and nobody reads them here.
+        text = re.sub(r"<(Comment|Users)>.*?</\1>", "", response.text, flags=re.S)
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError:
+        raise ErpError("Books returned invalid document link data.") from None
+    if (root.tag != "data" or root.find(".//error") is not None
+            or reply_problems(response.body, structured=True)
+            or any(res.get("errstr") for res in root.iter("res"))):
+        raise ErpError("Books refused the document link read.")
+    return root
 
 
 def data_attrs(body) -> dict:

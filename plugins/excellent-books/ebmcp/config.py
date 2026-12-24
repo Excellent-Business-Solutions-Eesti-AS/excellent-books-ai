@@ -58,6 +58,17 @@ COMPANIES_KEY = "EBMCP_COMPANIES"
 PLUGIN_KEYS = PLUGIN_REQUIRED + (COMPANIES_KEY, "EBMCP_WRITES", "EBMCP_APPROVE_IN")
 
 
+def plugin_data_dir(folder: str) -> Path:
+    """Default app folder, even when the running connector uses a different data root."""
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+        return base / folder
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / folder
+    return Path.home() / ".local" / "state" / folder
+
+
 def data_dir() -> Path:
     """The runtime data folder. Keep the existing ZIP and container roots."""
     run_mode = mode()
@@ -76,14 +87,8 @@ def data_dir() -> Path:
             raise ConfigError("EBMCP_DATA_DIR must be an absolute folder path.")
     elif run_mode != "plugin":
         return PROJECT_ROOT
-    elif sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA")
-        base = Path(local) if local else Path.home() / "AppData" / "Local"
-        path = base / folder
-    elif sys.platform == "darwin":
-        path = Path.home() / "Library" / "Application Support" / folder
     else:
-        path = Path.home() / ".local" / "state" / folder
+        path = plugin_data_dir(folder)
     posix = os.name == "posix"
     # Never raises (Task 24 review S2): a folder that cannot be made or made private leaves the
     # callers' own reads and writes to fail softly, as they do on a read-only install. The home

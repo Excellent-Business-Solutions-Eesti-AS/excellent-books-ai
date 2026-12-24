@@ -26,10 +26,18 @@ a client to display and nothing can be assumed about where it ends up.
 """
 from __future__ import annotations
 
+import base64
 import re
+import time
+from datetime import date
+from decimal import Decimal
+from itertools import count
+from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
+from xml.etree import ElementTree
 
-from . import control, privacy
+from . import attachments, config, control, erp, privacy, records
 from .erp import reply_problems
 from .erp import unescape as _unescape
 
@@ -57,21 +65,37 @@ KINDS = {
     "ActVc": ("Tegevus", "Activity"),
 }
 
+# Keep link names separate from the page titles.
+_LINK_KINDS = {code: KINDS[code][1] for code in (
+    "ORVc", "QTVc", "SHVc", "IVVc", "IPVc", "PUVc", "VIVc", "ActVc")}
+_LINK_KINDS.update(RetVc="Return", OPVc="Supplier payment", POVc="Purchase order",
+                   IVVc="Sales invoice or credit note")
+_HEADER_LINKS = {
+    "SHVc": {"OrderNr": "ORVc"}, "RetVc": {"SHNr": "SHVc", "OrdNr": "ORVc"},
+    "IVVc": {"OrderNr": "ORVc", "CredInv": "IVVc", "QTNr": "QTVc"},
+    "ORVc": {"QuoteNr": "QTVc"}, "QTVc": {"OrderNr": "ORVc"},
+    "PUVc": {"PONr": "POVc"}, "VIVc": {"POSerNr": "POVc"},
+}
+# One invoice can cover several orders or deliveries: then only its lines name them.
+_LINE_LINKS = {"IVVc": {"OrdNr": "ORVc", "SHNr": "SHVc"}, "PUVc": {"PONr": "POVc"},
+               "VIVc": {"PONr": "POVc", "PUNr": "PUVc"}}
+_LINK_SEARCHES = {"ORVc": {"SHVc": "OrderNr", "IVVc": "OrderNr"},     # all are indexed keys
+                  "POVc": {"PUVc": "PONr", "VIVc": "POSerNr"}, "SHVc": {"RetVc": "SHNr"}}
+_LINK_LIMIT = 50
+_LINK_SECONDS = 12.0        # for all documents of one call; the hosted limit is 25 for everything
+_LINKS_ABOUT = ("A link shows that documents are related, not that an invoice is paid or a document "
+                "is approved: read the document for that. Other related documents may exist. "
+                "links_other counts files, e-mails and other records that are not listed here.")
+
 # SerNr unless the register says otherwise.
 KEYS = {"TRVc": "Number"}
 
 # A key that restarts in every sub-system does not name a record on its own. TRVc's Number
 # series begins at 1 again for each register that posts into it, so "transaction 1000" is
 # several different transactions and `IntYc` says which one. Addressed as "IVVc:1000" or
-# "201:1000"; a bare number is answered only when exactly one sub-system carries it.
+# "201:1000". Books resolves printed numbers such as "ARVE.286" to the same pair.
 SUB_KEYS = {"TRVc": "IntYc"}
-# TRVc cannot be ranged on its own number: `sort=Number` is HTTP 422. It is reachable two ways
-# and they are 120x apart, measured on the demo database looking up Number 2161:
-#   sort=IntYc&range=<sub>:<sub>&filter.Number=N      30.07 s  — needs the sub-system
-#   sort=TransDate&range=<day>:<day>&filter.Number=N   0.25 s  — needs the date, and finds
-#                                                               every sub-system at once
-# Over the whole IntYc span (200:299) it does not finish at all. So a transaction is asked for
-# by sub-system or by date, and a bare number is refused with both ways out.
+# A date finds a bare number across sub-systems. TRVc refuses sort=Number with HTTP 422.
 RANGE_KEY = {"TRVc": "TransDate"}
 # research/excellent-api-and-sources.md, from Confluence ERA/3739713637. A value under 200 is a
 # transaction somebody entered by hand, which belongs to no register — hence no entry here.
@@ -126,10 +150,13 @@ GRAND_TOTALS = ("Sum4", "PayVal", "RecVal")
 # -- the tool ---------------------------------------------------------------------------------
 
 def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
-         date: str = "") -> dict:
-    """Fetch up to three documents and return both a summary to reason about and a page to read."""
+         date: str = "", files: bool = False, links: bool = False, download: str = "",
+         *, file_link=None) -> dict:
+    """Return document summaries and a page, or one contact or item overview with links."""
     if privacy.is_blocked(register):                      # see ebmcp/privacy.py
         return privacy.refusal(register)
+    if (links or download) and privacy.is_hr(register):
+        return privacy.hr_refusal(register)
     if not _IDENTIFIER.match(str(register or "")):
         return {"error": "bad_register",
                 "why": "%r is not a register name. Give a plain code such as IVVc or ORVc."
@@ -137,14 +164,20 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
     stopped = control.register_refusal(register)          # the signed control file's stop
     if stopped:
         return stopped
+    if download:
+        return _download(session, register, numbers, download, file_link)
+    if links and str(register).casefold() == "invc":
+        return _overview(session, "INVc", numbers)
     if str(register).casefold() == "cuvc":
+        if links:
+            return _overview(session, "CUVc", numbers)
         # A contact has no document number (SerNr), so a lookup here is a 422 from the ERP.
         return {"error": "not_a_document",
                 "why": ("%s is the contact register, not a document. Read a contact with "
                         "find_records on CUVc, sort=\"Code\" and range=\"<code>:<code>\", "
                         "naming the fields you need." % register)}
 
-    numbers = [str(n).strip() for n in (numbers or []) if str(n).strip()]
+    numbers = [str(n) for n in (numbers or []) if str(n).strip()]
     if not numbers:
         return {"error": "no_numbers", "why": "give at least one document number"}
     if len(numbers) > MAX_DOCUMENTS:
@@ -157,20 +190,17 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
 
     key = KEYS.get(register, "SerNr")
     sub_key = SUB_KEYS.get(register)
-    if sub_key and not date and any(_address(n)[0] in (None, _BAD) for n in numbers):
-        if any(_address(n)[0] is None for n in numbers):
-            return {"error": "need_sub_system_or_date",
-                    "why": ("a %s number does not name a transaction on its own — the number "
-                            "series starts again in every sub-system, and the register cannot "
-                            "be ranged on it. Either name the register that made it "
-                            "(\"IVVc:%s\"), which takes about 30 seconds, or pass the "
-                            "transaction's date, which takes under a second and finds every "
-                            "sub-system at once."
-                            % (register, _address(numbers[0])[1]))}
-
     addresses = []
     for number in numbers:
+        if sub_key and "." in number:
+            addresses.append((None, number.strip()))
+            continue
+        number = number.strip()
         wanted, plain = _address(number) if sub_key else (None, number)
+        if sub_key and not date and wanted is None:
+            return {"error": "need_sub_system_or_date",
+                    "why": ("TRVc numbers repeat across sub-systems. Give the register and "
+                            f"number (IVVc:{plain}) or the transaction date.")}
         if wanted is _BAD:
             return {"error": "bad_sub_system",
                     "why": ("%r does not name a sub-system of %s. Write the register that made "
@@ -182,7 +212,18 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
     found, missing, ambiguous = [], [], {}
     notes = []
     for wanted, plain in addresses:
-        matches = _fetch(session, register, key, plain, wanted, date)
+        lookup_date = date
+        if sub_key and "." in plain:
+            resolved = _printed_transaction(session, plain)
+            if isinstance(resolved, dict):
+                if resolved["error"] == "notfound" and len(numbers) > 1:
+                    missing.append(plain)
+                    notes.append("%s: %s" % (plain, resolved["why"]))
+                    continue
+                return resolved
+            wanted, plain = resolved
+            lookup_date = ""
+        matches = _fetch(session, register, key, plain, wanted, lookup_date)
         if isinstance(matches, dict):          # the ERP refused; say that, not "not found"
             return matches
         if sub_key and wanted:
@@ -225,11 +266,498 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
         result = {"register": register,
                   "documents": [_summary(register, key, d) for d in found],
                   "html": render(register, found)}
+        if files:
+            _add_files(session, register, result)
+        if links:
+            result["links_about"] = _LINKS_ABOUT
+            _add_links(session, register, found, result["documents"])
         if missing:
             result["not_found"] = missing
     if notes:
         result["notes"] = notes
     return result
+
+
+def _add_files(session, register: str, result: dict) -> None:
+    """Names and sizes of the files on each shown document. An unread list is never "no files"."""
+    if register not in attachments.UPLOAD_REGISTERS:
+        result["files_unavailable"] = (
+            "Excellent Books does not list attached files of %s through this connection. Files "
+            "may exist: look at the record's attachments in Excellent Books." % register)
+        return
+    unread = [doc["number"] for doc in result["documents"]]
+    for doc in result["documents"]:
+        try:
+            listed = session.attach_list(register, doc["number"], timeout=30.0)
+        except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain,
+                erp.MyStandardUnavailable, erp.RestApiNotAllowed):
+            raise                              # the same answers every other read gives
+        except erp.ErpError:
+            continue                           # this document's list only
+        except Exception:
+            break                              # a timeout or a lost connection: ask no more
+        doc["files"] = [{"name": name, "size_kb": kb} for _uuid, name, kb in listed]
+        unread.remove(doc["number"])
+    if unread:
+        result["files_unavailable"] = (
+            "The attached files of %s could not be read. That means the list was not read, not "
+            "that there are none. Do not send the same read again: look at the record's "
+            "attachments in Excellent Books." % ", ".join(map(str, unread)))
+
+
+_MAX_DOWNLOAD = 25 * 1024 * 1024
+
+
+def _download(session, register: str, numbers: list, download: str, file_link) -> dict:
+    if (not numbers or len(numbers) != 1 or type(numbers[0]) not in (str, int)
+            or not str(numbers[0]).strip() or ":" in str(numbers[0])):
+        return {"error": "one_document", "why": "Give one document number for a download."}
+    number = str(numbers[0]).strip()
+    pdf = download == "pdf"
+    if pdf and register not in erp.PDF_REGISTERS:
+        return {"error": "pdf_unavailable",
+                "why": "Books provides a PDF only for " + ", ".join(erp.PDF_REGISTERS) + "."}
+    if not pdf and (register == "CUVc" or register not in attachments.UPLOAD_REGISTERS):
+        return {"error": "files_unavailable", "why": "Books cannot list files for this document."}
+    if isinstance(session, erp.Session) and session.system_version is None and not session.cookie:
+        session.login()
+    if not erp.supports_1381(getattr(session, "system_version", None)):
+        return {"error": "download_unavailable",
+                "why": "Downloading files requires Books 8.5.56.1381 or newer."}
+    if config.mode() == "hosted" and file_link is None:
+        raise erp.SignInAgain("Sign in to Excellent Books again.")
+
+    invoice = pdf and register == "IVVc"
+    try:
+        file = _read_file(session, register, number, download)
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain,
+            erp.MyStandardUnavailable, erp.RestApiNotAllowed):
+        raise
+    except (OSError, erp.HTTPException, erp.ErpError):
+        why = "The file could not be read from Books. Do not repeat this request."
+        if invoice:
+            why += " Books may have marked this invoice as printed."
+        return {"error": "erp_refused", "why": why}
+    if isinstance(file, dict):
+        return file
+    result = {"register": register, "number": number}
+    if invoice:
+        result["printed"] = "Books marks this invoice as printed."
+        if _unconfirmed(session, number):
+            result["not_confirmed"] = "This invoice is not confirmed (OK) in Books. Say so with the file."
+    if file.size > _MAX_DOWNLOAD:
+        return dict(result, error="file_too_large",
+                    why=f"The file is {file.size} bytes. The maximum is 25 MB.")
+    return deliver_download(session, file, file_link, result)
+
+
+def _unconfirmed(session, number) -> bool:
+    """Only a readable invoice without its OK. A failed check never costs the person the file."""
+    try:
+        root = erp.link_data(session.rest_get("/IVVc/" + number, fields="SerNr,OKFlag", timeout=5), session.company)
+        invoices = root.findall(".//IVVc")
+        return len(invoices) == 1 and invoices[0].findtext("OKFlag", "0") != "1"
+    except Exception:
+        return False
+
+
+def deliver_download(session, file: attachments.AttachedFile, file_link, result: dict) -> dict:
+    """Deliver an existing file in the caller's Books turn."""
+    if config.mode() == "hosted" and file_link is None:
+        raise erp.SignInAgain("Sign in to Excellent Books again.")
+    if file_link is not None:
+        link = file_link(session, file)
+        if "error" in link:
+            return dict(result, **link)
+        return dict(result, download=link)
+    try:
+        path = _save_download(file)
+    except (OSError, RuntimeError):
+        return dict(result, error="save_failed", why="Could not save the file on this computer.")
+    result["download"] = {"name": path.name, "kb": file.kb, "path": str(path)}
+    return result
+
+
+def _read_file(session, register: str, number: str, download: str) -> attachments.AttachedFile | dict:
+    if download == "pdf":
+        name = None
+        response = session.web_api("document", register=register, id=number)
+    else:
+        listed = session.attach_list(register, number, timeout=30.0)
+        matches = [row for row in listed if row[1] == download]
+        if not matches:
+            matches = [row for row in listed if row[1].casefold() == download.casefold()]
+        if len(matches) != 1:
+            return {"error": "ambiguous" if matches else "not_found",
+                    "why": "The file name must identify one attachment on this document.",
+                    "files": [row[1] for row in listed]}
+        uuid, name, kb = matches[0]
+        if kb * 1024 > _MAX_DOWNLOAD:
+            return {"error": "file_too_large", "why": f"The file is {kb} KB. The maximum is 25 MB."}
+        response = session.sub_action("getfile", regname=register, id=number, file=uuid)
+    return _file_reply(response, name, session.company)
+
+
+def _file_reply(response: erp.Response, name: str | None, company: str) -> attachments.AttachedFile | dict:
+    """Only the PDF reply supplies a name. The attachment name comes from getattachlist."""
+    if response.status in (401, 403) and b"no access to company" in response.body.lower():
+        raise erp.CompanyAccessError(company)
+    if response.status != 200:
+        raise erp.ErpError("Books refused the file request.")
+    try:
+        root = ElementTree.fromstring(response.body)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        raise erp.ErpError("Invalid Books file response.") from None
+    if root.tag != "data" or any(node.get("errstr") or node.get("description") for node in root.iter()):
+        raise erp.ErpError("Books returned a file error.")
+    tags = [node.tag for node in root]
+    pdf = name is None
+    if pdf:
+        if (tags != ["file"] or [node.tag for node in root[0]] != ["name", "base64"]
+                or any(len(node) for node in root[0])):
+            raise erp.ErpError("Invalid Books PDF response.")
+        name = root[0].findtext("name")
+        encoded = root[0].findtext("base64")
+        if not name and not encoded:
+            return {"error": "not_found", "why": "Books has no such document or no form for it."}
+    else:
+        if (tags not in (["res"], ["res", "file"]) or any(len(node) for node in root)
+                or (root[0].text or "").strip()):
+            raise erp.ErpError("Invalid Books attachment response.")
+        if tags == ["res"]:
+            return {"error": "not_found", "why": "Books did not return this attachment."}
+        encoded = root.findtext("file")
+    if not name.strip() or not encoded or len(encoded) % 4 or encoded.endswith("==="):
+        raise erp.ErpError("Incomplete Books file response.")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise erp.ErpError("Invalid Books file encoding.") from None
+    if pdf and not data.startswith(b"%PDF-"):
+        raise erp.ErpError("Books did not return a PDF.")
+    return attachments.AttachedFile(name, data)
+
+
+def _save_download(file: attachments.AttachedFile) -> Path:
+    home = Path.home()
+    downloads = home / "Downloads"
+    folder = (downloads if downloads.is_dir() else home) / "Excellent Books"
+    folder.mkdir(exist_ok=True)
+    name = file.stored_name.rstrip(" .") or "file"
+    if re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
+                    name.partition(".")[0].rstrip(), re.I):
+        name = "_" + name
+    original = target = folder / name
+    for index in count(2):
+        try:
+            stream = target.open("xb")
+        except FileExistsError:
+            target = folder / f"{original.stem} ({index}){original.suffix}"
+            continue
+        try:
+            with stream:
+                stream.write(file.data)
+        except OSError:
+            target.unlink(missing_ok=True)
+            raise
+        return target
+
+
+def _link_allowed(register: str, kinds=_LINK_KINDS) -> bool:
+    return (register in kinds and not privacy.is_blocked(register)
+            and not privacy.is_hr(register) and not control.register_refusal(register))
+
+
+# Section, indexed key, latest-first date (only for documents), fields besides the key.
+_CUSTOMER = {
+    "ARVc": ("receivables", "CustCode", None, "DueDate,BookRVal"),
+    "IVVc": ("invoices", "CustCode", "InvDate", "SerNr,InvDate,PayDate,Sum4,CurncyCode,OKFlag,InvType,Invalid"),
+    "ORVc": ("orders", "CustCode", "OrdDate", "SerNr,OrdDate,Sum4,CurncyCode,Closed"),
+    "QTVc": ("quotations", "CustCode", "QTDate", "SerNr,QTDate,Sum4,CurncyCode"),
+    "SHVc": ("deliveries", "CustCode", "ShipDate", "SerNr,ShipDate"),
+    "ActVc": ("activities", "CUCode", "TransDate", "SerNr,TransDate,ActType,Comment"),
+}
+_SUPPLIER = {
+    "APVc": ("payables", "VECode", None, "DueDate,BookRVal"),
+    "VIVc": ("purchase_invoices", "VECode", "InvDate", "SerNr,InvDate,PayVal,CurncyCode,OKFlag,InvoiceNr,InvType,Invalid"),
+    "POVc": ("purchase_orders", "VECode", "TransDate", "SerNr,TransDate,Sum4,CurncyCode,OKFlag,Closed"),
+    "PUVc": ("goods_receipts", "VECode", "TransDate", "SerNr,TransDate,PayVal,CurncyCode,OKFlag"),
+}
+_ITEM = {
+    "ItemStatusVc": ("stock", "Code", None, "Location,Instock,OrddOut,POQty,POUnOKQty,RsrvQty,InShipment"),
+    "PLVc": ("price_lists", "ArtCode", None, "PLCode,ExVatPrice,CustCode"),
+}
+
+
+_PRICE_ROWS = 20
+
+
+def _decimal(value):
+    number = Decimal(value)
+    if not number.is_finite():
+        raise ValueError
+    return number
+
+
+def _stock_overview(rows):
+    if not rows:                            # an item gets its first row with its first stock or order
+        return {"locations": [], "note": "Books has no stock or open orders for this item."}
+
+    def quantity(row, field):
+        return float(_decimal(row[field])) if field in row else None
+
+    locations, total = [], None
+    missing = False
+    for row in rows:
+        # POUnOKQty includes POQty. Subtract before converting to display numbers.
+        unconfirmed = None
+        if "POUnOKQty" in row and "POQty" in row:
+            unconfirmed = float(_decimal(row["POUnOKQty"]) - _decimal(row["POQty"]))
+        quantities = {
+            "in_stock": quantity(row, "Instock"),
+            "on_sales_orders": quantity(row, "OrddOut"),
+            "on_purchase_orders": quantity(row, "POUnOKQty"),
+            "of_which_not_confirmed": unconfirmed,
+            "reserved": quantity(row, "RsrvQty"),
+            "in_shipment": quantity(row, "InShipment"),
+        }
+        if None in quantities.values():
+            missing = True
+        if row.get("Location") == ";;;":
+            if total is not None:
+                raise ValueError
+            total = quantities
+        else:
+            locations.append({"Location": row.get("Location", ""), **quantities})
+    note = "on_sales_orders counts undelivered quantities on confirmed and unconfirmed orders."
+    if missing:
+        note += " Quantities shown as null could not be read."
+    return {"total": total or {"error": "could not be read"}, "locations": locations, "note": note}
+
+
+def _overview_section(register, rows, date_field, today, cap, code):
+    if len(rows) > cap:
+        # Books cannot read newest first. Even the latest five would be a guess.
+        return {"note": f"More than {cap} records."}
+    if register == "ItemStatusVc":
+        return _stock_overview(rows)
+    if register == "PLVc":
+        answer = {"count": len(rows), "rows": rows[:_PRICE_ROWS]}
+        if len(rows) > _PRICE_ROWS:
+            answer["more"] = (f"The first {_PRICE_ROWS}. For the rest: "
+                              f'find_records("PLVc", sort="ArtCode", range="{code}:{code}").')
+        if rows:
+            answer["note"] = "ExVatPrice uses the price list's currency and includes VAT if the list does."
+        return answer
+    if register in ("ARVc", "APVc"):
+        total = overdue = Decimal(0)
+        undated = 0
+        for row in rows:
+            amount = _decimal(row["BookRVal"])
+            total += amount
+            # No due date counts as overdue and is named apart: records.BLANK_DATES_BELONG.
+            undated += not row.get("DueDate")
+            if not row.get("DueDate") or date.fromisoformat(row["DueDate"]) < today:
+                overdue += amount
+        answer = {"count": len(rows), "total_base": float(total), "overdue_base": float(overdue)}
+        if undated:
+            answer["note"] = f"overdue_base includes {undated} open invoice(s) with no due date."
+        return answer
+
+    rows.sort(key=lambda r: (r.get(date_field, ""), int(r["SerNr"])), reverse=True)
+    latest = rows[:5]
+    answer = {"count": len(rows), "latest": latest}
+    if register in ("IVVc", "VIVc", "POVc", "PUVc"):
+        for row in latest:
+            row["confirmed"] = row.pop("OKFlag", "") == "1"
+            # Books stores a credit note with a positive amount.
+            if row.pop("InvType", "") == "3":
+                row["credit_note"] = True
+            if row.pop("Invalid", "") == "1":
+                row["invalid"] = True
+    return answer
+
+
+def _overview(session, master, numbers):
+    kind, noun = ("item", "item") if master == "INVc" else ("customer", "contact")
+    code = str(numbers[0]) if numbers and len(numbers) == 1 else ""
+    if not code.strip() or ":" in code:
+        return {"error": f"bad_{kind}_code", "why": f"Give one {noun} code in numbers."}
+    deadline = time.monotonic() + _LINK_SECONDS
+    today = date.today()
+
+    def read(register, key, fields, limit):
+        nonlocal deadline
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        try:
+            span = f"{code}:{code}"
+            reply = session.rest_get("/" + register, sort=key, range=span,
+                                     fields=key + "," + fields, limit=limit, timeout=left)
+            root = erp.link_data(reply, session.company)
+            rows = root.findall(".//" + register)
+            single_card = register == master and len(rows) == 1
+            echoed = root.get("range", span)
+            valid_range = echoed in (code, span) or (
+                single_card and echoed.casefold() in (code.casefold(), span.casefold()))
+            if (root.get("register", register) != register or root.get("sort", key) != key
+                    or not valid_range):
+                return None
+            raw = erp._elements(reply.body, register) if register == "ActVc" else None
+            if raw is not None and len(raw) != len(rows):
+                return None  # Cannot pair the text with its activity.
+            keep = set(fields.split(","))
+            exact = []
+            for index, row in enumerate(rows):
+                returned = row.findtext(key)
+                if not returned and (register in _SUPPLIER or register in _ITEM):
+                    return None  # A missing key cannot establish an empty section.
+                if returned != code and not (single_card and returned and returned.casefold() == code.casefold()):
+                    continue
+                item = {f.tag: f.text for f in row if f.tag in keep and f.text}
+                if register == master:
+                    item[key] = returned
+                # link_data removes unescaped comments. Restore them as text only.
+                if raw is not None and (comment := erp._field(raw[index], "Comment")):
+                    item["Comment"] = _unescape(comment)
+                exact.append(item)
+            if len(rows) >= limit and len(exact) < limit and register != master:
+                return None  # The span filled the page with other codes too.
+            return exact
+        except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain,
+                erp.MyStandardUnavailable, erp.RestApiNotAllowed):
+            raise
+        except erp.ErpError:
+            return None
+        except Exception:
+            deadline = 0  # As for links, stop after a timeout or a lost connection.
+            return None
+
+    fields = "Name,Unittext,UPrice1" if master == "INVc" else "Name,CUType,VEType"
+    cards = read(master, "Code", fields, FETCH_LIMIT)
+    if cards is None:
+        return {"error": "erp_refused", "why": f"The {noun} could not be read."}
+    if not cards:
+        return {"error": "not_found", "why": f"No {noun} with code {code}."}
+
+    card, overview = cards[0], {}
+    code = card["Code"]
+    result = {"register": master, "code": code, "name": card.get("Name", ""), "overview": overview}
+    if master == "INVc":
+        sections = _ITEM
+        result.update(unit=card.get("Unittext", ""), sales_price=card.get("UPrice1"),
+                      note="For the latest sales, use the Item History report.")
+    elif card.get("VEType") == "1":
+        # Books can omit a zero M4Int, so only an explicit CUType of 1 adds customer sections.
+        sections = _CUSTOMER | _SUPPLIER if card.get("CUType") == "1" else _SUPPLIER
+    else:
+        sections = _CUSTOMER
+
+    cap = config.read_cap(records.READ_CAP)
+    for register, (section, key, date_field, fields) in sections.items():
+        overview[section] = {"error": "could not be read"}
+        if not _link_allowed(register, sections):
+            continue
+        rows = read(register, key, fields, cap + 1)
+        if rows is not None:
+            try:
+                overview[section] = _overview_section(register, rows, date_field, today, cap, code)
+            except (KeyError, ValueError, ArithmeticError):
+                pass  # An unreadable amount or serial invalidates only this section.
+    return result
+
+
+def _indexed_links(session, register: str, field: str, number: str, timeout: float, *,
+                   complete=False) -> list:
+    reply = session.rest_get("/" + register, sort=field, range=f"{number}:{number}",
+                             fields="SerNr," + field, limit=_LINK_LIMIT, timeout=timeout)
+    root = erp.link_data(reply, session.company)
+    if complete:
+        # A partial or substituted range cannot prove that a write made nothing.
+        if (root.get("register", register) != register or root.get("sort", field) != field
+                or root.get("range", f"{number}:{number}") not in (number, f"{number}:{number}")
+                or len(root.findall(".//" + register)) >= _LINK_LIMIT
+                or any(child.tag.endswith("Vc") and child.tag != register for child in root)):
+            raise erp.ErpError("The linked document search was incomplete.")
+    return [(row.findtext("SerNr", "").strip(), row.findtext(field, "").strip())
+            for row in root.findall(".//" + register)[:_LINK_LIMIT]]
+
+
+def _add_links(session, register: str, found: list, summaries: list) -> None:
+    """Keep good sources when another fails. After a timeout only headers are still available."""
+    stopped, deadline = False, time.monotonic() + _LINK_SECONDS
+
+    def read(source, fetch):
+        nonlocal stopped
+        left = deadline - time.monotonic()
+        stopped = stopped or left <= 0
+        if not stopped:
+            try:
+                return fetch(left)
+            except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain,
+                    erp.MyStandardUnavailable, erp.RestApiNotAllowed):
+                raise
+            except erp.ErpError:
+                pass
+            except Exception:
+                stopped = True
+        notes.append(f"The connector could not read {source}.")
+        return []
+
+    company = str(getattr(session, "company", ""))
+    for raw, doc in zip(found, summaries):
+        doc["links"] = []
+        if register not in _LINK_KINDS:
+            doc["links_note"] = "Linked documents are listed for sales and purchase documents only."
+            continue
+        number = doc["number"]
+        own = _number_key(number)
+        notes, candidates = [], []
+        named = [(target, raw["header"].get(field, ""))
+                 for field, target in _HEADER_LINKS.get(register, {}).items()]
+        candidates.extend((target, value, "") for target, value in named + raw["line_refs"]
+                          if _number_key(value) not in ("", "0", "-1"))
+        if erp.supports_record_links(getattr(session, "system_version", None)):
+            candidates.extend(read("the document link list", lambda left: session.record_links(
+                register, number, timeout=left)))
+        else:
+            notes.append("Books' own link list was not read. It requires a known build of "
+                         "8.5.56.1381 or newer.")
+        for target, field in _LINK_SEARCHES.get(register, {}).items():
+            if not _link_allowed(target):
+                notes.append("A related register could not be searched.")
+                continue
+            rows = read(_LINK_KINDS[target] + " search results",
+                        lambda left: _indexed_links(session, target, field, number, left))
+            if len(rows) == _LINK_LIMIT:
+                notes.append(f"The {_LINK_KINDS[target]} search reached {_LINK_LIMIT} rows. "
+                             "More documents may exist.")
+            matches = [(target, serial, "") for serial, parent in rows
+                       if serial and _number_key(parent) == own]
+            if len(matches) != len(rows):
+                notes.append("Books returned rows outside the requested search. We left them out.")
+            candidates.extend(matches)
+
+        links = set()
+        for target, value, comp in candidates:
+            other_company = (company.isdecimal() and comp.isdecimal()
+                             and int(comp) > 0 and int(comp) != int(company))
+            if other_company or not _link_allowed(target):
+                doc["links_other"] = doc.get("links_other", 0) + 1
+                continue
+            key = _number_key(value)
+            if key not in ("", "0", "-1") and (target, key) != (register, own):
+                links.add((target, key))
+        doc["links"] = [{"register": target, "kind": _LINK_KINDS[target], "number": key}
+                        for target, key in sorted(links, key=lambda pair: (
+                            pair[0], len(pair[1]), pair[1]))]
+        if stopped:
+            notes.append("Books answered too slowly. Do not repeat this read.")
+        if not links and not notes:
+            notes.append("Books names no related document we can show. Others may exist.")
+        if notes:
+            doc["links_note"] = " ".join(notes)
 
 
 _BAD = object()
@@ -267,6 +795,34 @@ def _register_of(sub_system: str) -> Optional[str]:
     return next((r for r, code in SUB_SYSTEMS.items() if code == sub_system), None)
 
 
+def _printed_transaction(session, number: str):
+    """Only Books knows the printed prefix and the user's account access."""
+    # A local session learns its build on the first login.
+    if isinstance(session, erp.Session) and session.system_version is None and not session.cookie:
+        session.login()
+    if not erp.supports_1381(getattr(session, "system_version", None)):
+        return {"error": "printed_number_unavailable",
+                "why": ("Printed numbers require Books 8.5.56.1381 or newer. Give the "
+                        "register and number (IVVc:286) or the number and transaction date.")}
+    response = session.sub_action("getreporttransaction", number=number)
+    try:
+        reply = response.json() if response.status == 200 else None
+    except ValueError:
+        reply = None
+    if isinstance(reply, dict):
+        error = reply.get("error")
+        if error == "notfound":
+            return {"error": error, "why": "Give the number exactly as printed in the Books user's language."}
+        if error == "noaccess":
+            return {"error": error, "why": "You do not have access to this transaction."}
+        if error == "blocked":
+            return {"error": error, "why": "This transaction includes an account you may not see."}
+        trid = reply.get("trid")
+        if not error and isinstance(trid, str) and re.fullmatch(r"[0-9]+/[0-9]+", trid):
+            return trid.split("/")
+    return {"error": "erp_refused", "why": "Books could not resolve the printed transaction number."}
+
+
 def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = None,
            date: str = ""):
     """Every record the key matches, or an error dict when the ERP refused the call.
@@ -278,21 +834,17 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
     transaction reported not_found because of it.
     """
     range_key = RANGE_KEY.get(register)
-    if range_key and date:
-        params = {"sort": range_key, "range": "%s:%s" % (date, date),
-                  "filter.%s" % key: number}
-        timeout = 60.0
-    elif range_key:
-        params = {"sort": SUB_KEYS[register], "range": "%s:%s" % (sub, sub),
-                  "filter.%s" % key: number}
-        timeout = 120.0                        # measured at 30 s; the span is a whole sub-system
+    direct = register == "TRVc" and not date
+    if direct:
+        response = session.rest_get(f"/{register}/{sub}/{quote(number, safe='')}", timeout=60.0)
     else:
-        params, timeout = {"sort": key, "range": number}, 60.0
-
-    params["limit"] = FETCH_LIMIT
-    response = session.rest_get("/%s" % register, timeout=timeout, **params)
+        params = ({"sort": range_key, "range": "%s:%s" % (date, date), "filter.%s" % key: number}
+                  if range_key else {"sort": key, "range": number})
+        response = session.rest_get("/%s" % register, timeout=60.0, **params, limit=FETCH_LIMIT)
     status = getattr(response, "status", 200)
-    if status >= 400:
+    if direct and status == 404:
+        return []
+    if status >= 400 or (direct and status != 200):
         return {"error": "erp_refused", "status": status,
                 "why": ("the ERP answered %s reading %s. That is the register refusing the "
                         "lookup, not a document that does not exist." % (status, register))}
@@ -302,18 +854,20 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
     for inner in re.findall(r"<%s\b[^>]*>(.*?)</%s>" % (register, register), text, re.S):
         header = {k: _unescape(v.strip()) for k, v in _FIELD.findall(inner.split("<rows", 1)[0])
                   if v.strip()}
-        rows = []
+        rows, line_refs = [], []
         for place, (attrs, chunk) in enumerate(
                 re.findall(r"<row\b([^>]*)>(.*?)</row>", inner, re.S)):
             row = {k: _unescape(v.strip()) for k, v in _FIELD.findall(chunk)
                    if v.strip() and any(k == f for f, _l, _t in ROW_COLUMNS)}
+            line_refs += [(_LINE_LINKS[register][k], v.strip()) for k, v in _FIELD.findall(chunk)
+                          if k in _LINE_LINKS.get(register, {})]
             if row:
                 # The line number plan_record_change takes: the row's own rownumber + 1, so a
                 # blank row skipped here does not shift the numbers after it.
                 number = re.search(r"""rownumber=['"](\d+)['"]""", attrs)
                 row["line"] = (int(number.group(1)) if number else place) + 1
                 rows.append(row)
-        docs.append({"header": header, "rows": rows})
+        docs.append({"header": header, "rows": rows, "line_refs": line_refs})
     if not docs and reply_problems(body, structured=True):
         return {"error": "erp_refused", "status": status,
                 "why": "Excellent Books returned an error reading %s." % register}
@@ -356,13 +910,15 @@ def _summary(register: str, key: str, doc: dict) -> dict:
 
 # -- formatting --------------------------------------------------------------------------------
 
-def eur(value) -> str:
-    """Estonian money: space thousands, decimal comma, always two decimals."""
+def eur(value, *, unit_price=False) -> str:
+    """Estonian money with two decimals, or more on a unit price."""
     try:
         amount = float(value)
     except (TypeError, ValueError):
         return "" if value is None else str(value)
     whole, _, frac = ("%.2f" % abs(amount)).partition(".")
+    if unit_price and re.fullmatch(r"[+-]?\d+\.\d{3,}", str(value)):
+        whole, frac = str(value).lstrip("+-").split(".")
     grouped = ""
     while len(whole) > 3:
         grouped = " " + whole[-3:] + grouped
@@ -490,9 +1046,9 @@ def _one(register: str, doc: dict) -> str:
             for field, _label, kind in columns:
                 value = row.get(field, "")
                 if kind == "money":
-                    cells.append('<td class="r">%s</td>' % _escape(eur(value)))
+                    cells.append('<td class="r">%s</td>' % _escape(eur(value, unit_price=field == "Price")))
                 elif kind == "qty":
-                    cells.append('<td class="r">%s</td>' % _escape(_qty(value)))
+                    cells.append('<td class="r">%s</td>' % _escape(value if field == "Quant" else _qty(value)))
                 elif kind == "code":
                     cells.append('<td class="code">%s</td>' % _escape(value))
                 else:

@@ -3,7 +3,7 @@
 Ask questions about your own Excellent Books data in plain language. There are four ways to connect, all from https://booksmcp.excellent.ee/start:
 
 - **Claude on the web and on your phone**: nothing to install. You sign in with MyStandard. This is the easiest way.
-- **ChatGPT on the web, desktop and phone**: nothing to install. You add the connector once in the Codex app and sign in with MyStandard.
+- **ChatGPT on the web, desktop and phone**: nothing to install. Open Excellent Books in the ChatGPT directory. Press **Connect** and sign in with MyStandard.
 - **Microsoft Copilot (Copilot Studio)**: nothing to install. Someone in your company adds Excellent Books to a Copilot Studio agent once, and each colleague signs in with MyStandard.
 - **Claude Desktop** (Windows, macOS): an extension you install in Claude Desktop.
 
@@ -23,7 +23,7 @@ Before you sign in:
 
 ### Signing in
 
-1. At [claude.ai](https://claude.ai), open **Plugins → Add → Add custom connector** and add `https://booksmcp.excellent.ee/mcp` once. The connector then appears in the Claude app on your phone when you use the same account. On a Claude Team or Enterprise plan, the organization owner adds the connector once under **Organization settings → Connectors → Add connector → Add a custom connector**; members then connect.
+1. Open [Excellent Books in the Claude directory](https://claude.ai/plugins/id/plugin_01UMBMszCMV1WeBRVoaWiHXV) and add it once. It then works everywhere you use Claude with the same account: claude.ai, the Claude Desktop app, the Claude phone apps and Claude Code. On a Claude Team or Enterprise plan, the organization owner adds Excellent Books once; members then connect. If the directory does not work for you, add `https://booksmcp.excellent.ee/mcp` by hand at [claude.ai](https://claude.ai) under **Plugins → Add → Add custom connector**. On a Team or Enterprise plan, the owner does it under **Organization settings → Connectors → Add connector → Add a custom connector**.
 2. On the **Excellent Books sign-in** page, enter your Books server address and the codes of the companies you want to use. Sign in with MyStandard. Your Books user's login e-mail address must match the one in MyStandard. You can connect to the companies on that server that your Books user can access. The connector connects only to Excellent Books servers that Excellent has enabled for it; if your address is refused, ask your Excellent consultant. If your Books server accepts REST API calls only from listed IP addresses (setting “Access to Functions from Web”), add booksmcp.excellent.ee's address 80.79.116.217 to that list.
 3. Tick the personal data box (required). The writing tick appears only where Excellent has switched hosted writing on: your tick decides whether your connection can write. One switch covers every kind of write. A supplier payment is saved only as a draft: the AI cannot order it or send it to the bank.
 4. To read the personal data text again, or to change the writing or chat approval choice, first tell your AI: “Sign me out of Excellent Books.” Then disconnect the connector in your AI client and connect it again: the sign-in page asks again. A new sign-in makes a new connection, and the old one keeps its choices until it is signed out. If you already removed the connector, withdraw the access in MyStandard.
@@ -83,13 +83,32 @@ Limits:
 - The approval page needs the browser you used to sign in. The AI client's access to the connector does not give it access to that page.
 - If you are not sure a change was saved, check in Excellent Books before you ask again.
 
+### It stopped working after some weeks
+
+After 30 days without use, the connection signs you out.
+
+1. In your AI app, open **Plugins** (**Connectors** in older layouts).
+2. Disconnect Excellent Books.
+3. Connect it again.
+4. Sign in with MyStandard.
+
 ## ChatGPT on the web, desktop and phone: nothing to install
 
 Works on the web, on your phone and in the desktop app on both Windows and Mac.
 
-### Your company uses ChatGPT Business or Enterprise
+### Add Excellent Books from the ChatGPT directory
 
-Members cannot add a server themselves, so your ChatGPT admin adds Excellent Books once for the whole workspace:
+1. Open [Excellent Books in the ChatGPT directory](https://chatgpt.com/plugins/plugin_asdk_app_6b0dc5b85ed88191a04d370e7103e8df) and press **Connect**.
+2. On the Excellent Books sign-in page enter your Books server address and the codes of the companies you want to use, then sign in with MyStandard.
+3. Start a new chat and ask a question about Books.
+
+In ChatGPT Business and Enterprise, your ChatGPT admin decides which plugins are available. If you cannot add Excellent Books, send your admin the link above. Each person signs in with their own Books details and sees only what their own Books user may see.
+
+Did you add Excellent Books by hand earlier? It keeps working, and you do not need to change anything.
+
+### By hand: ChatGPT Business or Enterprise
+
+Use these steps only if the directory does not work for you. Your ChatGPT admin adds Excellent Books once for the whole workspace:
 
 1. At admin.openai.com open **Plugins**, press **Add** and choose **Create MCP plugin**.
 2. Name: `Excellent Books`. Server URL: `https://booksmcp.excellent.ee/mcp`. Authentication: OAuth.
@@ -99,7 +118,7 @@ Members cannot add a server themselves, so your ChatGPT admin adds Excellent Boo
 
 Then everyone turns on Excellent Books under **Plugins** in ChatGPT and signs in with their own Books details the first time. Each person sees only what their own Books user may see.
 
-### Your own ChatGPT (Plus or Pro)
+### By hand: your own ChatGPT (Plus or Pro)
 
 1. Open **Plugins**, the **MCPs** tab, press **Add** and choose **Add MCP server**.
 2. Name: `Excellent Books`. Type: **Streamable HTTP**. URL: `https://booksmcp.excellent.ee/mcp`. Press **Save**.
@@ -207,6 +226,21 @@ Examples:
 - Show me the trial balance for last month.
 - What is our stock worth?
 - How much did we sell to this customer in September?
+- Give me an overview of this customer: what they owe, and their latest invoices, orders and activities.
+- How much do we owe this supplier? Show me their latest purchase invoices and purchase orders.
+- Show me the sales price of item 2007 and how many we have in each warehouse.
+- Show me transaction ARVE.286.
+- Save sales invoice 728 as a PDF.
+- Give me all unpaid sales invoices in Excel.
+- Month-end check for December: list the sales invoices, purchase invoices, deliveries, goods receipts, receipts, payments and expense claims that are not confirmed. Then the orders that are delivered but not invoiced, and the goods received without a purchase invoice.
+
+The Excel file contains all matching rows or groups, even when the chat shows only the first three. If there are too many rows, the connector says so and makes no file: ask for a shorter period.
+
+Ask for one document as a PDF or one attached file by name. The file size limit is 25 MB. If you need a newer version of Books, the connector tells you. PDFs are available for sales invoices, sales orders, quotations and purchase invoices. **When Books creates a sales invoice PDF, it marks the invoice as printed without asking for approval.** The connector keeps the file contents out of the chat.
+
+With the hosted connector, open the link in the chat and select **Download**. **Anyone with the link can download the file for up to 10 minutes.** Keep the link private. The server holds up to five files per connection in memory. Older links can expire sooner to make room. Signing out ends all your links for that connection.
+
+The local connector or plugin saves the file in the **Excellent Books** folder under **Downloads**. If you have no Downloads folder, it uses your home folder. The chat shows the path.
 
 Ask in any language. The connector finds the right report or register itself. If an answer looks like it came from the wrong report, ask again and name what you want.
 
@@ -232,10 +266,15 @@ Approving can do more than save a record. Approving (OK) a document does what ap
 
 ## Everyday changes
 
+- “Make a sales order from quotation 322.” After you approve the preview, Books creates an unconfirmed order linked to the quotation.
+- “Receive the rest of purchase order 86 into location PL.” Check the quantities and prices before you approve the stock increase.
 - **Credit note**: ask for a credit note for an invoice. The AI plans it with the invoice number and positive quantities and prices. The connector checks that the invoice is approved and belongs to the same customer, and warns when the credit is more than was invoiced or is still open. An approved credit note is corrected in Excellent Books.
 - **Payment with a bank fee**: give the full amount the customer paid and the fee the bank kept, not the net amount that reached the account. Books books the fee to bank costs.
 - **Expense claim**: one line per receipt with its account, amount including VAT, VAT code, date, supplier and receipt number. A line without a VAT code gets a code Books picks itself; the preview says so. An approved claim is not changed through the connector.
 - **Activity (call, meeting, to-do)**: give the activity type, the customer and times in 24-hour form, such as 14:30. Marking an activity done is final: Books does not let a done activity be changed or reopened.
+- **File on a record, chosen on the approval page**: ask the AI to attach a file to a record, such as a sales order, quotation, invoice, purchase invoice, item, contact, activity or supplier payment draft. The approval page shows the record; choose the file there, then press Approve. The file goes from your browser to the connector, not through the chat. After saving, the connector checks that Excellent Books lists the file, and a file it already lists with the same name and size is not added twice. Goods receipts, expense claims, journal entries and prices do not take files this way; attach those in Excellent Books.
+- **Small file from the chat**: the AI can send a file of up to 100 KB itself, so chat approval works for it when you have switched chat approval on. A larger file is chosen on the approval page.
+- **File on your own computer**: when the connector runs on your own computer, give the AI the file's full path. The approval window shows the file's name and size. The connector reads the file again when saving and stops if it has changed. The connector on the web cannot read files on your computer.
 
 ## What it does not do, whoever asks
 

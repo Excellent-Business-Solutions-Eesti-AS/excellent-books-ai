@@ -9,7 +9,7 @@ import json
 import re
 from threading import Lock
 
-from . import remote_catalog, reports
+from . import comparisons, remote_catalog, reports
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 _TARGET = re.compile(r"(?:→|->)\s*([A-Za-z0-9_]+/[a-z0-9-]+|REST\b.*)$")
@@ -37,6 +37,9 @@ NOT_IN_BOOKS = [
              "müügitoru — https://www.excellent.ee/kasutajatugi/muugitoru-ehk-muugitsukli-"
              "ulevaate-seadistamine/). Answer the rest of the question and say this part plainly; "
              "do not look further for an opportunities register.")},
+    {"words": ("payroll", "salary", "salaries", "wages", "payslip", "palga", "palgad", "töötasu"),
+     "say": ("HR and payroll are not available through this connector. Say so and point the person to "
+             "Excellent Books itself.")},
 ]
 
 _ELSEWHERE = "For questions about how Excellent Books works, use the optional Excellent Knowledge connector if available."
@@ -62,7 +65,7 @@ def index(catalogue: remote_catalog.Catalogue) -> list:
 
 def _build_index(catalogue: remote_catalog.Catalogue) -> list:
     rows = []
-    for rid, doc in sorted(catalogue.reports.items()):
+    for rid, doc in sorted((catalogue.reports | comparisons.ENTRIES).items()):
         try:
             last = doc.get("last_run") or {}
             timed_out = last.get("ok") is False and "timeouterror" in str(last.get("error", "")).lower()
@@ -89,11 +92,14 @@ def _index_row(row_id: str, entry: dict, **fields) -> dict:
     title = entry.get("title")
     if not isinstance(title, dict) or not title or any(not isinstance(t, str) for t in title.values()):
         raise ValueError("invalid title")
-    for key in ("answers", "answers_et", "not_for", "pitfalls"):
+    for key in ("answers", "answers_et", "not_for", "pitfalls", "country_words"):
         lines = entry.get(key, [] if key != "answers" else None)
         allowed = (str, dict) if key == "not_for" else str
         if not isinstance(lines, list) or any(not isinstance(line, allowed) for line in lines):
             raise ValueError(key)
+    country_words = tuple(entry.get("country_words", ()))
+    if any(not _WORD.fullmatch(word) or word != word.casefold() for word in country_words):
+        raise ValueError("country_words")
     for key in ("module", "replaced_by", "route_call", "route_sort", "cost_note", "status"):
         if not isinstance(fields.get(key), (str, type(None))):
             raise ValueError(key)
@@ -108,22 +114,27 @@ def _index_row(row_id: str, entry: dict, **fields) -> dict:
     routes = [_split_not_for(item) for item in (entry.get("not_for") or [])]
     return {"id": row_id, "title": title, "title_words": _tokens(" ".join(title.values())),
             "answers": answers, "answer_words": set().union(*(words for _, words in answers)),
-            "routing": [(_tokens(text), target) for text, target in routes], **fields}
+            "routing": [(_tokens(text), target) for text, target in routes],
+            "country_words": country_words, **fields}
 
 
 def not_in_books(*texts) -> list:
     text = " ".join(str(t or "") for t in texts).casefold()
-    return [entry["say"] for entry in NOT_IN_BOOKS if any(word in text for word in entry["words"])]
+    return [entry["say"] for entry in NOT_IN_BOOKS
+            if any(re.search(r"\b" + word, text) for word in entry["words"])]
 
 
 def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywords: str) -> tuple:
     """Rank catalogue matches before checking the caller's Books connection."""
     rows = index(catalogue)
-    # A module filters results after scoring. Registers belong to no single module.
+    # Hidden reports still route questions to other reports through not_for.
+    words = _WORD.findall(((question or "") + " " + (keywords or "")).casefold())
     module_code = module.casefold().removeprefix("mod")
     eligible = {r["id"]: r for r in rows
-                if not module_code or r.get("kind") == "register"
-                or (r.get("module") or "").casefold().removeprefix("mod") == module_code}
+                if (not module_code or r.get("kind") == "register"
+                    or (r.get("module") or "").casefold().removeprefix("mod") == module_code)
+                and (r["id"] not in comparisons.ENTRIES or comparisons.matches(r["id"], question, keywords))
+                and (not r["country_words"] or any(word.startswith(r["country_words"]) for word in words))}
     phrasings = [_tokens(question)]
     extra = _tokens(keywords)
     if extra and extra != phrasings[0]:
@@ -152,7 +163,7 @@ def search(catalogue: remote_catalog.Catalogue, ranked: tuple, question: str, mo
             if row.get("kind") == "register":
                 refusals[row_id] = register_refusal(row_id) or _unverified_register(row)
             else:
-                refusals[row_id] = report_refusal(catalogue.reports[row_id])
+                refusals[row_id] = report_refusal(comparisons.ENTRIES.get(row_id) or catalogue.reports[row_id])
         return refusals[row_id]
 
     scored = _hand_over(scored, eligible, refusal)
@@ -208,7 +219,9 @@ def _score(row: dict, wanted: set) -> float:
     best_line = max((_overlap(wanted, words) for _, words in row["answers"]), default=0.0)
     title = _overlap(wanted, row["title_words"])
     broad = _overlap(wanted, row["answer_words"])
-    return 3.0 * best_line + 2.0 * title + broad
+    score = 3.0 * best_line + 2.0 * title + broad
+    # A specific comparison phrase is stronger than a title-only catalogue hit.
+    return score + 6 if row["id"] in comparisons.ENTRIES else score
 
 
 def _precision(row: dict, wanted: set) -> float:
@@ -327,18 +340,19 @@ def example_spec(doc: dict) -> dict:
 
 
 def run_card(doc: dict) -> dict:
-    """Required fields, a spec that ran, and a count of the optional fields."""
+    """Required fields, a spec that ran, and the other available settings."""
     spec = doc.get("spec") or {}
+    other = reports.setting_labels(doc)
     required = {}
     for name, field in spec.items():
-        if not (isinstance(field, dict) and field.get("required")):
+        if name not in other or not (isinstance(field, dict) and field.get("required")):
             continue
-        meaning = str(field.get("meaning") or "")
-        parts = [field.get("type") or "", field.get("label") or "",
+        meaning = str(field.get("meaning") or "").strip()
+        parts = [field.get("type") or "", other.pop(name),
                  "" if meaning.lower().startswith("unverified") else reports._first_sentence(meaning)]
         required[name] = " — ".join(p for p in parts if p)
     card = {"required": required, "example_spec": example_spec(doc),
-            "other_fields": len(spec) - len(required)}
+            "other_fields": other}
     if doc.get("run_hint"):
         card["hint"] = str(doc["run_hint"])
     return card
@@ -347,4 +361,4 @@ def run_card(doc: dict) -> dict:
 def _with_run_cards(matches: list, catalogue: remote_catalog.Catalogue) -> None:
     runnable = [match for match in matches if match["kind"] == "report" and match["runnable"]]
     for match in runnable[:RUN_CARDS]:
-        match["run"] = run_card(catalogue.reports[match["id"]])
+        match["run"] = run_card(comparisons.ENTRIES.get(match["id"]) or catalogue.reports[match["id"]])
