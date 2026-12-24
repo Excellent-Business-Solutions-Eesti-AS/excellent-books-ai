@@ -97,8 +97,8 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-Stock not sold, orders short of stock or what to buy, prices below cost, customers not invoiced:
-find_report first, one report has the answer.
+Sales/purchases by month, stock not sold, orders short of stock or what to buy, prices below cost, customers not invoiced:
+find_report first, one report answers.
 Answer known record and document questions directly with find_records or show_documents.
 Unsure of a register code or field name: describe_register first, never a guess.
 
@@ -1783,7 +1783,9 @@ def _with_base_currency(register, fields):
     rule = (records.load(register) or {}).get("currency_rule") or {}
     extra = rule.get("base") or rule.get("field")
     money = {rule.get("amount"), *(rule.get("converts") or [])}
-    if not fields or not extra or extra in fields or (rule.get("base") and not money & set(fields)):
+    names = {str(f).casefold() for f in fields or []}
+    if not fields or not extra or extra.casefold() in names or (
+            rule.get("base") and not any(f and f.casefold() in names for f in money)):
         return fields
     return [*fields, extra]
 
@@ -1919,11 +1921,20 @@ def _excel_info(cfg, title, now, count, result, filters, language, doc=None, col
 
 def _excel_download(live, result, columns, filters, doc, language):
     """Only a complete, privacy-checked answer can reach the workbook or the preview."""
+    if changes := result.get("field_cases"):
+        columns = [changes.get(c, c) for c in columns] if columns else columns
+        filters = dict(filters)
+        for key in ("Match", "Where"):
+            if filters.get(key):
+                filters[key] = {changes.get(k, k): v for k, v in filters[key].items()}
+        if filters.get("Group by"):
+            name, sep, period = filters["Group by"].partition(":")
+            filters["Group by"] = changes.get(name, name) + sep + period
     groups = result.get("groups")
     rows = groups or result.get("rows") or result.get("accounts") or result.get("modes") or []
     expected = result.get("groups_total" if groups else "row_count_total", len(rows))
     if (result.get("partial") or result.get("truncated") or "records_more_than" in result
-            or len(rows) != expected or len(rows) > 100_000):
+            or len(rows) != expected or len(rows) > records.EXCEL_ROWS):
         return {"error": "too_many_records",
                 "why": "No file was created. Excel needs a complete read of at most 100,000 rows. "
                        "Narrow the period or the register range, or use more specific filters."}
@@ -2083,7 +2094,7 @@ async def run_report(id: Annotated[str, Field(description=(
         if id in comparisons.ENTRIES:
             if refusal := await asyncio.to_thread(comparisons.refusal, doc, spec, _hr_gate):
                 return refusal
-            comparisons.check_spec(doc, spec)
+            comparisons.check_spec(doc, spec, language)
         else:
             reports.check_given(doc, spec or {})
     except reports.SpecError as exc:
@@ -2169,11 +2180,10 @@ async def find_records(register: Annotated[str, Field(description=(
                        where: Optional[dict] = None, sum: Optional[list] = None,
                        max_rows: Optional[int] = None, group_by: str = "",
                        company: str | int | None = None, download: str = "") -> dict:
-    """Read a register directly — the fast way to answer a question about current state.
+    """Read current records, counts and totals directly.
 
-    For current balances and overdue amounts, `ARVc` holds open sales invoices and supports
-    an indexed range on `DueDate`. This tool also returns grouped totals from matching records.
-    Narrow the range first. A partial total covers records before `stopped_at`. Resume with
+    For overdue sales invoices use the `ARVc` index on `DueDate`. A partial total covers
+    records before `stopped_at`. Resume with
     `continue_range` when supplied. If one key fills a read, split it with server-side `match`
     filters. An `after_key_range` covers only later dates. Ask for max_rows to see rows with
     a paged sum. A listing reads at most 5,000, one with `where` reads on the same way until
@@ -2193,13 +2203,14 @@ async def find_records(register: Annotated[str, Field(description=(
     - `ItemStatusVc` — stock on hand. Keys: `Code`, `Location`. No item name here: an item
       given by name is found in `INVc` by `Name` first.
     - `PUVc` — goods receipts. Keys: `SerNr`, `TransDate`, `VECode`, `Location`.
+      Fields include `VEName`, `PONr`, `OKFlag`, `SumQuant` and `SumCostPrice`.
     - `IVVc` — sales invoices, ALL of them: the fast answer to "how much did we sell". Keys:
       `InvDate` (a period), `CustCode`, `SerNr`. Counted the way the Invoice Journal counts —
       confirmed only, credit notes subtracted — and the answer says what it left out. Sum
       `Sum1` for sales excluding VAT. The total takes the VAT off documents whose prices
       include it. Use `Sum4` for sales including VAT.
-    - `OPVc` — payments to suppliers. Keys: `TransDate`, `SerNr`, `DoneFlag`. The invoice
-      paid, the supplier and the amount are on the lines; only OK'd payments count as paid.
+    - `OPVc` — supplier payments. Keys: `TransDate`, `SerNr`, `DoneFlag`. Lines hold the invoice
+      `VISerNr`, supplier `VECode`, amount `BankVal` and currency `BankCurncy`. Only OK'd payments count.
     - `CUVc` — contacts, customers and suppliers. Keys: `Code`, `Name`, `CustCat`, `VECat`,
       `SalesMan`. A private person's birth date, place and country are fields too.
     - `PMBlock` — money in the bank and cash: every payment mode's account balance in one
@@ -2277,7 +2288,7 @@ async def show_documents(register: Annotated[str, Field(description=(
                              "For overviews use CUVc for customers and suppliers or INVc for items. "
                              "Choose it yourself."))],
                          numbers: Annotated[list, Field(description=(
-                             "One to three document numbers, such as [\"2154\"]. For TRVc use the "
+                             "Up to 10 document numbers, e.g. [\"2154\"]. For TRVc use the "
                              "printed number (\"ARVE.286\"), register:number or number with date. "
                              "For an overview give one contact or item code and set links=true."))],
                          max_lines: int = documents.MAX_LINES, date: str = "",
@@ -2287,12 +2298,9 @@ async def show_documents(register: Annotated[str, Field(description=(
                              "Set true for a customer, supplier or item overview, or to list "
                              "related documents."))] = False,
                          download: str = "") -> dict:
-    """Show one to three documents, with links=true also their related documents, or an overview of one
-    customer, supplier or item.
-
-    Use this when someone asks what a specific document says — an invoice, an order, a goods
-    receipt. It returns both a summary you can reason about and `html` to show them, laid out
-    like the Books window they already know.
+    """Show up to 10 document summaries or an overview of one customer, supplier or item.
+    With 1 to 3 documents you also get an `html` preview like the Books window.
+    Use links=true for related documents on up to 3 numbers.
 
     For an overview, give one code in numbers and set links=true. Overviews have no HTML page.
     Use register="CUVc" for a customer or supplier. Open and overdue amounts use base currency.
@@ -2306,7 +2314,7 @@ async def show_documents(register: Annotated[str, Field(description=(
         register: the register code, e.g. "IVVc" invoices, "ORVc" orders, "VIVc" purchase
             invoices, "PUVc" goods receipts, "SHVc" deliveries, "TRVc" transactions,
             "CUVc" customers and suppliers, "INVc" items
-        numbers: one to three document numbers, e.g. ["2154"]. On Books 8.5.56.1381 or newer,
+        numbers: 1 to 10 document numbers, e.g. ["2154"]. On Books 8.5.56.1381 or newer,
             give TRVc numbers exactly as printed in the Books user's language ("ARVE.286", "2026.1").
             On any build, use "60:1" or "60/1" for a journal entry in fiscal year code 60,
             or "IVVc:286" or "201:286" for a transaction from a sales invoice.
@@ -2350,13 +2358,13 @@ async def show_documents(register: Annotated[str, Field(description=(
 @_desktop_read
 async def describe_register(register: str = "", search: str = "",
                             company: str | int | None = None) -> dict:
-    """Find registers or look up field names and types before a read or a planned change.
+    """Find registers or look up field names and types before a read or change.
 
     The listing comes from the customer's Books or the standard listing for its build.
     Some line fields of a catalogued register cannot be read with find_records.
 
     Args:
-        register: a register code such as "IVVc". Returns header and line fields by name.
+        register: up to 5 codes, e.g. "IVVc, ORVc, PUVc". Returns header and line fields.
         search: with register, keep only fields whose name or label contains the search words,
             e.g. register="IVVc", search="price". Without register, find up to 25 registers
             by code or title. Try a word in the Books user's language or an English term.
@@ -2367,11 +2375,21 @@ async def describe_register(register: str = "", search: str = "",
     if not str(register or "").strip() and not str(search or "").strip():
         from . import register_fields
         return register_fields.describe({}, standard=False)    # invalid_arguments, before Books
-    code = str(register or "").strip() or str(search).strip()
-    if refused := await asyncio.to_thread(_hr_gate, register=code):
-        return refused
-    if privacy.is_blocked(str(register or "").strip()):
-        return privacy.refusal(str(register).strip())          # no company question first
+    codes = [part.strip() for part in str(register or "").split(",")]
+    if len(codes) > 5 or (len(codes) > 1 and not all(codes)):
+        return {"error": "invalid_arguments", "why": "Give 1 to 5 register codes separated by commas."}
+
+    def gate(code):
+        return (_hr_gate(register=code or str(search).strip())
+                or (privacy.refusal(code) if privacy.is_blocked(code) else None)
+                or (control.register_refusal(code) if code else None))
+
+    def answer(items):
+        return items[0] if len(items) == 1 else {"registers": items}
+
+    refused = await asyncio.to_thread(lambda: [gate(code) for code in codes])
+    if all(refused):
+        return answer(refused)
     company, connection, refusal = await asyncio.to_thread(_company_choice, company)
     if refusal:
         return refusal
@@ -2395,20 +2413,28 @@ async def describe_register(register: str = "", search: str = "",
         if not registers and failure and (failure.error is TimeoutError or failure.tells_now()):
             failure.raise_error()
         if not registers:
-            return {"error": "fields_unavailable",
-                    "why": "The register listing could not be read from Excellent Books. Most "
-                           "often the Books server allows the REST API but not "
-                           "WebExcellentAPI, which this listing uses: the Books "
-                           "administrator can allow it. Otherwise try again in a "
-                           "few minutes."}
-        result = register_fields.describe(registers, register, search, standard=standard,
-                                          build=build)
-        miss = result.get("error") == "unknown_register" or result.get("count") == 0
-        if not standard and (miss or "header" in result) and register_fields.refresh(
+            unavailable = {
+                "error": "fields_unavailable",
+                "why": "The register listing could not be read from Excellent Books. Most "
+                       "often the Books server allows the REST API but not "
+                       "WebExcellentAPI, which this listing uses: the Books "
+                       "administrator can allow it. Do not retry now. Read with "
+                       "find_records and its listed fields."}
+            return answer([reason or unavailable for reason in refused])
+
+        def describe():
+            return [reason or (code and control.register_refusal(code)) or register_fields.describe(
+                registers, code, search, standard=standard, build=build)
+                for code, reason in zip(codes, refused)]
+
+        results = describe()
+        miss = any(r.get("error") == "unknown_register" or r.get("count") == 0 for r in results)
+        if not standard and (miss or any("header" in r for r in results)) and register_fields.refresh(
                 session, older_than=0 if miss else 3600):
-            return register_fields.describe(register_fields.held(session) or registers, register, search,
-                                            standard=False, build=getattr(session, "system_version", None))
-        return result
+            registers = register_fields.held(session) or registers
+            build = getattr(session, "system_version", None)
+            results = describe()
+        return answer(results)
 
     return await _erp(work, company=company, expected_connection=connection, hosted_read_seconds=55)
 

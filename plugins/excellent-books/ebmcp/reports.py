@@ -1161,6 +1161,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         # so a refused request never reaches it at all (once per Books version, then from disk).
         check_given(doc, spec or {})
         if join:
+            join = dict(join)
             refusal = _check_join_fields(session, join)
             if refusal:
                 return dict(refusal, id=doc.get("id"))
@@ -1482,6 +1483,8 @@ def check_join(spec: dict) -> Optional[dict]:
     column, register, field = spec.get("column"), spec.get("register"), spec.get("field")
     if not (column and register and field):
         raise SpecError("join needs column, register and field; got %r" % (spec,))
+    if privacy.is_hr(register=register):
+        return privacy.hr_refusal(register)
     if privacy.is_blocked(register):
         return privacy.refusal(register)
     from . import records            # local: records imports this module
@@ -1504,18 +1507,26 @@ def check_join(spec: dict) -> Optional[dict]:
 
 
 def _check_join_fields(session, spec: dict) -> Optional[dict]:
+    from . import records
+
     register = spec["register"]
-    declared = register_fields.declared_for_read(session, register)
-    if declared is None:
-        return None
-    missing = sorted({spec["field"], "Code"} - set(declared.get("header") or []))
-    if missing and register_fields.refresh(session):
+    for attempt in range(2):
         declared = register_fields.declared_for_read(session, register)
-        if declared is None:
+        listing = declared
+        if listing is None and register_fields._standard_only(session):
+            listing = register_fields.declared(session, register)
+        changes, refused = records._field_cases(register, records.load(register), listing, [spec["field"]])
+        if refused:
+            return refused
+        field = changes.get(spec["field"], spec["field"])
+        if changes and (refused := check_join(dict(spec, field=field))):
+            return refused
+        missing = sorted({field, "Code"} - set((declared or {}).get("header") or []))
+        if declared is None or not missing:
+            spec["field"] = field
             return None
-        missing = sorted({spec["field"], "Code"} - set(declared.get("header") or []))
-    if not missing:
-        return None
+        if attempt or not register_fields.refresh(session):
+            break
     return {"error": "unknown_field", "register": register, "unknown": missing,
             "why": ("This ERP's Export/Import Format listing for %s does not declare the "
                     "header field(s) %s needed for the join." % (register, ", ".join(missing)))}

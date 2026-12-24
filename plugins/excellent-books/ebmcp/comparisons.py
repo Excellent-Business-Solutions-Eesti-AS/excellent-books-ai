@@ -3,7 +3,8 @@ import re
 from calendar import monthrange
 from collections import Counter, defaultdict
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
+from functools import partial
 
 from . import control, dates, erp, privacy, records, register_fields, remote_catalog, reports
 
@@ -12,9 +13,13 @@ ORDERS = "MCP/open-orders-against-stock"
 PRICES = "MCP/prices-below-cost"
 CUSTOMERS = "MCP/customers-without-invoices"
 SALES = "MCP/sales-by-month"
+PURCHASES = "MCP/purchases-by-month"
 SECONDS = 120
 SHOWN = 200            # order numbers in one cell: a cut list made an AI read all orders itself
-LIMIT = 60_000        # records of one register; half with lines (60,000 invoices of 4 lines = 195 MB)
+LIMIT = 250_000
+LIMIT_WITH_LINES = 60_000
+LINE_LIMIT = 150_000
+PAGE_WITH_LINES = 1_000
 _PERIOD = {"sStartDate": {"type": "date", "required": True, "label": "Start date / Alguskuupäev"},
            "sEndDate": {"type": "date", "required": True, "label": "End date / Lõppkuupäev"}}
 
@@ -26,6 +31,14 @@ def _entry(rid, module, title, et, question, question_et, keywords, spec):
             "spec": spec, "verified": {"spec": example}}
 
 
+def _monthly_spec(groupings):
+    return {**_PERIOD,
+            "by": {"type": "string", "label": groupings},
+            "previous_year": {"type": "boolean", "label": "Compare with last year (default yes) / "
+                              "Võrdle eelmise aastaga (vaikimisi jah)"},
+            "f1": {"type": "string", "label": "One code for the selected grouping / Üks valitud rühma kood"}}
+
+
 ENTRIES = {
     SALES: _entry(SALES, "modSL", "Sales by month", "Müük kuude kaupa",
                   "Compare sales with last year by month, customer, item group, item or salesperson.",
@@ -35,12 +48,15 @@ ENTRIES = {
                   r"\bkuude (kaupa|lõikes)\b|\bkuuti\b|\biga(l)? kuu(l)?\b|\bigakui)|"
                   r"(?=.*(\bcompar|\bagainst\b|\bversus\b|\bvs\b|\bthan\b|\bgr[oe]w|võrd|\bkasva|\bkui\b))"
                   r".*(\b(last|previous) year|\bmullu|eelmis\w* aasta)|.*\b(sales|revenue|turnover) growth\b|.*\byear[ -](over|on)[ -]year\b)",
-                  {**_PERIOD,
-                   "by": {"type": "string", "label": "month (default), customer, item_group, item, salesperson / "
-                          "kuu (vaikimisi), klient, artikliklass, artikkel, müügimees"},
-                   "previous_year": {"type": "boolean", "label": "Compare with last year (default yes) / "
-                                     "Võrdle eelmise aastaga (vaikimisi jah)"},
-                   "f1": {"type": "string", "label": "One code for the selected grouping / Üks valitud rühma kood"}}),
+                  _monthly_spec("month (default), customer, item_group, item, salesperson / "
+                                "kuu (vaikimisi), klient, artikliklass, artikkel, müügimees")),
+    PURCHASES: _entry(PURCHASES, "modPL", "Purchases by month", "Ostud kuude kaupa",
+                      "Compare purchases with last year by month, supplier, item group, item or cost account.",
+                      "Võrdle oste eelmise aastaga kuude, tarnijate, artikliklasside, artiklite või kulukontode kaupa.",
+                      r"\b(purchas\w*|buy|buys|buying|bought|costs?|expenses?|spend|spending|spent|expenditure)\b|"
+                      r"\b(ostud|ostude|ostusid|oste|ost[as]\w*|ostnud|ostuarve\w*|kulu\w*)\b",
+                      _monthly_spec("month (default), supplier, item_group, item, account / "
+                                    "kuu (vaikimisi), tarnija, artikliklass, artikkel, kulukonto")),
     STOCK: _entry(STOCK, "modIN", "Stock without sales", "Müümata kaup laos",
                   "What is in stock and was not sold in the period?",
                   "Milliseid laos olevaid artikleid perioodil ei müüdud?",
@@ -78,15 +94,56 @@ ENTRIES = {
 }
 
 
-# Monthly orders, purchases, VAT, budgets, results and customer categories have their own reports.
+# The same verb can mean what customers buy from us or what we buy from suppliers.
 _NOT_SALES = re.compile(r"\border|\bpurchas|\bsupplier|categor|kategoor|budget|eelarv|profit|kasum|\bvat\b|käibemaks|"
                         r"tellimus|tarnija|\bostu|ledger|reskontro|receipt|laekum|\btax\b")
+_NOT_PURCHASES = re.compile(
+    r"\b(customer|client|sales?|sell|sold|revenue|turnover|profit|order|owe|debt|unpaid|overdue|outstanding|"
+    r"payable|payment|due\b|approv|unapprov|on hold|pending|unconfirmed|vat\b|tax\b|budget|cheap|lowest price|"
+    r"journal|statistics|history|ledger|invoice by invoice|invoice number|categor|classification|price|"
+    r"from us\b|pay\b|paid\b|authori[sz])|"
+    r"\b(klien|müü|käive|käibe|kasum|tasum|maksm|kinnit|heakskii|km\b|odav|soods|hin[dn]|meilt\b|arvenumb)|"
+    r"tellimus|võl[ga]|tähta|käibemaks|eelarv|päevik|statistika|reskontro|nimekiri|tarnijaklass|klassifikatsioon")
+_REPORT_NAMES = re.compile(r"\b(journal|statistics|history|invoice list)\b")
+_PURCHASE_COMPARISON = re.compile(
+    r"\b(monthly|months|month[ -](by|over|on)[ -]month|year[ -](over|on)[ -]year|last year|previous year)\b|"
+    r"\b(by|per|each|every|across) (month|supplier|vendor|item|product|cost account|account)|"
+    r"\b(kuude|kuuti|kuus|iga(l)? kuu(l)?|igakui\w*|kaupa|lõikes|järgi|mullu\w*)\b|eelmis\w* aasta")
+_OUR_PURCHASES = re.compile(
+    r"\b(how much (did|do|have) we (buy|bought|purchase|purchased)|what (do we buy|have we bought)|"
+    r"our (purchases|costs|expenses|spending)|mida me ostame|"
+    r"spend|spent|spending|kui palju (me )?(ostsime|ostame|oleme ostnud)|kulutasime|kulutame|raha kulub|"
+    r"(top|biggest|largest|main) suppliers|supplier (do|did|have) we (buy|bought)|"
+    r"(igalt|kellelt|milliselt|millistelt)\b.*\b(ostsime|ostame|ostnud)|kaubale kulu\w*|"
+    r"meie (kulud|ostud))\b")
+_SUPPLIER_REPORT = re.compile(
+    r"\b(this|one) supplier\b|\bsupplier \d|\b(selle\w*|ühe) tarnija|\btarnija\w* \d|"
+    r"\btotal purchases per supplier for\b|ostude kogusumma")
+
+
+_ALL_COSTS = re.compile(r"\b(costs?|expenses?|expenditure|kulud|kulude|kulusid|kulukont\w*)\b")
+_FROM_SUPPLIERS = re.compile(r"\b(purchas|buy|bought|spen[dt]|supplier|vendor|item|product|ost[ua]|osts|tarnija|artik|kaup\b)")
+
+
+def _purchases_match(text):
+    if _SUPPLIER_REPORT.search(text) or not re.search(ENTRIES[PURCHASES]["keywords"], text):
+        return False
+    if _ALL_COSTS.search(text) and not _FROM_SUPPLIERS.search(text):
+        return False          # wages and depreciation have no purchase invoice: profit and loss answers
+    return bool(_PURCHASE_COMPARISON.search(text) or _OUR_PURCHASES.search(text))
 
 
 def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
-    if rid == SALES and _NOT_SALES.search(f"{question} {keywords}".casefold()):
-        return False
+    if rid in (SALES, PURCHASES):
+        text = f"{question or ''} {keywords or ''}".casefold()
+        # "purchase statistics" as an AI's keywords is a guess at a name, not the person's wish.
+        asked = f"{question or ''} {_REPORT_NAMES.sub('', (keywords or '').casefold())}".casefold()
+        purchases = not _NOT_PURCHASES.search(asked) and _purchases_match(asked)
+        if rid == PURCHASES:
+            return purchases
+        if purchases or _NOT_SALES.search(text):
+            return False
     return any(re.search(ENTRIES[rid]["keywords"], text.casefold()) for text in (question, keywords) if text)
 
 
@@ -97,8 +154,11 @@ _FREE = ("Free in other warehouses", "Teistes ladudes vaba")
 _NO_SUM = ("Do not add up free stock. The same goods can appear on several rows.",
            "Vaba laoseisu ei tohi kokku liita. Sama kaup võib olla mitmel real.")
 _INVOICES = "InvDate OKFlag Invalid"
-_SALES_BY = ("month", "customer", "item_group", "item", "salesperson")
+_MONTHLY_BY = {SALES: ("month", "customer", "item_group", "item", "salesperson"),
+               PURCHASES: ("month", "supplier", "item_group", "item", "account")}
 _SALES_FIELDS = _INVOICES + " SerNr InvType InclVAT Sum1 Sum3 Sum4 BaseSum4"
+_PURCHASE_FIELDS = "TransDate OKFlag Invalid SerNr InvType VECode CurncyCode ToRateB1 FrRate"
+_PURCHASE_COUNT = {"keep": {"OKFlag": ["1"]}, "drop": {"Invalid": ["1"]}}
 # The IVVc rules when no signed catalogue is available.
 _COUNT = {"keep": {"OKFlag": ["1"], "InvType": ["1", "2", "3"]}, "drop": {"Invalid": ["1"]},
           "negative_when": {"InvType": ["3"]}, "negative_fields": ["Sum1", "Sum3", "Sum4", "BaseSum4"]}
@@ -135,21 +195,28 @@ def _code(spec):
 
 
 def _sources(rid, spec):
-    if rid == SALES:
+    if rid in _MONTHLY_BY:
         by = spec.get("by", "month")
         items = by in ("item", "item_group")
-        head = _SALES_FIELDS.split()
-        if by in ("customer", "salesperson"):
-            head.append("CustCode" if by == "customer" else "SalesMan")
-        yield "IVVc", head, ["ArtCode", "Sum", "VATCode"] if items else []
-        if by == "customer":
+        if rid == PURCHASES:
+            yield "VIVc", _PURCHASE_FIELDS.split(), ["stp", "ovst", "AccNumber", "Sum", "Item"]
+        else:
+            head = _SALES_FIELDS.split()
+            if by in ("customer", "salesperson"):
+                head.append("CustCode" if by == "customer" else "SalesMan")
+            yield "IVVc", head, ["ArtCode", "Sum", "VATCode"] if items else []
+        if by in ("customer", "supplier"):
             yield "CUVc", ["Code", "Name"], []
+        if by == "account":
+            yield "AccVc", ["AccNumber", "Comment"], []
         if items:
             yield "INVc", ["Code", "Name" if by == "item" else "Group"], []
             if by == "item_group":
                 yield "ITVc", ["Code", "Comment"], []
-            yield "VATCodeBlock", ["VATCode", "IncVatpr", "ExVatpr", "ValidFrom", "ValidUntil"], []
-        yield "BaseCurBlock", ["BaseCur1"], []
+            if rid == SALES:
+                yield "VATCodeBlock", ["VATCode", "IncVatpr", "ExVatpr", "ValidFrom", "ValidUntil"], []
+        if rid == SALES:
+            yield "BaseCurBlock", ["BaseCur1"], []
         return
     split = rid == ORDERS and _per_warehouse(spec)
     for reg, header in _SOURCES[rid].items():
@@ -187,7 +254,8 @@ def _listing(session, reg, fields):
             return refused
 
 
-def check_spec(doc, spec):
+def check_spec(doc, spec, language="en"):
+    et = doc["id"] == PURCHASES and language == "et"
     reports.check_given(doc, spec)
     if doc["id"] == ORDERS:
         split = str(spec.get("per_warehouse", False)).strip().lower()
@@ -199,28 +267,36 @@ def check_spec(doc, spec):
         for name in _PERIOD:
             value = spec.get(name)
             if not isinstance(value, str) or not dates.is_iso_day(value):
-                raise reports.SpecError(f"Give {name} as YYYY-MM-DD.")
+                raise reports.SpecError(f"Sisesta {name} kujul YYYY-MM-DD." if et else f"Give {name} as YYYY-MM-DD.")
             try:
                 date.fromisoformat(value)
             except ValueError:
-                raise reports.SpecError(f"Invalid date for {name}.") from None
+                raise reports.SpecError(f"Kontrolli kuupäeva väljal {name}." if et else
+                                        f"Invalid date for {name}.") from None
         if spec["sStartDate"] > spec["sEndDate"]:
-            raise reports.SpecError("sStartDate must not be later than sEndDate.")
-    if doc["id"] == SALES:
+            raise reports.SpecError("Alguskuupäev ei tohi olla lõppkuupäevast hilisem." if et else
+                                    "sStartDate must not be later than sEndDate.")
+    if doc["id"] in _MONTHLY_BY:
+        choices = _MONTHLY_BY[doc["id"]]
         start, end = (date.fromisoformat(spec[k]) for k in _PERIOD)
         if (end.year - start.year) * 12 + end.month - start.month >= 12:
-            raise reports.SpecError("Choose at most 12 calendar months.")
-        if spec.get("by", "month") not in _SALES_BY:
-            raise reports.SpecError("Choose by from " + ", ".join(_SALES_BY) + ".")
+            raise reports.SpecError("Vali kuni 12 kalendrikuud." if et else "Choose at most 12 calendar months.")
+        if spec.get("by", "month") not in choices:
+            prompt = "Vali väljale by üks väärtus loendist " if et else "Choose by from "
+            raise reports.SpecError(prompt + ", ".join(choices) + ".")
         previous = str(spec.get("previous_year", True)).strip().lower()
         if previous not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
-            raise reports.SpecError("Set previous_year to yes or no.")
+            raise reports.SpecError("Vali väljale previous_year väärtus yes või no." if et else
+                                    "Set previous_year to yes or no.")
         if start.year == 1 and _previous(spec):
-            raise reports.SpecError("There is no previous year for this start date.")
+            raise reports.SpecError("Selle alguskuupäeva puhul ei ole eelmist aastat." if et else
+                                    "There is no previous year for this start date.")
 
 
 class _Reader(records._PageReads):
     """Reject an error or substituted range even on the first or an empty page."""
+
+    pages = 0
 
     def rest_get(self, path, **params):
         reply = super().rest_get(path, **params)
@@ -235,43 +311,80 @@ class _Reader(records._PageReads):
                 or ("sort" in echo and echo["sort"] != params.get("sort", ""))
                 or not records._same_span(params.get("range", ""), echo.get("range", ""))):
             raise OSError("Incomplete register response")
+        if not path.endswith("Block"):
+            self.pages += 1
         return reply
 
 
-def _narrower(reg, et):
-    if reg in ("IVVc", "ActVc"):
+def _card_span(rid, reg, spec):
+    # f1 on prices is a price list. An item group still needs every item's group.
+    code = str(spec.get("f1") or "")
+    if not code or re.search(r"""[\s:,&<>"']""", code):
+        return ""
+    if rid == ORDERS and reg in ("INVc", "ItemStatusVc"):
+        return f"{code}:{code}"
+    if rid in _MONTHLY_BY and (reg, spec.get("by")) in (
+            ("INVc", "item"), ("CUVc", "customer"), ("CUVc", "supplier")):
+        return f"{code}:{code}"
+    return ""
+
+
+def _narrower(rid, reg, spec, et, prior, reason):
+    if reg in ("IVVc", "VIVc"):
+        if reason == "key" or spec["sStartDate"] == spec["sEndDate"]:
+            if prior:
+                return "Jäta eelmine aasta välja (previous_year: no)." if et else "Omit last year (previous_year: no)."
+            return ""
+        if prior:
+            return ("Vali lühem periood või jäta eelmine aasta välja (previous_year: no)." if et else
+                    "Try a shorter period or omit last year (previous_year: no).")
         return "Vali lühem periood." if et else "Try a shorter period."
-    if reg == "PLVc":
+    if rid in _MONTHLY_BY and reg in ("INVc", "CUVc", "ITVc", "AccVc"):
+        return "Vali võrdlus kuude kaupa (by: month)." if et else "Compare by month (by: month)."
+    if rid == ORDERS and reg in ("INVc", "ItemStatusVc") and not _code(spec):
+        return "Vali üks artikkel (f1)." if et else "Choose one item (f1)."
+    if reg == "PLVc" and not _code(spec):
         return "Vali üks hinnakiri (f1)." if et else "Choose one price list (f1)."
     return ""
 
 
-def _incomplete(reg, count, key, et, *, limit=None, slow=False, narrowed=False):
+def _in_time(rid, spec, et):
+    """What makes this comparison shorter when the time ran out, whatever register came last."""
+    reg = {ORDERS: "INVc", PRICES: "PLVc"}.get(rid, "IVVc")
+    return _narrower(rid, reg, spec, et, rid in _MONTHLY_BY and _previous(spec), "time")
+
+
+def _incomplete(reg, count, key, et, *, limit=None, lines=False, slow=False, pages=0, advice=""):
     at = f" ({key})" if key else ""
     if limit is not None:
         size = f"{limit:,}".replace(",", " " if et else ",")
-        why = (f"Registris {reg}{at} on üle {size} kirje. See ületab võrdluse piiri. "
-               "Siin ei saa seda võrdlust teha. Ära korda sama päringut." if et else
-               f"{reg}{at} has more than {size} records, the limit of this comparison. "
-               "It cannot run here. Do not retry.")
+        unit = ("rida" if lines else "kirje") if et else ("lines" if lines else "records")
+        why = (f"Registris {reg}{at} on üle {size} {unit}. Ära korda sama päringut." if et else
+               f"{reg}{at} has more than {size} {unit}. Do not retry.")
+        if advice:
+            why += " " + advice
+    elif slow and pages > 1:
+        why = (f"Registri {reg} lugemisel sai aeg otsa. Ühe vastuse jaoks on andmeid liiga palju." if et else
+               f"Time ran out reading {reg}. This is too much for one answer here.")
+        if advice:
+            why += " " + advice
     elif slow:
         why = ("Books vastas seekord liiga aeglaselt. Proovi hiljem veel üks kord." if et else
                "Books answered too slowly this time. Try once more later.")
     else:
         why = (f"Registri {reg} lugemine jäi pooleli{at}. Loetud kirjeid: {count}." if et else
                f"Could not finish reading {reg}{at}. Read {count} records.")
-    if not narrowed and (advice := _narrower(reg, et)):
-        why += " " + advice
     return {"error": "comparison_incomplete", "register": reg, "records_read": count,
             "stopped_at": key, "why": why}
 
 
-def _read(reader, reg, head, lines, spec, et, *, period=None):
-    sort, limit = head[0], LIMIT // 2 if lines else LIMIT
-    span = ""
+def _read(reader, rid, reg, head, lines, spec, et, *, period=None):
+    sort, limit = head[0], LIMIT_WITH_LINES if lines else LIMIT
+    cap = min(records.READ_CAP, PAGE_WITH_LINES) if lines else records.READ_CAP
+    span = _card_span(rid, reg, spec)
     if sort in ("InvDate", "TransDate"):
         span = period or spec["sStartDate"] + ":" + spec["sEndDate"]
-    params = dict(sort=sort, fields=",".join(head + lines), limit=records.READ_CAP + 1)
+    params = dict(sort=sort, fields=",".join(head + lines))
     params.update(_filter(reg, spec))
     if span:
         params["range"] = span
@@ -279,24 +392,32 @@ def _read(reader, reg, head, lines, spec, et, *, period=None):
         if reg.endswith("Block"):
             reply = reader.rest_get("/" + reg, timeout=records.TIMEOUT, fields=params["fields"])
             if reader.remaining() <= 0 or len(records.list_records(reply.body, reg)) > 1:
-                return _incomplete(reg, 0, None, et, slow=reader.remaining() <= 0)
+                return _incomplete(reg, 0, None, et, slow=reader.remaining() <= 0, pages=reader.pages)
             return privacy.mask_private_keys(records.list_lines(reply.body, reg))[0]
-        first = reader.rest_get("/" + reg, timeout=records.TIMEOUT, **params)
-        # A non-empty order line location overrides the header. Other header fields stay protected.
-        page = records._read_on(reader, reg, params, first, sort, span, records.READ_CAP,
-                                None, bool(lines), set(head) - set(lines), max_records=limit)
+        while True:
+            params["limit"] = cap + 1
+            first = reader.rest_get("/" + reg, timeout=records.TIMEOUT, **params)
+            # A non-empty order line location overrides the header. Other header fields stay protected.
+            page = records._read_on(reader, reg, params, first, sort, span, cap,
+                                    None, bool(lines), set(head) - set(lines), max_records=limit,
+                                    max_lines=LINE_LIMIT if lines else None)
+            if page["why"] != "key" or cap == records.READ_CAP:
+                break
+            # One key filled the small page. Restart the range once under the same deadline.
+            del first, page
+            cap = records.READ_CAP
     except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
         raise
     except (OSError, erp.HTTPException, erp.ErpError) as exc:
         return _incomplete(reg, 0, None, et, slow=isinstance(getattr(exc, "reason", exc), TimeoutError),
-                           narrowed=reg == "PLVc" and bool(_code(spec)))
+                           pages=reader.pages, advice=_in_time(rid, spec, et))
     if page["why"] or page["kept"] > limit or reader.remaining() <= 0:
-        cap = limit if page["why"] == "limit" or page["kept"] > limit else None
-        if page["why"] == "key":
-            cap = records.READ_CAP
-        return _incomplete(reg, min(page["kept"], limit), page["stopped_at"], et, limit=cap,
-                           slow=page["why"] in ("timeout", "time") or reader.remaining() <= 0,
-                           narrowed=reg == "PLVc" and bool(_code(spec)))
+        reason = page["why"]
+        bound = {"lines": LINE_LIMIT, "key": cap, "limit": limit}.get(reason, limit if page["kept"] > limit else None)
+        return _incomplete(reg, min(page["kept"], limit), page["stopped_at"], et,
+                           limit=bound, lines=reason == "lines", pages=reader.pages,
+                           slow=reason in ("timeout", "time") or reader.remaining() <= 0,
+                           advice=_narrower(rid, reg, spec, et, period, reason) if bound else _in_time(rid, spec, et))
     return privacy.mask_private_keys(page["records"])[0]
 
 
@@ -344,14 +465,9 @@ def _last_year(day, *, end=False):
     return day.replace(year=day.year - 1, day=number).isoformat()
 
 
-def _sales_incomplete(error, et):
-    advice = ("Vali lühem periood või jäta eelmine aasta välja (previous_year: no)." if et else
-              "Try a shorter period or omit last year (previous_year: no).")
-    return dict(error, why=error["why"].removesuffix(" " + _narrower("IVVc", et)) + " " + advice)
-
-
 def run(doc, session, spec, select, where, sums, group_by, max_rows, language, hr_gate, *, full_table=False):
     rid = doc["id"]
+    monthly = rid in _MONTHLY_BY
     et = language == "et"
     reader = _Reader(session, records._now(), seconds=SECONDS)
     token = erp.desktop_read_remaining.set(reader.remaining)
@@ -369,11 +485,11 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
         if stock and reader.remaining() > 0:
             data["values"] = _valuation(stock, session, reader)
         for reg, head, lines in sources:
-            rows = _read(reader, reg, head, lines, spec, et)
+            rows = _read(reader, rid, reg, head, lines, spec, et)
             if isinstance(rows, dict):
-                return _sales_incomplete(rows, et) if rid == SALES else rows
+                return rows
             data[reg] = rows
-            if rid == SALES and reg == "IVVc" and _previous(spec):
+            if monthly and reg in ("IVVc", "VIVc") and _previous(spec):
                 start, end = (date.fromisoformat(spec[k]) for k in _PERIOD)
                 through = min(end, date.today())
                 # An unfinished period stops at the same day; a finished February ends on its last day.
@@ -382,16 +498,25 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
                     data["cutoff"] = last
                 if start <= through:
                     span = _last_year(start) + ":" + last
-                    prior = _read(reader, reg, head, lines, spec, et, period=span)
+                    prior = _read(reader, rid, reg, head, lines, spec, et, period=span)
                     if isinstance(prior, dict):
-                        return _sales_incomplete(prior, et)
+                        return prior
                     data["prior"] = prior
         if rid in (PRICES, STOCK):
             data["currency"] = _base_currency(reader)
+        if rid == PURCHASES:
+            # Optional setting. Respect the same gates and skip the read if any gate is closed.
+            block = "BaseCurBlock"
+            fields = ["BaseCur1"]
+            if not (hr_gate(register=block) or records._read_refusal(block, fields[0], fields)
+                    or _listing(session, block, fields)):
+                base = _read(reader, rid, block, fields, [], spec, et)
+                if isinstance(base, list):
+                    data[block] = base
         code = _code(spec)
         code_fields = ()
-        if rid == SALES:
-            headings, exact, notes, total = _sales(data, spec, et)
+        if monthly:
+            headings, exact, notes, total = _sales(data, spec, et, rid)
             rows = [{k: _printed(v) for k, v in row.items()} for row in exact]
             sums = list(dict.fromkeys([*(sums or []), total]))
             code_fields = (headings[0],)
@@ -407,7 +532,7 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
         matches = _exact(rows, where, code_fields=code_fields)
         shaped = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows,
                                      prepared_where=matches)
-        if rid == SALES:
+        if monthly:
             _sales_totals(shaped, rows, exact, matches, group_by)
         if rid == CUSTOMERS:
             listed = shaped["row_count_total"]
@@ -428,11 +553,11 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
                             "Summad ja rühmad hõlmavad kõiki filtrile vastavaid ridu.")
                 notes.append(note)
         if rows and not shaped["row_count_total"]:
-            notes.insert(int("cutoff" in data), "Filtrile ei vasta ükski rida." if et else "No rows match the filter.")
+            notes.insert(int("cutoff" in data) + (rid == PURCHASES),
+                         "Filtrile ei vasta ükski rida." if et else "No rows match the filter.")
         if reader.remaining() <= 0:
-            error = _incomplete(reg, len(data.get(reg, [])), None, et, slow=True,
-                                narrowed=reg == "PLVc" and bool(code))
-            return _sales_incomplete(error, et) if rid == SALES else error
+            return _incomplete(reg, len(data.get(reg, [])), None, et, slow=True, pages=reader.pages,
+                               advice=_in_time(rid, spec, et))
         shaped.update(id=rid, spec=spec, title=doc["title"]["et" if et else "en"],
                       header=headings, notes=notes, empty=not shaped["row_count_total"])
         return reports.table_answer(shaped, max_rows, full_table=full_table, et=et)
@@ -456,8 +581,8 @@ def _base_currency(reader):
     return found[0] if reply.status == 200 and len(found) == 1 else ""
 
 
-def _index(rows):
-    return {row["Code"]: row for row in rows if row.get("Code")}
+def _index(rows, key="Code"):
+    return {row[key]: row for row in rows if row.get(key)}
 
 
 def _quantities(data, per_warehouse=False):
@@ -559,61 +684,95 @@ def _line_net(row, rates):
     return amount
 
 
-def _shares(lines, total, rates, currency):
-    """Convert each row at the invoice's own rate, also when the rows cancel out. Reconcile once."""
+def _shares(shares, total, *, purchases=False):
+    """Reconcile the signed row amounts with the invoice before grouping or filtering."""
+    difference = total - sum(value for _, value in shares)
+    if difference and shares and (purchases or abs(difference) <= Decimal("0.05")):
+        i = max(range(len(shares)), key=lambda i: abs(shares[i][1]))
+        code, amount = shares[i]
+        shares[i] = code, amount + difference
+    elif difference and not purchases:
+        shares.append(("", difference))
+    return shares
+
+
+def _sale_amount(invoice, rates, currency):
+    net = records._net_sum1(invoice)
+    if records._other_currency(net, currency):
+        net = records._in_base_currency(net, currency)
+    amount = Decimal(net.get("Sum1", 0))
+    if "matrix" not in invoice:
+        return amount, None
+    lines = invoice["matrix"]
     head = lines[0]
     factor = Decimal(-1 if head.get("InvType") == "3" else 1)
     if records._other_currency(head, currency) and Decimal(head.get(currency["amount"]) or 0):
         factor *= Decimal(head[currency["base"]]) / Decimal(head[currency["amount"]])
     shares = [(r.get("ArtCode", ""), _line_net(r, rates) * factor) for r in lines if r.get("Sum")]
-    difference = total - sum(value for _, value in shares)
-    if difference and shares and abs(difference) <= Decimal("0.05"):
-        i = max(range(len(shares)), key=lambda i: abs(shares[i][1]))
-        code, amount = shares[i]
-        shares[i] = code, amount + difference
-    elif difference:
-        shares.append(("", difference))
-    return shares
+    return amount, _shares(shares, amount)
 
 
-def _sales_values(data, by, code, items, et):
-    rates = defaultdict(list)
-    for rate in data.get("VATCodeBlock", []):
-        if rate.get("VATCode"):
-            rates[rate["VATCode"]].append(rate)
-    entry = records.load("IVVc") or {}
-    count = entry.get("count_rule") or _COUNT
-    currency = entry.get("currency_rule") or _CURRENCY
+def _purchase_amount(invoice, by, base, omitted):
+    rows = []
+    for row in invoice["matrix"]:
+        if row.get("ovst", "") not in ("", "0") or row.get("stp") == "6":
+            continue
+        if row.get("stp") != "1":
+            omitted["rows"] += bool(row.get("stp") or row.get("Sum"))      # an invoice without rows has neither
+            continue
+        rows.append((row, Decimal(row.get("Sum", 0))))
+
+    to_rate = from_rate = Decimal(1)
+    if invoice.get("CurncyCode", "") not in ("", base):
+        to_rate = Decimal(invoice.get("ToRateB1") or 0)
+        from_rate = Decimal(invoice.get("FrRate") or 0)
+        if not to_rate or not from_rate:
+            if base:
+                omitted["rates"] += 1
+                return None, []
+            to_rate = from_rate = Decimal(1)
+
+    sign = -1 if invoice.get("InvType") == "3" else 1
+
+    def convert(value):
+        return (value * to_rate / from_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) * sign
+
+    amount = convert(sum((value for _, value in rows), Decimal(0)))
+    if by in ("supplier", "month"):
+        return amount, None
+    field = "AccNumber" if by == "account" else "Item"
+    shares = [(row.get(field, ""), convert(value)) for row, value in rows]
+    return amount, _shares(shares, amount, purchases=True)
+
+
+def _sales_values(data, by, code, items, et, *, register, date_field, key_field, count, amount_for):
     no_item = "(artiklita)" if et else "(no item)"
     none = "(puudub)" if et else "(none)"
     values = defaultdict(Counter)
     shared = False
-    for source in ("IVVc", "prior"):
+    for source in (register, "prior"):
         invoices = data.get(source, [])
-        if by in ("item", "item_group"):
+        if register == "VIVc" or by in ("item", "item_group"):
             invoices = [dict(lines[0], matrix=lines) for lines in invoices]
         kept, _, _, counts = records.apply_count_rule(invoices, count, {})
-        if source == "IVVc":
+        if source == register:
             unconfirmed = counts["left_out"].get("unconfirmed", 0)
         for invoice in kept:
-            net = records._net_sum1(invoice)
-            if records._other_currency(net, currency):
-                net = records._in_base_currency(net, currency)
-            amount = Decimal(net.get("Sum1", 0))
-            month = invoice["InvDate"][:7]
+            amount, parts = amount_for(invoice)
+            if amount is None:
+                continue
+            month = invoice[date_field][:7]
             if source == "prior":
                 month = f"{int(month[:4]) + 1:04}" + month[4:]
-            if by in ("item", "item_group"):
-                parts = _shares(invoice["matrix"], amount, rates, currency)
-            elif by == "month":
-                parts = [(month, amount)]
-            else:
-                parts = [(invoice.get("SalesMan" if by == "salesperson" else "CustCode", ""), amount)]
+            if parts is None:
+                parts = [(month if by == "month" else invoice.get(key_field, ""), amount)]
             for key, value in parts:
                 if by == "item_group" and key:
                     key = items.get(key, {}).get("Group", "")
                 elif by in ("item", "item_group") and not key:
                     key = no_item
+                if register == "VIVc" and not key:
+                    key = none
                 people = [person.strip() for person in key.split(",")] if by == "salesperson" else []
                 if code and code != key and code not in people:
                     continue
@@ -622,7 +781,7 @@ def _sales_values(data, by, code, items, et):
     return values, unconfirmed, shared
 
 
-def _sales(data, spec, et):
+def _sales(data, spec, et, rid):
     by = spec.get("by", "month")
     monthly = by == "month"
     code = _code(spec)
@@ -632,11 +791,32 @@ def _sales(data, spec, et):
         year, month = divmod(i, 12)
         months.append(f"{year:04}-{month + 1:02}")
     items = _index(data.get("INVc", []))
-    values, unconfirmed, shared = _sales_values(data, by, code, items, et)
-    cards = {"customer": _index(data.get("CUVc", [])), "item": items,
-             "item_group": _index(data.get("ITVc", []))}.get(by, {})
+    base = next((r["BaseCur1"] for r in data.get("BaseCurBlock", []) if r.get("BaseCur1")), "")
+    if rid == PURCHASES:
+        omitted = Counter()
+        values, unconfirmed, shared = _sales_values(
+            data, by, code, items, et, register="VIVc", date_field="TransDate", key_field="VECode",
+            count=_PURCHASE_COUNT, amount_for=partial(_purchase_amount, by=by, base=base, omitted=omitted))
+        title = "Ostud" if et else "Purchases"
+    else:
+        rates = defaultdict(list)
+        for rate in data.get("VATCodeBlock", []):
+            if rate.get("VATCode"):
+                rates[rate["VATCode"]].append(rate)
+        entry = records.load("IVVc") or {}
+        values, unconfirmed, shared = _sales_values(
+            data, by, code, items, et, register="IVVc", date_field="InvDate",
+            key_field="SalesMan" if by == "salesperson" else "CustCode", count=entry.get("count_rule") or _COUNT,
+            amount_for=partial(_sale_amount, rates=rates, currency=entry.get("currency_rule") or _CURRENCY))
+        title = "Müük" if et else "Sales"
+    if by == "account":
+        cards = _index(data["AccVc"], "AccNumber")
+    elif by in ("customer", "supplier"):
+        cards = _index(data["CUVc"])
+    else:
+        cards = items if by == "item" else _index(data.get("ITVc", []))
     if monthly:
-        headings = ["Kuu", "Müük"] if et else ["Month", "Sales"]
+        headings = ["Kuu" if et else "Month", title]
         keys = [m for m in months if not code or m == code]
         previous = "Sama kuu eelmisel aastal" if et else "Same month last year"
     else:
@@ -652,7 +832,7 @@ def _sales(data, spec, et):
         total = sum((sales[m] for m in months), Decimal(0))
         cells = [key]
         if not monthly:
-            cells.append(cards.get(key, {}).get("Comment" if by == "item_group" else "Name", ""))
+            cells.append(cards.get(key, {}).get("Comment" if by in ("item_group", "account") else "Name", ""))
             cells.extend(sales[m] for m in months)
         cells.append(total)
         if _previous(spec):
@@ -662,14 +842,17 @@ def _sales(data, spec, et):
         rows.append(dict(zip(headings, cells)))
     if not monthly:
         rows.sort(key=lambda row: -row[total_column])
-    notes = []
-    if not values or not rows:
-        notes.append("Valikule vastavat müüki ei olnud." if et else "No sales matched the selection.")
+    notes = _purchase_notes(et, base, monthly, unconfirmed, omitted) if rid == PURCHASES else []
     if "cutoff" in data:
         cutoff = data["cutoff"]
-        notes.insert(0, f"Periood kestab veel. Eelmise aasta müük on arvestatud kuni {cutoff}." if et else
-                     f"The period is unfinished. Last year's sales are included only through {cutoff}.")
-    base = next((r["BaseCur1"] for r in data["BaseCurBlock"] if r.get("BaseCur1")), "")
+        notes.insert(int(rid == PURCHASES),
+                     f"Periood kestab veel. Eelmise aasta {title.lower()} on arvestatud kuni {cutoff}." if et else
+                     f"The period is unfinished. Last year's {title.lower()} are included only through {cutoff}.")
+    if not values or not rows:
+        selection = "vastavaid oste" if rid == PURCHASES else "vastavat müüki"
+        notes.append(f"Valikule {selection} ei olnud." if et else f"No {title.lower()} matched the selection.")
+    if rid == PURCHASES:
+        return headings, rows, notes, total_column
     label = f" ({base})" if base else ""
     notes.append((f"Müük on käibemaksuta baasvaluutas{label}. Arvestasin arve kuupäeva järgi kinnitatud ja "
                   f"tühistamata müügiarveid ning sularahaarveid. Lahutasin kreeditarved. "
@@ -681,6 +864,31 @@ def _sales(data, spec, et):
         notes.append("Mitme müügimehe ühine müük on eraldi real." if et else
                      "A shared sale appears on a separate line with all its salesperson codes.")
     return headings, rows, notes, total_column
+
+
+def _purchase_notes(et, base, monthly, unconfirmed, omitted):
+    if base:
+        currency = f"Summad on baasvaluutas ({base})." if et else f"Amounts are in the base currency ({base})."
+    else:
+        currency = "Baasvaluuta on teadmata." if et else "The base currency is unknown."
+    notes = [(f"Ostud on käibemaksuta. {currency} Arvestasin kinnitatud ja tühistamata ostuarveid "
+              f"kande kuupäeva järgi. Lahutasin kreeditarved. Kinnitamata arveid jäi perioodil välja {unconfirmed}.")
+             if et else
+             (f"Purchases exclude VAT. {currency} Counted confirmed, valid purchase invoices by transaction date. "
+              f"Credit notes were subtracted. Left out {_count(unconfirmed, 'unconfirmed invoice')} in the period.")]
+    if monthly:
+        notes.append("Välja jäi saabunud kaup, mille kohta pole veel arvet, ja kulud, millel pole ostuarvet." if et else
+                     "Goods received but not yet invoiced, and costs without a purchase invoice, are excluded.")
+    if not base:
+        notes.append("Kui arvel oli valuuta ja kurss, teisendasin summa. Kursita summad jäid muutmata." if et else
+                     "Converted amounts with a currency and a rate. Kept amounts without a rate as they were.")
+    if n := omitted["rates"]:
+        notes.append(f"Puuduva valuutakursi tõttu jäi välja {n} {'arve' if n == 1 else 'arvet'}." if et else
+                     f"Left out {_count(n, 'invoice')} with a missing exchange rate.")
+    if n := omitted["rows"]:
+        notes.append(f"Jätsin välja {n} muud tüüpi rida." if et else
+                     f"Left out {_count(n, 'row')} of other types.")
+    return notes
 
 
 def _orders(data, code, et, warehouse=""):

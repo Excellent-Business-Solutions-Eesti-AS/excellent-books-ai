@@ -504,7 +504,42 @@ books_usage: ContextVar[BooksUsage | None] = ContextVar("books_usage", default=N
 _RECORD_URL = re.compile(rb"""<[A-Za-z]\w*(?:Vc|Block)(?=\s)[^<>]*?\surl\s*=\s*['"]/api/""")
 
 
-def _books_io(*, request=None, timeout=None, response=None, records=False, limit=None):
+def _read_body(response, deadline, limit):
+    """read1 returns after one buffered read, even when Books keeps trickling bytes."""
+    stream = response.fp if isinstance(response, urllib.error.HTTPError) else response
+    read = getattr(stream, "read1", None)
+    whole = False
+    if read is None:
+        # Some response adapters only support a single, argument-free read.
+        from inspect import signature
+        read = stream.read
+        whole = not signature(read).parameters
+    body = BytesIO()
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("Excellent Books did not answer in time.")
+        raw = getattr(getattr(stream, "fp", None), "raw", None)
+        sock = getattr(raw, "_sock", None)
+        if sock is not None:
+            sock.settimeout(left)
+        size = 64 * 1024
+        if limit is not None:
+            size = min(size, limit + 1 - body.tell())
+        chunk = read() if whole else read(size)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Excellent Books did not answer in time.")
+        if not chunk:
+            if getattr(stream, "length", None):  # read1 lacks read()'s Content-Length check
+                raise IncompleteRead(body.getvalue(), stream.length)
+            break
+        body.write(chunk)
+        if whole or getattr(stream, "length", None) == 0 or (limit is not None and body.tell() > limit):
+            break
+    return body.getvalue()
+
+
+def _books_io(*, request=None, timeout=None, response=None, records=False, limit=None, deadline=None):
     """Time the opener and the existing body read separately, including failed attempts."""
     counts = books_usage.get()
     try:
@@ -515,12 +550,14 @@ def _books_io(*, request=None, timeout=None, response=None, records=False, limit
     try:
         if request is not None:
             return _OPENER.open(request, timeout=timeout)
-        if limit is None:
+        if deadline is not None:
+            body = _read_body(response, deadline, limit)
+        elif limit is None:
             body = response.read()
         else:
             body = response.read(limit + 1)
-            if len(body) > limit:
-                raise ErpError("The file from Books is over the size limit.")
+        if limit is not None and len(body) > limit:
+            raise ErpError("The file from Books is over the size limit.")
         return body
     except (SignInAgain, NotSent):
         counts = None  # The last pre-send check stopped dispatch.
@@ -633,12 +670,14 @@ class VersionChanged(ErpError):
     """The ERP build changed during authentication; no non-GET is resent."""
 
 
-def _inspect_unauthorized(exc: urllib.error.HTTPError) -> tuple[bytes, bool]:
+def _inspect_unauthorized(exc: urllib.error.HTTPError, deadline=None) -> tuple[bytes, bool]:
     """Read a 401 once. An unreadable body leaves the ordinary auth retry available."""
     try:
         with exc:
-            body = _books_io(response=exc)
-    except (OSError, HTTPException):
+            body = _books_io(response=exc, deadline=deadline)
+    except (OSError, HTTPException) as error:
+        if deadline is not None and isinstance(error, TimeoutError):
+            raise
         body = b""
     return body, b"no access to company" in body.lower()
 
@@ -1057,6 +1096,7 @@ class Session:
                     raise NotSent("Excellent Books could not be logged in to before this "
                                   "write, so nothing was sent.") from exc
                 raise
+        deadline = None
         for attempt in (1, 2):
             if protected:
                 if conversion and not supports_1381(self.system_version):
@@ -1147,11 +1187,22 @@ class Session:
             # This request object is only ever the first hop (a redirect builds a new one): a
             # liveness refusal in its pre-send check is before any byte left (judge SHOULD 3).
             setattr(req, _UNSENT_WRITE, protected and attempt == 1)
+            # A file is bounded by its size, and Books marks an invoice printed before it answers.
+            if method == "GET" and not protected and not self._in_login and not download_register and (
+                    timeout is not None or desktop_read_remaining.get() is not None):
+                now = time.monotonic()
+                if deadline is None:
+                    deadline = now + request_timeout
+                else:
+                    request_timeout = min(request_timeout, deadline - now)
+                    if request_timeout <= 0:
+                        raise TimeoutError("Excellent Books did not answer in time.")
             started = time.time()
             try:
                 try:
                     with _books_io(request=req, timeout=request_timeout) as r:
-                        return Response(r.status, _books_io(response=r, records=not web and method == "GET",
+                        return Response(r.status, _books_io(response=r, deadline=deadline,
+                                                            records=not web and method == "GET",
                                                             limit=DOWNLOAD_REPLY_BYTES if download_register
                                                             else None),
                                         time.time() - started,
@@ -1160,7 +1211,7 @@ class Session:
                     error_body = None
                     mystandard_write = protected and isinstance(self, MyStandardSession)
                     if exc.code == 401:
-                        error_body, company_denied = _inspect_unauthorized(exc)
+                        error_body, company_denied = _inspect_unauthorized(exc, deadline)
                         if company_denied and not conversion and (upload or not mystandard_write):
                             # A refusal on the retry cannot establish what the first write did.
                             if protected and attempt == 1:
@@ -1205,7 +1256,10 @@ class Session:
                         if attachment and method == "GET":
                             url = self._attachment_list_url(*attachment)
                         continue
-                    if error_body is None:
+                    if error_body is None and deadline is not None:
+                        with exc:
+                            error_body = _books_io(response=exc, deadline=deadline)
+                    elif error_body is None:
                         error_body = _books_io(response=exc)
                     return Response(exc.code, error_body, time.time() - started,
                                     exc.headers.get("Content-Type", "") if exc.headers else "",

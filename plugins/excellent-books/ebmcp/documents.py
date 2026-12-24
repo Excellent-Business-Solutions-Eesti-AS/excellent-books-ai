@@ -27,6 +27,7 @@ a client to display and nothing can be assumed about where it ends up.
 from __future__ import annotations
 
 import base64
+import json
 import re
 import time
 from datetime import date
@@ -41,7 +42,8 @@ from . import attachments, config, control, erp, privacy, records
 from .erp import reply_problems
 from .erp import unescape as _unescape
 
-MAX_DOCUMENTS = 3
+MAX_DOCUMENTS = 10
+PREVIEW_LIMIT = 3
 # One number matches one record, or a few with a shared key; a "number" written as a span
 # ("1:99999999") would otherwise bring the whole register, every field (Sol review, 2026-12-04).
 FETCH_LIMIT = 10
@@ -81,10 +83,13 @@ _LINE_LINKS = {"IVVc": {"OrdNr": "ORVc", "SHNr": "SHVc"}, "PUVc": {"PONr": "POVc
                "VIVc": {"PONr": "POVc", "PUNr": "PUVc"}}
 _LINK_SEARCHES = {"ORVc": {"SHVc": "OrderNr", "IVVc": "OrderNr"},     # all are indexed keys
                   "POVc": {"PUVc": "PONr", "VIVc": "POSerNr"}, "SHVc": {"RetVc": "SHNr"}}
+_PAID_BY = {"IVVc": ("IPVc", "IVVc"), "VIVc": ("OPVc", "VIVc")}     # an invoice's payments and credit notes
+_LINK_INVOICES = 5          # one more read each
 _LINK_LIMIT = 50
 _LINK_SECONDS = 12.0        # for all documents of one call; the hosted limit is 25 for everything
 _LINKS_ABOUT = ("A link shows that documents are related, not that an invoice is paid or a document "
                 "is approved: read the document for that. Other related documents may exist. "
+                "through names the linked invoice that a payment or credit note belongs to. "
                 "links_other counts files, e-mails and other records that are not listed here.")
 
 # SerNr unless the register says otherwise.
@@ -164,6 +169,24 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
     stopped = control.register_refusal(register)          # the signed control file's stop
     if stopped:
         return stopped
+    requested = [str(n) for n in (numbers or []) if str(n).strip()]
+    key = KEYS.get(register, "SerNr")
+    if len(requested) > MAX_DOCUMENTS:
+        sort = RANGE_KEY.get(register, key)
+        if register == "TRVc":
+            requested = [_address(n)[1].rsplit(".", 1)[-1] for n in requested]
+        where = json.dumps({key: requested}, ensure_ascii=False)
+        advice = f'Use find_records(register="{register}", sort="{sort}", where={where}).'
+        if register == "TRVc":
+            advice += " Use numeric transaction numbers and check IntYc because numbers repeat."
+        if register in records.NEEDS_RANGE:
+            advice = f"Ask for them {MAX_DOCUMENTS} at a time."
+        return {"error": "too_many", "why": f"Give at most {MAX_DOCUMENTS} document numbers.",
+                "advice": advice}
+    if len(requested) > PREVIEW_LIMIT and (links or download):
+        return {"error": "too_many",
+                "why": f"For more than {PREVIEW_LIMIT} documents omit links=true and download. "
+                       "Use up to 3 numbers for links and one number for a download."}
     if download:
         return _download(session, register, numbers, download, file_link)
     if links and str(register).casefold() == "invc":
@@ -177,18 +200,9 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
                         "find_records on CUVc, sort=\"Code\" and range=\"<code>:<code>\", "
                         "naming the fields you need." % register)}
 
-    numbers = [str(n) for n in (numbers or []) if str(n).strip()]
+    numbers = requested
     if not numbers:
         return {"error": "no_numbers", "why": "give at least one document number"}
-    if len(numbers) > MAX_DOCUMENTS:
-        return {"error": "too_many",
-                "why": "asked for %d documents; this renders at most %d."
-                       % (len(numbers), MAX_DOCUMENTS),
-                "advice": ("Rendering is for reading one document at a time. For a list, a "
-                           "total, or anything across many documents, use run_report or read "
-                           "the register directly with sort and range.")}
-
-    key = KEYS.get(register, "SerNr")
     sub_key = SUB_KEYS.get(register)
     addresses = []
     for number in numbers:
@@ -211,19 +225,28 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
 
     found, missing, ambiguous = [], [], {}
     notes = []
-    for wanted, plain in addresses:
-        lookup_date = date
-        if sub_key and "." in plain:
-            resolved = _printed_transaction(session, plain)
-            if isinstance(resolved, dict):
-                if resolved["error"] == "notfound" and len(numbers) > 1:
-                    missing.append(plain)
-                    notes.append("%s: %s" % (plain, resolved["why"]))
-                    continue
-                return resolved
-            wanted, plain = resolved
-            lookup_date = ""
-        matches = _fetch(session, register, key, plain, wanted, lookup_date)
+    deadline = time.monotonic() + 60.0
+    unread = []
+    for index, (wanted, plain) in enumerate(addresses):
+        try:
+            lookup_date = date
+            if sub_key and "." in plain:
+                resolved = _printed_transaction(session, plain, _remaining(deadline))
+                if isinstance(resolved, dict):
+                    if resolved["error"] == "notfound" and len(numbers) > 1:
+                        missing.append(plain)
+                        notes.append("%s: %s" % (plain, resolved["why"]))
+                        continue
+                    return resolved
+                wanted, plain = resolved
+                lookup_date = ""
+            matches = _fetch(session, register, key, plain, wanted, lookup_date, _remaining(deadline))
+        except OSError as exc:
+            if len(numbers) == 1 or not isinstance(getattr(exc, "reason", exc), TimeoutError):
+                raise
+            unread = numbers[index:]
+            notes.append("Time ran out. Documents not read in time: " + ", ".join(unread) + ".")
+            break
         if isinstance(matches, dict):          # the ERP refused; say that, not "not found"
             return matches
         if sub_key and wanted:
@@ -251,11 +274,15 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
         choices = ["%s:%s" % (_register_of(sub) or sub, plain)
                    for plain, subs in sorted(ambiguous.items()) for sub in subs]
         return {"error": "ambiguous", "choices": choices,
+                **({"not_found": missing} if missing else {}),
+                **({"not_read": unread, "notes": notes} if unread else {}),
                 "why": ("%s %s belongs to more than one sub-system — its Number series starts "
                         "again in each. Ask for one of the choices."
                         % (register, ", ".join(sorted(ambiguous))))}
 
-    if not found:
+    if not found and unread:
+        result = {"error": "books_timeout", "why": notes[-1]}
+    elif not found:
         result = {"error": "not_found",
                   "why": "no %s document numbered %s" % (register, ", ".join(missing))}
     else:
@@ -264,21 +291,31 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
             doc["rows"] = doc["rows"][:max(0, max_lines)]
 
         result = {"register": register,
-                  "documents": [_summary(register, key, d) for d in found],
-                  "html": render(register, found)}
+                  "documents": [_summary(register, key, d) for d in found]}
+        if len(numbers) <= PREVIEW_LIMIT:
+            result["html"] = render(register, found)
         if files:
-            _add_files(session, register, result)
+            _add_files(session, register, result, deadline if not unread else 0)
         if links:
             result["links_about"] = _LINKS_ABOUT
-            _add_links(session, register, found, result["documents"])
+            _add_links(session, register, found, result["documents"], deadline if not unread else 0)
         if missing:
             result["not_found"] = missing
+    if unread:
+        result["not_read"] = unread
     if notes:
         result["notes"] = notes
     return result
 
 
-def _add_files(session, register: str, result: dict) -> None:
+def _remaining(deadline):
+    left = erp.desktop_read_timeout(deadline - time.monotonic())
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
+def _add_files(session, register: str, result: dict, deadline) -> None:
     """Names and sizes of the files on each shown document. An unread list is never "no files"."""
     if register not in attachments.UPLOAD_REGISTERS:
         result["files_unavailable"] = (
@@ -288,7 +325,7 @@ def _add_files(session, register: str, result: dict) -> None:
     unread = [doc["number"] for doc in result["documents"]]
     for doc in result["documents"]:
         try:
-            listed = session.attach_list(register, doc["number"], timeout=30.0)
+            listed = session.attach_list(register, doc["number"], timeout=min(30.0, _remaining(deadline)))
         except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain,
                 erp.MyStandardUnavailable, erp.RestApiNotAllowed):
             raise                              # the same answers every other read gives
@@ -684,9 +721,9 @@ def _indexed_links(session, register: str, field: str, number: str, timeout: flo
             for row in root.findall(".//" + register)[:_LINK_LIMIT]]
 
 
-def _add_links(session, register: str, found: list, summaries: list) -> None:
+def _add_links(session, register: str, found: list, summaries: list, deadline) -> None:
     """Keep good sources when another fails. After a timeout only headers are still available."""
-    stopped, deadline = False, time.monotonic() + _LINK_SECONDS
+    stopped, deadline = False, min(deadline, time.monotonic() + _LINK_SECONDS)
 
     def read(source, fetch):
         nonlocal stopped
@@ -739,19 +776,37 @@ def _add_links(session, register: str, found: list, summaries: list) -> None:
                 notes.append("Books returned rows outside the requested search. We left them out.")
             candidates.extend(matches)
 
-        links = set()
-        for target, value, comp in candidates:
+        def shown(target, comp):
             other_company = (company.isdecimal() and comp.isdecimal()
                              and int(comp) > 0 and int(comp) != int(company))
-            if other_company or not _link_allowed(target):
+            return not other_company and _link_allowed(target)
+
+        links = {}
+        for target, value, comp in candidates:
+            if not shown(target, comp):
                 doc["links_other"] = doc.get("links_other", 0) + 1
                 continue
             key = _number_key(value)
             if key not in ("", "0", "-1") and (target, key) != (register, own):
-                links.add((target, key))
-        doc["links"] = [{"register": target, "kind": _LINK_KINDS[target], "number": key}
-                        for target, key in sorted(links, key=lambda pair: (
-                            pair[0], len(pair[1]), pair[1]))]
+                links[target, key] = {}
+
+        def order(pair):
+            return pair[0], len(pair[1]), pair[1]
+
+        # An order names its invoice and only the invoice names its receipt: go that one step here.
+        invoices = [pair for pair in sorted(links, key=order) if pair[0] in _PAID_BY and register not in _PAID_BY]
+        if invoices and erp.supports_record_links(getattr(session, "system_version", None)):
+            for source, serial in invoices[:_LINK_INVOICES]:
+                for target, value, comp in read(f"the payments of invoice {serial}", lambda left: session.record_links(
+                        source, serial, timeout=left)):
+                    key = _number_key(value)
+                    if (target in _PAID_BY[source] and shown(target, comp) and key not in ("", "0", "-1")
+                            and (target, key) != (source, serial)):
+                        links.setdefault((target, key), {"through": f"{source} {serial}"})
+            if len(invoices) > _LINK_INVOICES:
+                notes.append(f"Payments are listed for the first {_LINK_INVOICES} of {len(invoices)} invoices.")
+        doc["links"] = [{"register": pair[0], "kind": _LINK_KINDS[pair[0]], "number": pair[1], **links[pair]}
+                        for pair in sorted(links, key=order)]
         if stopped:
             notes.append("Books answered too slowly. Do not repeat this read.")
         if not links and not notes:
@@ -795,7 +850,7 @@ def _register_of(sub_system: str) -> Optional[str]:
     return next((r for r, code in SUB_SYSTEMS.items() if code == sub_system), None)
 
 
-def _printed_transaction(session, number: str):
+def _printed_transaction(session, number: str, timeout):
     """Only Books knows the printed prefix and the user's account access."""
     # A local session learns its build on the first login.
     if isinstance(session, erp.Session) and session.system_version is None and not session.cookie:
@@ -804,7 +859,7 @@ def _printed_transaction(session, number: str):
         return {"error": "printed_number_unavailable",
                 "why": ("Printed numbers require Books 8.5.56.1381 or newer. Give the "
                         "register and number (IVVc:286) or the number and transaction date.")}
-    response = session.sub_action("getreporttransaction", number=number)
+    response = session.sub_action("getreporttransaction", number=number, timeout=timeout)
     try:
         reply = response.json() if response.status == 200 else None
     except ValueError:
@@ -824,7 +879,7 @@ def _printed_transaction(session, number: str):
 
 
 def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = None,
-           date: str = ""):
+           date: str = "", timeout=60.0):
     """Every record the key matches, or an error dict when the ERP refused the call.
 
     More than one record means the key does not identify one on its own, which is the caller's
@@ -836,11 +891,11 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
     range_key = RANGE_KEY.get(register)
     direct = register == "TRVc" and not date
     if direct:
-        response = session.rest_get(f"/{register}/{sub}/{quote(number, safe='')}", timeout=60.0)
+        response = session.rest_get(f"/{register}/{sub}/{quote(number, safe='')}", timeout=timeout)
     else:
         params = ({"sort": range_key, "range": "%s:%s" % (date, date), "filter.%s" % key: number}
                   if range_key else {"sort": key, "range": number})
-        response = session.rest_get("/%s" % register, timeout=60.0, **params, limit=FETCH_LIMIT)
+        response = session.rest_get("/%s" % register, timeout=timeout, **params, limit=FETCH_LIMIT)
     status = getattr(response, "status", 200)
     if direct and status == 404:
         return []
