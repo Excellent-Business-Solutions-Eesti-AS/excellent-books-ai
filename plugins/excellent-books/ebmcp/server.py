@@ -97,13 +97,13 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-Sales/purchases by month, stock not sold, orders short of stock or what to buy, prices below cost, customers not invoiced:
-find_report first, one report answers.
+find_report first, one report answers: how a month went; sales/purchases/gross profit by month; ledger vs
+account; new year check; stock not sold; short orders, what to buy; prices below cost; customers not invoiced.
 Answer known record and document questions directly with find_records or show_documents.
-Unsure of a register code or field name: describe_register first, never a guess.
+Unsure of a register or field: describe_register first, never guess.
 
 FINDING AND RUNNING:
-- find_report(question): add English keywords for other languages and never guess a report id.
+- find_report(question): add English keywords for other languages; never guess a report id.
   Use the matching `run` card with run_report.
 - run_report(id, spec): optional `language`. Use printed headings for `where`, `sum`, `group_by`.
   `catalogue_unavailable`: tell the person, no retry. Use report filters for slow runs.
@@ -111,8 +111,8 @@ FINDING AND RUNNING:
   ARVc, payables APVc (by DueDate); RVal is OUTSTANDING, never turnover.
 - show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related documents: links=true.
   Asked for a file: download="pdf" or the attached file name. Relay `printed`.
-Reports cover periods, registers show today's state. For Excel, use download="excel" with run_report
-or find_records and give the person the link or path. If nothing fits, say so. Translate headings by position.
+Reports cover periods; registers, today's state. For Excel: download="excel" with run_report
+or find_records and give the person the link or path. Translate headings by position.
 """
 
 # The Claude guide names Anthropic and Claude Desktop: the plugin points to none (its own skill
@@ -1648,6 +1648,11 @@ async def find_report(question: Annotated[str, Field(description=(
                       company: str | int | None = None) -> dict:
     """Search the Excellent Books report catalogue and return matching entries with call and run cards.
 
+    One report answers each of these, so search here before reading registers: how a month went for the
+    owner; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
+    match its account; whether Books is ready for the new year; stock not sold; orders short of stock
+    or what to buy; prices below cost; customers not invoiced.
+
     Args:
         question: the report question, up to 300 characters.
         keywords: English search terms for a non-English question, up to 300 characters.
@@ -1728,6 +1733,18 @@ async def _find_report_matches(catalogue, ranked, question, module, limit, keywo
         return result
     why = result.get("why") or result.get("message") or _CONNECTION_UNAVAILABLE["why"]
     return await asyncio.to_thread(search, lambda doc: report_reason(doc) or why)
+
+
+def _report_offered(rid, live):
+    """Optional comparison advice must pass the same checks as a find_report card."""
+    try:
+        doc = remote_catalog.report(rid)
+        if not doc or _report_refusal(doc):
+            return False
+        reports.check_given(doc, report_search.example_spec(doc))
+        return not _report_run_reason(doc, live)
+    except reports.SpecError:
+        return False
 
 
 def _report_run_reason(doc, live):
@@ -1847,6 +1864,9 @@ def _excel_info(cfg, title, now, count, result, filters, language, doc=None, col
             for field, item in value.items():
                 if category == "Spec" and field in ("sStartDate", "sEndDate"):
                     name = preview_texts.label(None, field[1:], language)
+                elif (category == "Spec" and language in page_texts.TRANSLATIONS
+                      and (doc or {}).get("id") in comparisons.ENTRIES):
+                    name, item = comparisons.excel_spec(doc["id"], field, item, language)
                 elif category == "Spec":
                     spec_field = ((doc or {}).get("spec") or {}).get(field, {})
                     name = (spec_field.get("label") or "").replace("_", "") or field
@@ -1862,7 +1882,7 @@ def _excel_info(cfg, title, now, count, result, filters, language, doc=None, col
             value = ", ".join(map(str, value))
         if category == "Spec" and isinstance(value, bool):
             value = preview_texts.value(None, "", value, language)
-        if category not in ("Total", "Currency split") or type(value) not in (int, float):
+        if category not in ("Total", "Currency split", "Summary") or type(value) not in (int, float):
             value = str(value)
         info.append((" · ".join((category, *path)), value))
 
@@ -1876,7 +1896,7 @@ def _excel_info(cfg, title, now, count, result, filters, language, doc=None, col
                        ("Sort", result.get("sort")), ("Range", result.get("range")), *filters.items(),
                        ("Total", result.get("totals")), ("Total", result.get("total")),
                        ("Total", result.get("totals_by_currency")),
-                       ("Currency split", result.get("currency_split"))):
+                       ("Currency split", result.get("currency_split")), ("Summary", result.get("summary"))):
         if value or value == 0:
             if key in ("Sort", "Group by"):
                 value = field_name(value)
@@ -1938,7 +1958,10 @@ def _excel_download(live, result, columns, filters, doc, language):
         return {"error": "too_many_records",
                 "why": "No file was created. Excel needs a complete read of at most 100,000 rows. "
                        "Narrow the period or the register range, or use more specific filters."}
-    if not rows:
+    if not rows and result.get("id") == comparisons.MONTH and result.get("summary"):
+        # A month without invoices can still have outstanding balances.
+        columns = columns or result["header"]
+    elif not rows:
         return {"error": "no_rows", "why": "No rows matched. No Excel file was created.",
                 "notes": result.get("notes", [])}
     if groups and result.get("register") and ":" in filters.get("Group by", ""):
@@ -1992,8 +2015,10 @@ def _excel_download(live, result, columns, filters, doc, language):
     except ValueError:
         return {"error": "excel_limit", "why": "Narrow the selection to fit an Excel worksheet."}
     answer = {k: result[k] for k in ("id", "register", "totals", "total", "totals_by_currency",
-                                     "currency_split", "footer", "notes", "notice", "log_notice",
+                                     "currency_split", "summary", "footer", "notes", "notice", "log_notice",
                                      "private_keys_withheld", "update") if result.get(k) not in (None, [])}
+    if result.get("id") == comparisons.LEDGER and "summary" in result:
+        answer["summary"] = result["summary"]
     if result.get("unknown_fields"):
         answer.update(unknown_fields=result["unknown_fields"], did_you_mean=result["did_you_mean"])
     answer.update(row_count_total=len(rows), rows=preview)
@@ -2061,9 +2086,9 @@ async def run_report(id: Annotated[str, Field(description=(
             The register field must match exactly — the ERP supports no ranges or wildcards here.
         company: the configured Books company code or name (required when several are configured)
         language: optional report language on Books 8.5.56.1381 or newer (en, et, ru, fi, lv, lt,
-            no, sv). Leave empty for the Books user's language. For comparisons, pass the chat
-            language (et or en). An empty or unsupported comparison language gives English.
-            For where, sum and group_by, use column names as printed in that language.
+            no, sv). Leave empty for the Books user's language. Use printed headings.
+            For comparisons, pass the chat language (en, et, fi, lv, lt, no/nb, sv). Other or
+            empty values give English. Comparisons also accept English headings.
         download: "excel" for all matching rows or groups in one file. Give the person the link
             or path. Only the first three rows appear in the answer.
     """
@@ -2073,8 +2098,8 @@ async def run_report(id: Annotated[str, Field(description=(
     if download not in ("", "excel"):
         return _unknown_download(download)
     if id in comparisons.ENTRIES:
-        language = "et" if language == "et" else "en"
-    if refusal := reports.language_refusal(language):
+        language = page_texts.language_or_default(language)
+    elif refusal := reports.language_refusal(language):
         return refusal
     company, connection, refusal = await asyncio.to_thread(_company_choice, company)
     if refusal:
@@ -2101,9 +2126,10 @@ async def run_report(id: Annotated[str, Field(description=(
         return {"error": "bad_spec", "id": doc.get("id"), "why": str(exc)}
 
     if id in comparisons.ENTRIES:
+        select, where, sum, group_by = comparisons.resolve_columns(id, spec, language, select, where, sum, group_by)
         return await _table_read(
             lambda live, **table: comparisons.run(doc, live, spec, select, where, sum, group_by,
-                                                  max_rows, language, _hr_gate, **table),
+                                                  max_rows, language, _hr_gate, report_offered=_report_offered, **table),
             download, select, {"Where": where, "Group by": group_by}, doc=doc, report_language=language,
             company=company, expected_connection=connection, discover=False, hosted_read_seconds=comparisons.SECONDS)
 

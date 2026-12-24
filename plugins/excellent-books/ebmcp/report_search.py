@@ -291,7 +291,7 @@ def _match(row: dict, score: float, wanted: set, refusal: str, company) -> dict:
 def _call(row: dict, kind: str) -> str:
     name = json.dumps(row["id"])
     if kind == "report":
-        return f"run_report({name}, spec)"
+        return f"run_report(id={name}, spec={{...}})"
     route = row.get("route_call") or ""
     if (match := _ROUTE_CALL.fullmatch(route)) and match[1] == row["id"]:
         return route

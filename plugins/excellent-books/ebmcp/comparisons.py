@@ -1,19 +1,27 @@
-"""Fixed comparisons. Only stock valuation needs a Books report."""
+"""Fixed comparisons over Books registers and reports."""
 import re
 from calendar import monthrange
 from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from functools import partial
+from itertools import islice
 
-from . import control, dates, erp, privacy, records, register_fields, remote_catalog, reports
+from . import (control, dates, erp, ledger_check, page_texts, privacy, records, register_fields, remote_catalog,
+               reports, year_check)
+from .comparison_texts import plural, say
+from . import month_overview
 
 STOCK = "MCP/stock-without-sales"
 ORDERS = "MCP/open-orders-against-stock"
 PRICES = "MCP/prices-below-cost"
 CUSTOMERS = "MCP/customers-without-invoices"
 SALES = "MCP/sales-by-month"
+GROSS_PROFIT = "MCP/gross-profit-by-month"
 PURCHASES = "MCP/purchases-by-month"
+LEDGER = "MCP/ledger-against-account"
+MONTH = "MCP/month-overview"
+YEAR = "MCP/new-year-check"
 SECONDS = 120
 SHOWN = 200            # order numbers in one cell: a cut list made an AI read all orders itself
 LIMIT = 250_000
@@ -40,6 +48,31 @@ def _monthly_spec(groupings):
 
 
 ENTRIES = {
+    YEAR: _entry(YEAR, "modNL", say("en", "cmp.year.title"), say("et", "cmp.year.title"),
+                 say("en", "cmp.year.question"), say("et", "cmp.year.question"),
+                 r"\b(ready for (the )?((new|next) (fiscal |financial )?year|20\d\d)|year change|next fiscal year|"
+                 r"(new year|20\d\d) (is )?set up|(set up|ready|open) for 20\d\d|next (fiscal|financial) year (is )?(ready|open|set up)|(new year|fiscal year 20\d\d) (check|set[- ]?up|settings|exist)|"
+                 r"(valmis|korras|seadistatud|olemas|tehtud)\b.*\b(uueks aastaks|uue aasta jaoks|(arvestus|majandus)aasta(ks)? 20\d\d|20\d\d\. aastaks)|"
+                 r"(uueks aastaks|uue aasta jaoks|(uus|järgmine) (arvestus|majandus)?aasta|(arvestus|majandus)aasta(ks)? 20\d\d|"
+                 r"20\d\d\. aastaks)\b.*\b(valmis|korras|seadistatud|olemas|tehtud|avatud)|aastavahetus\w*)\b",
+                 {"date": {"type": "date", "label": "Any date in the new fiscal year / Kuupäev uuel arvestusaastal"}}),
+    LEDGER: _entry(LEDGER, "modNL", "Ledger against account", "Reskontro ja bilansikonto võrdlus",
+                   "Why does the sales (purchase) ledger not match its account in the balance sheet?",
+                   "Miks müügireskontro (ostureskontro) ei klapi bilansiga?",
+                   r"^(?!.*(\bbank|\bpang|\bpank))(?=.*(\b(sales|purchase|customer|supplier|sub)\)?[ -]?ledger|receivables?|payables?|"
+                   r"debtors|creditors|reskontro|ostjate (võl|laekumata)|tarnijate võl|võl\w* tarnijate|owe suppliers|"
+                   r"\b(open|unpaid|customer|supplier) invoices\b.*\baccount \d|lahtis\w* (müügi|ostu)?arve\w*.*\bkonto \d))"
+                   r"(.*(match|reconcil|agree|out of balance|discrepanc|klapi|ühti|lahkne|\bei (lähe|vii)\b.*\bkokku\b)|"
+                   r"(?=.*(balance sheet|general ledger|nominal ledger|bilans|pearaamat|"
+                   r"(?<!by )(?<!per )\baccount\b(?! (receivable|payable))|\bkonto(?!de (kaupa|lõikes))))"
+                   r".*(compar|against|\bvs\b|versus|differ|võrd|kontrolli|\bvahe\b|erine))",
+                   {"side": {"type": "string", "label": "customers (default) or suppliers / kliendid või tarnijad"},
+                    "date": {"type": "date", "label": "Date (default today) / Kuupäev (vaikimisi täna)"},
+                    "account": {"type": "string", "label": "Only if the person names one account / Üks nimetatud konto"}}),
+    MONTH: _entry(MONTH, "modNL", say("en", "cmp.month.title"), say("et", "cmp.month.title"),
+                  say("en", "cmp.month.question"), say("et", "cmp.month.question"),
+                  month_overview.KEYWORDS, {"month": {"type": "string", "label":
+                      say("en", "cmp.month.setting") + " / " + say("et", "cmp.month.setting")}}),
     SALES: _entry(SALES, "modSL", "Sales by month", "Müük kuude kaupa",
                   "Compare sales with last year by month, customer, item group, item or salesperson.",
                   "Võrdle müüki eelmise aastaga kuude, klientide, artikliklasside, artiklite või müügimeeste kaupa.",
@@ -92,6 +125,29 @@ ENTRIES = {
                       {**_PERIOD, "flags[1]": {"type": "boolean", "label":
                        "Also exclude customers with activities / Jäta välja ka tegevustega kliendid"}}),
 }
+ENTRIES[GROSS_PROFIT] = _entry(
+    GROSS_PROFIT, "modSL", say("en", "cmp.gp.title"), say("et", "cmp.gp.title"),
+    say("en", "cmp.gp.question"), say("et", "cmp.gp.question"),
+    r"\b(gross[ -]profits?|margins?|brutokasum(it?|iga|ist)?|"
+    r"(müügi)?(katet?|katte(ga|st|lt|d|id|protsenti?)?)|"
+    r"how much ((do|did) we (earn|make)|have we earned|are we earning) (on|from))\b|"
+    # Profit alone can mean the company's result. Look for a sales breakdown.
+    r"^(?=.*\b(customers?|clients?|items?|products?|goods|salespeople|salespersons?)\b)"
+    r".*\b(profitable|profitability|(most|least|highest|lowest|how much) profits?|profit (by|per|on)|"
+    r"unprofitable|lo(se|sing|st) (us )?money|at a loss)\b|"
+    r"^(?=.*\b(klien|kaup|kauba|artik|toode|toot|müügi))"
+    r".*\b(kasum(it?)?|kasumlik\w*|kahjum(is|iga|it)|kahjumlik\w*|teeni(me|sime|nud))\b",
+    _monthly_spec(ENTRIES[SALES]["spec"]["by"]["label"]))
+# Give short searches exact matches. Search also scores "kate" as a prefix of "kategooria".
+ENTRIES[GROSS_PROFIT]["answers_et"].append("Kui suur oli kate ja milline oli müügikatte protsent?")
+
+_NOT_GROSS_PROFIT = re.compile(
+    r"\b(profit (and|&|or) loss|p&l|net[ -](profit|margin)s?|budget\w*|commission\w*|bonus(es)?|"
+    r"pages?|print(ing|outs?|ed)?|(left|right|bottom) margins?|interest|deposits?|"
+    r"(per|by|on) invoices?|row by row|price lists?|sales quantit(y|ies)|minimum turnover)\b|"
+    r"\b(fifo|(queued|actual|inventory) costs?)\b|kulujärjekor|laokulu|"  # Books' own report has that cost.
+    r"kasumiaru|puhaskasum|eelarv|komisjonitasu|preemia|boonus|hinnakir|müügikogus|käive (on )?vähemalt|"
+    r"\b((müügi)?arve(te|d)|arve (kaupa|lõikes|kohta)|rea kaupa)\b")
 
 
 # The same verb can mean what customers buy from us or what we buy from suppliers.
@@ -135,8 +191,19 @@ def _purchases_match(text):
 
 def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
-    if rid in (SALES, PURCHASES):
+    if rid == MONTH:
+        return month_overview.matches(question, keywords)
+    if rid == YEAR and re.search(
+            r"\b(closing entr|annual report|how (do|can|to)|where (do|can|is)|what changed|balance sheet|sales|orders|report|budget|vacation|payroll|salar|wages|"
+            r"lõpukanne|aastaaruan|kuidas|menüü|bilans|mis muutu|aruan|tellimus|eelarv|puhkus|palk|palga|töötasu)", f"{question} {keywords}".casefold()):
+        return False
+    if rid in (SALES, PURCHASES, GROSS_PROFIT):
         text = f"{question or ''} {keywords or ''}".casefold()
+        if (re.search(ENTRIES[GROSS_PROFIT]["keywords"], text)
+                and not _NOT_GROSS_PROFIT.search(text) and not re.search(ENTRIES[PRICES]["keywords"], text)):
+            return rid == GROSS_PROFIT
+        if rid == GROSS_PROFIT:
+            return False
         # "purchase statistics" as an AI's keywords is a guess at a name, not the person's wish.
         asked = f"{question or ''} {_REPORT_NAMES.sub('', (keywords or '').casefold())}".casefold()
         purchases = not _NOT_PURCHASES.search(asked) and _purchases_match(asked)
@@ -150,12 +217,10 @@ def matches(rid, question, keywords):
 # First field is the paging key. Keep header values when a line repeats their names.
 _STATUS = "Code Location Instock"
 _LINES = "ArtCode Quant Shipd2 VARList"
-_FREE = ("Free in other warehouses", "Teistes ladudes vaba")
-_NO_SUM = ("Do not add up free stock. The same goods can appear on several rows.",
-           "Vaba laoseisu ei tohi kokku liita. Sama kaup võib olla mitmel real.")
 _INVOICES = "InvDate OKFlag Invalid"
 _MONTHLY_BY = {SALES: ("month", "customer", "item_group", "item", "salesperson"),
                PURCHASES: ("month", "supplier", "item_group", "item", "account")}
+_MONTHLY_BY[GROSS_PROFIT] = _MONTHLY_BY[SALES]
 _SALES_FIELDS = _INVOICES + " SerNr InvType InclVAT Sum1 Sum3 Sum4 BaseSum4"
 _PURCHASE_FIELDS = "TransDate OKFlag Invalid SerNr InvType VECode CurncyCode ToRateB1 FrRate"
 _PURCHASE_COUNT = {"keep": {"OKFlag": ["1"]}, "drop": {"Invalid": ["1"]}}
@@ -195,6 +260,15 @@ def _code(spec):
 
 
 def _sources(rid, spec):
+    if rid == YEAR:
+        return  # Each read is optional. Name unavailable registers in the answer.
+    if rid == LEDGER:
+        yield from ledger_check.sources(spec)
+        return
+    if rid == MONTH:
+        # Discovery and preflight require only sales. Other sources can fail separately.
+        yield "IVVc", _SALES_FIELDS.split(), []
+        return
     if rid in _MONTHLY_BY:
         by = spec.get("by", "month")
         items = by in ("item", "item_group")
@@ -204,7 +278,12 @@ def _sources(rid, spec):
             head = _SALES_FIELDS.split()
             if by in ("customer", "salesperson"):
                 head.append("CustCode" if by == "customer" else "SalesMan")
-            yield "IVVc", head, ["ArtCode", "Sum", "VATCode"] if items else []
+            lines = ["ArtCode", "Sum", "VATCode"] if items else []
+            if rid == GROSS_PROFIT:
+                head.append("TotGP")
+                if items:
+                    lines.extend(["rowGP", "BasePrice", "stp", "MotherArtCode"])
+            yield "IVVc", head, lines
         if by in ("customer", "supplier"):
             yield "CUVc", ["Code", "Name"], []
         if by == "account":
@@ -213,9 +292,9 @@ def _sources(rid, spec):
             yield "INVc", ["Code", "Name" if by == "item" else "Group"], []
             if by == "item_group":
                 yield "ITVc", ["Code", "Comment"], []
-            if rid == SALES:
+            if rid in (SALES, GROSS_PROFIT):
                 yield "VATCodeBlock", ["VATCode", "IncVatpr", "ExVatpr", "ValidFrom", "ValidUntil"], []
-        if rid == SALES:
+        if rid in (SALES, GROSS_PROFIT):
             yield "BaseCurBlock", ["BaseCur1"], []
         return
     split = rid == ORDERS and _per_warehouse(spec)
@@ -244,10 +323,12 @@ def refusal(doc, spec, hr_gate):
             return stopped
 
 
-def _listing(session, reg, fields):
+def _listing(session, reg, fields, *, unchecked=None):
     for attempt in range(2):
         declared = register_fields.declared_for_read(session, reg)
         if declared is None:
+            if unchecked is not None:
+                unchecked.update(fields)
             return None
         refused = records._not_declared(reg, declared, fields)
         if not refused or attempt or not register_fields.refresh(session):
@@ -255,42 +336,43 @@ def _listing(session, reg, fields):
 
 
 def check_spec(doc, spec, language="en"):
-    et = doc["id"] == PURCHASES and language == "et"
+    prefix = "cmp.purchases.spec." if doc["id"] == PURCHASES else "cmp.spec."
     reports.check_given(doc, spec)
+    if doc["id"] == YEAR:
+        return year_check.check_spec(spec, language)
+    if doc["id"] == LEDGER:
+        return ledger_check.check_spec(spec, language, date.today())
+    if doc["id"] == MONTH:
+        month_overview.periods(spec, date.today(), language)
     if doc["id"] == ORDERS:
         split = str(spec.get("per_warehouse", False)).strip().lower()
         if split not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
-            raise reports.SpecError("Set per_warehouse to yes or no.")
+            raise reports.SpecError(say(language, "cmp.spec.per_warehouse"))
         if "warehouse" in spec and (not isinstance(spec["warehouse"], str) or not spec["warehouse"].strip()):
-            raise reports.SpecError("Give one warehouse code.")
+            raise reports.SpecError(say(language, "cmp.spec.warehouse"))
     if "sStartDate" in doc["spec"]:
         for name in _PERIOD:
             value = spec.get(name)
             if not isinstance(value, str) or not dates.is_iso_day(value):
-                raise reports.SpecError(f"Sisesta {name} kujul YYYY-MM-DD." if et else f"Give {name} as YYYY-MM-DD.")
+                raise reports.SpecError(say(language, prefix + "date", name=name))
             try:
                 date.fromisoformat(value)
             except ValueError:
-                raise reports.SpecError(f"Kontrolli kuupäeva väljal {name}." if et else
-                                        f"Invalid date for {name}.") from None
+                raise reports.SpecError(say(language, prefix + "invalid", name=name)) from None
         if spec["sStartDate"] > spec["sEndDate"]:
-            raise reports.SpecError("Alguskuupäev ei tohi olla lõppkuupäevast hilisem." if et else
-                                    "sStartDate must not be later than sEndDate.")
+            raise reports.SpecError(say(language, prefix + "order"))
     if doc["id"] in _MONTHLY_BY:
         choices = _MONTHLY_BY[doc["id"]]
         start, end = (date.fromisoformat(spec[k]) for k in _PERIOD)
         if (end.year - start.year) * 12 + end.month - start.month >= 12:
-            raise reports.SpecError("Vali kuni 12 kalendrikuud." if et else "Choose at most 12 calendar months.")
+            raise reports.SpecError(say(language, prefix + "months"))
         if spec.get("by", "month") not in choices:
-            prompt = "Vali väljale by üks väärtus loendist " if et else "Choose by from "
-            raise reports.SpecError(prompt + ", ".join(choices) + ".")
+            raise reports.SpecError(say(language, prefix + "by", choices=", ".join(choices)))
         previous = str(spec.get("previous_year", True)).strip().lower()
         if previous not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
-            raise reports.SpecError("Vali väljale previous_year väärtus yes või no." if et else
-                                    "Set previous_year to yes or no.")
+            raise reports.SpecError(say(language, prefix + "previous"))
         if start.year == 1 and _previous(spec):
-            raise reports.SpecError("Selle alguskuupäeva puhul ei ole eelmist aastat." if et else
-                                    "There is no previous year for this start date.")
+            raise reports.SpecError(say(language, prefix + "year"))
 
 
 class _Reader(records._PageReads):
@@ -299,7 +381,9 @@ class _Reader(records._PageReads):
     pages = 0
 
     def rest_get(self, path, **params):
+        self.last_status = None
         reply = super().rest_get(path, **params)
+        self.last_status = reply.status
         echo = erp.data_attrs(reply.body)
         body = reply.body.strip()
         root = erp._ROOT_DATA.match(body)
@@ -329,70 +413,69 @@ def _card_span(rid, reg, spec):
     return ""
 
 
-def _narrower(rid, reg, spec, et, prior, reason):
+def _narrower(rid, reg, spec, language, prior, reason):
+    if rid in (LEDGER, YEAR):
+        return ""
+    if rid == MONTH:
+        return ""  # The overview has a fixed span.
     if reg in ("IVVc", "VIVc"):
         if reason == "key" or spec["sStartDate"] == spec["sEndDate"]:
             if prior:
-                return "Jäta eelmine aasta välja (previous_year: no)." if et else "Omit last year (previous_year: no)."
+                return say(language, "cmp.advice.omit")
             return ""
         if prior:
-            return ("Vali lühem periood või jäta eelmine aasta välja (previous_year: no)." if et else
-                    "Try a shorter period or omit last year (previous_year: no).")
-        return "Vali lühem periood." if et else "Try a shorter period."
+            return say(language, "cmp.advice.shorten_or_omit")
+        return say(language, "cmp.advice.shorten")
     if rid in _MONTHLY_BY and reg in ("INVc", "CUVc", "ITVc", "AccVc"):
-        return "Vali võrdlus kuude kaupa (by: month)." if et else "Compare by month (by: month)."
+        return say(language, "cmp.advice.month")
     if rid == ORDERS and reg in ("INVc", "ItemStatusVc") and not _code(spec):
-        return "Vali üks artikkel (f1)." if et else "Choose one item (f1)."
+        return say(language, "cmp.advice.item")
     if reg == "PLVc" and not _code(spec):
-        return "Vali üks hinnakiri (f1)." if et else "Choose one price list (f1)."
+        return say(language, "cmp.advice.price_list")
     return ""
 
 
-def _in_time(rid, spec, et):
+def _in_time(rid, spec, language):
     """What makes this comparison shorter when the time ran out, whatever register came last."""
     reg = {ORDERS: "INVc", PRICES: "PLVc"}.get(rid, "IVVc")
-    return _narrower(rid, reg, spec, et, rid in _MONTHLY_BY and _previous(spec), "time")
+    return _narrower(rid, reg, spec, language, rid in _MONTHLY_BY and _previous(spec), "time")
 
 
-def _incomplete(reg, count, key, et, *, limit=None, lines=False, slow=False, pages=0, advice=""):
+def _incomplete(reg, count, key, language, *, limit=None, lines=False, slow=False, pages=0, advice=""):
     at = f" ({key})" if key else ""
     if limit is not None:
-        size = f"{limit:,}".replace(",", " " if et else ",")
-        unit = ("rida" if lines else "kirje") if et else ("lines" if lines else "records")
-        why = (f"Registris {reg}{at} on üle {size} {unit}. Ära korda sama päringut." if et else
-               f"{reg}{at} has more than {size} {unit}. Do not retry.")
+        why = plural(language, "cmp.limit.lines" if lines else "cmp.limit.records", limit,
+                     grouped=True, reg=reg, at=at)
         if advice:
             why += " " + advice
     elif slow and pages > 1:
-        why = (f"Registri {reg} lugemisel sai aeg otsa. Ühe vastuse jaoks on andmeid liiga palju." if et else
-               f"Time ran out reading {reg}. This is too much for one answer here.")
+        why = say(language, "cmp.timeout", reg=reg)
         if advice:
             why += " " + advice
     elif slow:
-        why = ("Books vastas seekord liiga aeglaselt. Proovi hiljem veel üks kord." if et else
-               "Books answered too slowly this time. Try once more later.")
+        why = say(language, "cmp.slow")
     else:
-        why = (f"Registri {reg} lugemine jäi pooleli{at}. Loetud kirjeid: {count}." if et else
-               f"Could not finish reading {reg}{at}. Read {count} records.")
+        why = plural(language, "cmp.incomplete", count, reg=reg, at=at)
     return {"error": "comparison_incomplete", "register": reg, "records_read": count,
             "stopped_at": key, "why": why}
 
 
-def _read(reader, rid, reg, head, lines, spec, et, *, period=None):
+def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_cap=None, filters=None):
     sort, limit = head[0], LIMIT_WITH_LINES if lines else LIMIT
+    limit = record_cap or limit
     cap = min(records.READ_CAP, PAGE_WITH_LINES) if lines else records.READ_CAP
-    span = _card_span(rid, reg, spec)
+    span = period or _card_span(rid, reg, spec)
     if sort in ("InvDate", "TransDate"):
         span = period or spec["sStartDate"] + ":" + spec["sEndDate"]
     params = dict(sort=sort, fields=",".join(head + lines))
-    params.update(_filter(reg, spec))
+    params.update(filters or _filter(reg, spec))
     if span:
         params["range"] = span
     try:
         if reg.endswith("Block"):
             reply = reader.rest_get("/" + reg, timeout=records.TIMEOUT, fields=params["fields"])
             if reader.remaining() <= 0 or len(records.list_records(reply.body, reg)) > 1:
-                return _incomplete(reg, 0, None, et, slow=reader.remaining() <= 0, pages=reader.pages)
+                return _incomplete(reg, 0, None, language, slow=reader.remaining() <= 0, pages=reader.pages)
             return privacy.mask_private_keys(records.list_lines(reply.body, reg))[0]
         while True:
             params["limit"] = cap + 1
@@ -409,21 +492,29 @@ def _read(reader, rid, reg, head, lines, spec, et, *, period=None):
     except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
         raise
     except (OSError, erp.HTTPException, erp.ErpError) as exc:
-        return _incomplete(reg, 0, None, et, slow=isinstance(getattr(exc, "reason", exc), TimeoutError),
-                           pages=reader.pages, advice=_in_time(rid, spec, et))
+        return _incomplete(reg, 0, None, language, slow=isinstance(getattr(exc, "reason", exc), TimeoutError),
+                           pages=reader.pages, advice=_in_time(rid, spec, language))
+    if record_cap and (page["why"] in ("limit", "key", "lines") or page["kept"] > limit):
+        return None
     if page["why"] or page["kept"] > limit or reader.remaining() <= 0:
         reason = page["why"]
         bound = {"lines": LINE_LIMIT, "key": cap, "limit": limit}.get(reason, limit if page["kept"] > limit else None)
-        return _incomplete(reg, min(page["kept"], limit), page["stopped_at"], et,
-                           limit=bound, lines=reason == "lines", pages=reader.pages,
-                           slow=reason in ("timeout", "time") or reader.remaining() <= 0,
-                           advice=_narrower(rid, reg, spec, et, period, reason) if bound else _in_time(rid, spec, et))
+        advice = _narrower(rid, reg, spec, language, period, reason) if bound else _in_time(rid, spec, language)
+        failure = _incomplete(reg, min(page["kept"], limit), page["stopped_at"], language,
+                              limit=bound, lines=reason == "lines", pages=reader.pages, advice=advice,
+                              slow=reason in ("timeout", "time") or reader.remaining() <= 0)
+        if rid == MONTH and bound and period:
+            months = dict.fromkeys(day[:7] for day in period.split(":"))
+            failure["why"] = " – ".join(months) + ". " + failure["why"]
+        return failure
     return privacy.mask_private_keys(page["records"])[0]
 
 
-def _valuation(stock, session, reader):
+def _valuation(stock, session, reader, *, exact=False):
     """{item code: [quantity, value]}. The register decides what is in stock; this only adds the value."""
     result = reports.run(stock, session, {"flags[18]": 1}, raw=True, timeout=min(60, reader.remaining()))
+    if exact and "error" in result:
+        return result
     valued = defaultdict(lambda: [0, 0])
     for row in result.get("records", []):
         if len(row) < 6:
@@ -433,7 +524,9 @@ def _valuation(stock, session, reader):
         if item and qty is not None and value is not None:
             total = valued[_spaces(item)]         # the report prints several spaces as one
             total[0] += qty
-            total[1] += value
+            total[1] += Decimal(str(value)) if exact else value
+    if exact and not valued and result.get("records"):
+        return {"error": "unavailable"}
     return valued
 
 
@@ -465,27 +558,118 @@ def _last_year(day, *, end=False):
     return day.replace(year=day.year - 1, day=number).isoformat()
 
 
-def run(doc, session, spec, select, where, sums, group_by, max_rows, language, hr_gate, *, full_table=False):
+_TITLES = {STOCK: "cmp.stock.title", PRICES: "cmp.prices.title", CUSTOMERS: "cmp.customers.title",
+           GROSS_PROFIT: "cmp.gp.title", LEDGER: "cmp.ledger.title", YEAR: "cmp.year.title",
+           ORDERS: "cmp.orders.title", SALES: "cmp.sales.title", PURCHASES: "cmp.purchases.title"}
+_COLUMNS = {
+    MONTH: ("measure", "change", "change_percent"),
+    STOCK: ("item", "name", "unit", "stock", "value", "closed"),
+    PRICES: ("price_list", "item", "name", "customer", "price", "cost", "difference", "includes_vat"),
+    CUSTOMERS: ("customer", "customer_name", "created", "unconfirmed_invoice"),
+    ORDERS: ("item", "name", "deliver", "unconfirmed", "stock", "short", "on_order", "planned", "buy", "orders"),
+}
+
+
+def _headings(rid, language, *, split=False, monthly=True, previous=False, months=()):
+    if rid == YEAR:
+        return year_check.headings(language)
+    if rid == LEDGER:
+        return ledger_check.headings(language)
+    if rid == GROSS_PROFIT:
+        keys = ["month"] if monthly else ["code", "name"]
+        keys.extend(["sales", "gp_cost", "profit", "margin"])
+        if previous:
+            keys.extend(["last_profit", "last_margin", "profit_change" if monthly else "change"])
+    elif rid in _MONTHLY_BY:
+        keys = ["month", "sales" if rid == SALES else "purchases"] if monthly else ["code", "name", "total"]
+        if previous:
+            keys.extend(["last_month" if monthly else "last_period", "change", "change_percent"])
+    else:
+        keys = list(_COLUMNS[rid])
+        if split:
+            keys.insert(2, "warehouse")
+            keys.insert(-2, "free")
+    headings = [say(language, "cmp.column." + key) for key in keys]
+    if not monthly and rid != GROSS_PROFIT:
+        headings[2:2] = months
+    return headings
+
+
+def _month_rows(rid, spec):
+    return spec.get("by", "month") == "month" or (rid == GROSS_PROFIT and bool(_code(spec)))
+
+
+def resolve_columns(rid, spec, language, select, where, sums, group_by):
+    """Resolve English aliases once for both the answer and its workbook. Month codes are literal."""
+    if language == "en" or not (select or where or sums or group_by):
+        return select, where, sums, group_by
+    options = dict(split=rid == ORDERS and _per_warehouse(spec), monthly=_month_rows(rid, spec),
+                   previous=rid in _MONTHLY_BY and _previous(spec))
+    printed = _headings(rid, language, **options)
+    aliases = {en: local for en, local in zip(_headings(rid, "en", **options), printed) if en not in printed}
+
+    def column(name):
+        return aliases.get(name, name)
+
+    return (select and [column(name) for name in select],
+            where and {column(name): value for name, value in where.items()},
+            sums and [column(name) for name in sums], column(group_by))
+
+
+def excel_spec(rid, field, value, language):
+    """Localise comparison options in the workbook. Keep codes and the AI's run card intact."""
+    if rid == YEAR:
+        return say(language, "cmp.year.date"), value
+    if rid == LEDGER:
+        return ledger_check.excel_spec(field, value, language)
+    label = {"flags[1]": "activities"}.get(field, field)
+    if field == "f1":
+        label = {ORDERS: "item_code", PRICES: "price_list"}.get(rid, field)
+    elif field == "by":
+        prefix = "cmp.column." if value in ("month", "item", "customer") else "cmp.excel."
+        value = say(language, prefix + value)
+    elif field in ("previous_year", "per_warehouse", "flags[1]"):
+        value = reports._typed(value, "boolean")
+    return say(language, "cmp.excel." + label), value
+
+
+def run(doc, session, spec, select, where, sums, group_by, max_rows, language, hr_gate, *,
+        full_table=False, report_offered=None):
     rid = doc["id"]
     monthly = rid in _MONTHLY_BY
-    et = language == "et"
+    profit = _GrossProfit() if rid == GROSS_PROFIT else None
     reader = _Reader(session, records._now(), seconds=SECONDS)
     token = erp.desktop_read_remaining.set(reader.remaining)
     try:
+        if rid == MONTH:
+            return month_overview.run(reader, spec, select, where, sums, group_by, max_rows, language,
+                                      hr_gate, full_table=full_table)
         stock = remote_catalog.report("IN/stock-list") if rid == STOCK else None
         if stock and (refused := hr_gate(doc=stock)):
             return refused
         sources = list(_sources(rid, spec))
         for reg, head, lines in sources:
-            if refused := _listing(session, reg, head + lines):
+            unchecked = profit.unchecked if profit and reg == "IVVc" else None
+            if refused := _listing(session, reg, head + lines, unchecked=unchecked):
                 return refused
-        if rid == ORDERS and _per_warehouse(spec) and any(name in _FREE for name in sums or []):
-            raise reports.SpecError(_NO_SUM[et])
+        if rid == LEDGER:
+            return ledger_check.run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows, full_table)
+        if rid == YEAR:
+            return year_check.run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows, full_table)
+        if profit and sums:
+            percentages = {say(lang, "cmp.column." + key) for lang in (language, "en")
+                           for key in ("margin", "last_margin")}
+            if percentages.intersection(sums):
+                raise reports.SpecError(say(language, "cmp.gp.no_sum"))
+        if rid == ORDERS and _per_warehouse(spec) and sums:
+            free = {say(lang, "cmp.column.free") for lang in page_texts.LANGUAGES}
+            if any(name in free for name in sums):
+                raise reports.SpecError(say(language, "cmp.orders.no_sum"))
         data = {}
         if stock and reader.remaining() > 0:
             data["values"] = _valuation(stock, session, reader)
         for reg, head, lines in sources:
-            rows = _read(reader, rid, reg, head, lines, spec, et)
+            rows = _read(reader, rid, reg, head, lines, spec, language)
             if isinstance(rows, dict):
                 return rows
             data[reg] = rows
@@ -498,7 +682,7 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
                     data["cutoff"] = last
                 if start <= through:
                     span = _last_year(start) + ":" + last
-                    prior = _read(reader, rid, reg, head, lines, spec, et, period=span)
+                    prior = _read(reader, rid, reg, head, lines, spec, language, period=span)
                     if isinstance(prior, dict):
                         return prior
                     data["prior"] = prior
@@ -510,57 +694,82 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
             fields = ["BaseCur1"]
             if not (hr_gate(register=block) or records._read_refusal(block, fields[0], fields)
                     or _listing(session, block, fields)):
-                base = _read(reader, rid, block, fields, [], spec, et)
+                base = _read(reader, rid, block, fields, [], spec, language)
                 if isinstance(base, list):
                     data[block] = base
         code = _code(spec)
         code_fields = ()
         if monthly:
-            headings, exact, notes, total = _sales(data, spec, et, rid)
+            headings, exact, notes, total = _sales(data, spec, language, rid, profit=profit)
+            if profit and profit.counted:
+                for field in ("rowGP",) if spec.get("by") in ("item", "item_group") else ("TotGP",):
+                    if field in profit.unchecked:
+                        return {"error": "fields_unverified", "register": "IVVc",
+                                "why": say(language, "cmp.gp.unverified", field=field)}
             rows = [{k: _printed(v) for k, v in row.items()} for row in exact]
-            sums = list(dict.fromkeys([*(sums or []), total]))
+            defaults = [total]
+            margin = None
+            if profit:
+                start = 1 if _month_rows(rid, spec) else 2
+                defaults = headings[start:start + 3]
+                margin = (defaults[0], total, headings[start + 3])
+            sums = list(dict.fromkeys([*(sums or []), *defaults]))
             code_fields = (headings[0],)
         elif rid == ORDERS:
-            headings, rows, notes = _orders(data, code, et, spec.get("warehouse", "").strip())
+            headings, rows, notes = _orders(data, code, language, spec.get("warehouse", "").strip())
             if _per_warehouse(spec):
                 code_fields = (headings[0], headings[2])
         else:
             compare = {STOCK: _stock, PRICES: _prices, CUSTOMERS: _customers}[rid]
-            headings, rows, notes = compare(data, code, et)
+            headings, rows, notes = compare(data, code, language)
         if rid == STOCK and len(headings) == 6:
             sums = list(dict.fromkeys([*(sums or []), headings[4]]))
         matches = _exact(rows, where, code_fields=code_fields)
         shaped = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows,
                                      prepared_where=matches)
         if monthly:
-            _sales_totals(shaped, rows, exact, matches, group_by)
+            _sales_totals(shaped, rows, exact, matches, group_by, margin=margin)
+            if profit:
+                selected = (row[headings[0]] for row in rows if matches(row))
+                if spec.get("by") in ("item", "item_group"):
+                    notes.extend(profit.item_notes(selected, language))
+                else:
+                    notes.extend(profit.header_notes(selected, language))
         if rid == CUSTOMERS:
             listed = shaped["row_count_total"]
-            unconfirmed = sum(r[headings[3]] == _yes(True, et) and matches(r) for r in rows)
+            yes = _yes(True, language)
+            unconfirmed = sum(r[headings[3]] == yes and matches(r) for r in rows)
             none = listed - unconfirmed
-            notes.append((f"Nimekirjas on {listed} {'klient' if listed == 1 else 'klienti'}. "
-                          f"Neist {unconfirmed} kliendil on perioodil kinnitamata arve ja {none} kliendil pole ühtegi arvet.")
-                         if et else
-                         (f"Of the {listed:,} listed, {unconfirmed:,} {'has' if unconfirmed == 1 else 'have'} "
-                          f"an unconfirmed invoice in the period; {none:,} {'has' if none == 1 else 'have'} no invoice at all."))
+            # The original Estonian customer summary prints even large numbers without spaces.
+            counted = partial(plural, language, grouped=language != "et")
+            notes.append(counted("cmp.customers.listed", listed,
+                                 unconfirmed=counted("cmp.customers.unconfirmed", unconfirmed),
+                                 none=counted("cmp.customers.none", none)))
         if not full_table:
             shaped = reports.fit_budget(shaped)
             if "budget_note" in shaped:
                 note = shaped.pop("budget_note")
-                if et:
-                    note = (f"Vastuse pikkus on piiratud {reports.RESULT_CHARS} märgiga. "
-                            f"Näitan {len(shaped['rows'])} rida {shaped['row_count_total']} reast. "
-                            "Summad ja rühmad hõlmavad kõiki filtrile vastavaid ridu.")
+                if language != "en":
+                    total = plural(language, "cmp.budget.total", shaped["row_count_total"])
+                    limit = plural(language, "cmp.budget.limit", reports.RESULT_CHARS)
+                    note = plural(language, "cmp.budget", len(shaped["rows"]), total=total, limit=limit)
                 notes.append(note)
+        if rid in (SALES, PURCHASES) and _previous(spec):
+            negative = (amounts[headings[-3]] < 0 for row, amounts in zip(rows, exact) if matches(row))
+            _negative_note(shaped, headings, negative, language, notes)
         if rows and not shaped["row_count_total"]:
             notes.insert(int("cutoff" in data) + (rid == PURCHASES),
-                         "Filtrile ei vasta ükski rida." if et else "No rows match the filter.")
+                         say(language, "cmp.no_rows"))
         if reader.remaining() <= 0:
-            return _incomplete(reg, len(data.get(reg, [])), None, et, slow=True, pages=reader.pages,
-                               advice=_in_time(rid, spec, et))
-        shaped.update(id=rid, spec=spec, title=doc["title"]["et" if et else "en"],
+            return _incomplete(reg, len(data.get(reg, [])), None, language, slow=True, pages=reader.pages,
+                               advice=_in_time(rid, spec, language))
+        shaped.update(id=rid, spec=spec, title=say(language, _TITLES[rid]),
                       header=headings, notes=notes, empty=not shaped["row_count_total"])
-        return reports.table_answer(shaped, max_rows, full_table=full_table, et=et)
+        answer = reports.table_answer(shaped, max_rows, full_table=full_table, language=language)
+        if profit and report_offered:
+            if note := _fifo_note(report_offered, session, spec, language):
+                notes.append(note)
+        return answer
     except reports.SpecError as exc:
         return {"error": "bad_spec", "id": rid, "why": str(exc)}
     finally:
@@ -598,21 +807,16 @@ def _quantities(data, per_warehouse=False):
     return totals
 
 
-def _yes(value, et):
-    return ("jah" if value else "ei") if et else ("yes" if value else "no")
+def _yes(value, language):
+    return say(language, "cmp.yes" if value else "cmp.no")
 
 
-def _count(n, word, plural=None):
-    return f"{n} {word if n == 1 else plural or word + 's'}"
-
-
-def _stock(data, code, et):
+def _stock(data, code, language):
     sold = {line["ArtCode"] for invoice in data["IVVc"] for line in invoice
             if line.get("ArtCode") and line.get("OKFlag") == "1" and line.get("Invalid") != "1"
             and line.get("InvType") != "3" and Decimal(line.get("Quant", 0)) > 0}
     items = _index(data["INVc"])
-    headings = (["Artikkel", "Nimetus", "Ühik", "Laoseis", "Väärtus", "Suletud"] if et else
-                ["Item", "Name", "Unit", "In stock", "Value", "Closed"])
+    headings = _headings(STOCK, language)
     notes, stock, unknown = [], [], 0
     for item, qty in _quantities(data).items():
         card = items.get(item, {})
@@ -625,29 +829,21 @@ def _stock(data, code, et):
     if all(row[4] is None for row in stock if row[3] > 0):
         headings.pop(4)
         stock = [row[:4] for row in stock]
-        notes.append("Laoseisu aruannet ei saanud kasutada. Näitan koguseid ilma laoväärtuseta." if et else
-                     "The Stock List was unavailable. Only quantities are shown, without stock value.")
+        notes.append(say(language, "cmp.stock.unavailable"))
     elif unknown:
-        notes.append(f"Laoväärtust ei õnnestunud kindlaks teha: {unknown}. Need artiklid on kogusummast väljas." if et else
-                     f"The value of {_count(unknown, 'item')} is unknown and not in the total.")
-    rows = [dict(zip(headings, (*row, _yes(items.get(row[0], {}).get("Terminated") == "1", et))))
+        notes.append(plural(language, "cmp.stock.unknown", unknown))
+    rows = [dict(zip(headings, (*row, _yes(items.get(row[0], {}).get("Terminated") == "1", language))))
             for row in stock if row[0] and row[3] > 0 and row[0] not in sold]
     negative = sum(1 for row in stock if row[0] and row[3] < 0)
     sales = sum(1 for row in stock if row[3] > 0 and row[0] in sold)
     if not rows:
-        notes.insert(0, "Laos ei ole ühtegi artiklit, mida sel perioodil ei müüdud." if et else
-                     "No item with positive stock was unsold in the period.")
-    current = "Laoseis ja laoväärtus praeguse seisuga." if et else "Stock and value as of now."
+        notes.insert(0, say(language, "cmp.stock.empty"))
+    current = say(language, "cmp.stock.current")
     if currency := data.get("currency"):
-        current += f" Baasvaluuta on {currency}." if et else f" The base currency is {currency}."
+        current += " " + say(language, "cmp.stock.currency", currency=currency)
     notes.append(current)
-    notes.append((f"Arvestasin ka suletud artikleid. Negatiivse laoseisuga artikleid jäi välja {negative}, "
-                  f"müüdud artikleid {sales}. Artikkel läks müüduna arvesse, kui selle kogus oli perioodi "
-                  "kinnitatud ja tühistamata arvel positiivne. Kreeditarve ei ole müük ega tühista tehtud müüki.") if et else
-                 (f"Closed items are included. Excluded {_count(negative, 'item')} with negative stock "
-                  f"and {_count(sales, 'sold item')}. "
-                  "A positive quantity on a confirmed, valid invoice in the period counts as a sale. "
-                  "A credit note is not a sale and does not undo one."))
+    excluded = plural(language, "cmp.stock.excluded", negative, sold=plural(language, "cmp.stock.sold", sales))
+    notes.append(excluded + " " + say(language, "cmp.stock.sale"))
     return headings, rows, notes
 
 
@@ -655,7 +851,22 @@ def _printed(value):
     return float(round(value, 2)) if isinstance(value, Decimal) else value
 
 
-def _sales_totals(shaped, rows, exact, matches, group_by):
+def _margin(profit, net):
+    return profit * 100 / net if net > 0 else ""
+
+
+def _changes(total, prior):
+    change = total - prior
+    return change, change * 100 / prior if prior > 0 else ""
+
+
+def _negative_note(shaped, headings, negative, language, notes):
+    rows = shaped["rows"]
+    if rows and headings[-1] in rows[0] and any(islice(negative, len(rows))):
+        notes.append(say(language, "cmp.month.negative"))
+
+
+def _sales_totals(shaped, rows, exact, matches, group_by, *, margin=None):
     """Filter on printed cells, but add the unrounded amounts even for a short page or Excel."""
     totals = Counter()
     groups = defaultdict(Counter)
@@ -668,9 +879,16 @@ def _sales_totals(shaped, rows, exact, matches, group_by):
                 totals[key] += value
                 if group_by:
                     groups[row[group_by]][key] += value
-    shaped["totals"].update({k: _printed(v) for k, v in totals.items()})
+
+    def update(target, amounts):
+        target.update({k: _printed(v) for k, v in amounts.items()})
+        if margin:
+            net, profit, percent = margin
+            target[percent] = _printed(_margin(amounts[profit], amounts[net]))
+
+    update(shaped["totals"], totals)
     for group in shaped["groups"]:
-        group["sums"].update({k: _printed(v) for k, v in groups[group["key"]].items()})
+        update(group["sums"], groups[group["key"]])
 
 
 def _line_net(row, rates):
@@ -696,12 +914,12 @@ def _shares(shares, total, *, purchases=False):
     return shares
 
 
-def _sale_amount(invoice, rates, currency):
+def _sale_amount(invoice, rates, currency, *, header_only=False):
     net = records._net_sum1(invoice)
     if records._other_currency(net, currency):
         net = records._in_base_currency(net, currency)
     amount = Decimal(net.get("Sum1", 0))
-    if "matrix" not in invoice:
+    if header_only or "matrix" not in invoice:
         return amount, None
     lines = invoice["matrix"]
     head = lines[0]
@@ -712,7 +930,7 @@ def _sale_amount(invoice, rates, currency):
     return amount, _shares(shares, amount)
 
 
-def _purchase_amount(invoice, by, base, omitted):
+def _purchase_amount(invoice, by, base, omitted, *, require_rate=False):
     rows = []
     for row in invoice["matrix"]:
         if row.get("ovst", "") not in ("", "0") or row.get("stp") == "6":
@@ -723,11 +941,11 @@ def _purchase_amount(invoice, by, base, omitted):
         rows.append((row, Decimal(row.get("Sum", 0))))
 
     to_rate = from_rate = Decimal(1)
-    if invoice.get("CurncyCode", "") not in ("", base):
+    if invoice.get("CurncyCode", "") not in ("", base):      # blank is the base currency, also when its code is unknown
         to_rate = Decimal(invoice.get("ToRateB1") or 0)
         from_rate = Decimal(invoice.get("FrRate") or 0)
         if not to_rate or not from_rate:
-            if base:
+            if base or require_rate:
                 omitted["rates"] += 1
                 return None, []
             to_rate = from_rate = Decimal(1)
@@ -745,11 +963,103 @@ def _purchase_amount(invoice, by, base, omitted):
     return amount, _shares(shares, amount, purchases=True)
 
 
-def _sales_values(data, by, code, items, et, *, register, date_field, key_field, count, amount_for):
-    no_item = "(artiklita)" if et else "(no item)"
-    none = "(puudub)" if et else "(none)"
+def _fifo_note(report_offered, session, spec, language):
+    try:
+        if not report_offered("SL/gp-invoices", session):
+            return
+    except control.Stopped:
+        raise
+    except (OSError, erp.HTTPException, erp.ErpError, RuntimeError):
+        return  # An optional report check must not discard a completed comparison.
+    start, end = (date.fromisoformat(spec[k]) for k in _PERIOD)
+    first_end = min(end, start.replace(day=monthrange(start.year, start.month)[1]))
+    return say(language, "cmp.gp.fifo", start=start, end=end, first_end=first_end)
+
+
+class _GrossProfit:
+    """Keep cost warnings by output month or code until the caller's filter has been applied."""
+
+    def __init__(self):
+        self.unchecked = set()
+        self.counted = False
+        self.currency = ""
+        self.details = defaultdict(Counter)
+        self.unconfirmed_net = Decimal(0)
+
+    def unconfirmed(self, invoices, count, amount_for):
+        # A draft can also fail the invoice type rule. Apply every rule except confirmation.
+        drafts = (row for row in invoices if row.get("OKFlag") != "1")
+        valid, _, _, _ = records.apply_count_rule(drafts, count, {"OKFlag": []})
+        self.unconfirmed_net = sum((amount_for(row, header_only=True)[0] for row in valid), Decimal(0))
+        return len(valid)
+
+    def parts(self, invoice, shares):
+        self.counted = True
+        if invoice.get("TotGP"):
+            self.unchecked.discard("TotGP")
+        # Both profit fields are stored in base currency. Sign the original decimals once.
+        sign = -1 if invoice.get("InvType") == "3" else 1
+        if "matrix" not in invoice:
+            key, net = shares[0]
+            yield key, net, sign * Decimal(invoice.get("TotGP") or 0), False, False
+            return
+
+        lines = invoice["matrix"]
+        mothers = {r["MotherArtCode"] for r in lines if r.get("MotherArtCode")}
+        amounts = iter(shares)
+        for row in lines:
+            code = row.get("ArtCode", "")
+            # _sale_amount creates one share per Sum, in order, then any freight residual.
+            if row.get("Sum"):
+                _, net = next(amounts)
+            elif row.get("rowGP"):
+                net = Decimal(0)
+            else:
+                continue
+            if row.get("rowGP"):
+                self.unchecked.discard("rowGP")
+            split = row.get("stp") == "32" or bool(row.get("MotherArtCode")) or code in mothers
+            missing = bool(code and net and not split and not Decimal(row.get("BasePrice") or 0))
+            yield code, net, sign * Decimal(row.get("rowGP") or 0), split, missing
+        for code, net in amounts:
+            yield code, net, Decimal(0), False, False
+
+    def cost_summary(self, selected):
+        summary = Counter()
+        for key in selected:
+            summary.update(self.details.get(key, {}))
+        net = f'{summary["net"]:.2f} {self.currency}'.rstrip()
+        return summary, net
+
+    def item_notes(self, selected, language):
+        summary, net = self.cost_summary(selected)
+        yield plural(language, "cmp.gp.missing", summary["missing"], net=net)
+        if summary["split"]:
+            yield say(language, "cmp.gp.split")
+
+    def header_notes(self, selected, language):
+        summary, net = self.cost_summary(selected)
+        missing, total = summary["missing"], summary["positive"]
+        if not missing:
+            return
+        if total == 1:
+            yield say(language, "cmp.gp.no_cost.single", net=net)
+        else:
+            yield plural(language, "cmp.gp.no_cost", missing, total=total, net=net)
+        if missing == total:
+            yield say(language, "cmp.gp.all_no_cost")
+
+
+def _sales_values(data, by, code, items, language, *, register, date_field, key_field, count, amount_for,
+                  profit=None):
+    no_item = say(language, "cmp.no_item")
+    none = say(language, "cmp.none")
     values = defaultdict(Counter)
     shared = False
+    if profit:
+        # apply_count_rule signs a header copy only. Keep both profit fields raw for parts().
+        count = dict(count, negative_fields=[f for f in count.get("negative_fields") or []
+                                             if f not in ("TotGP", "rowGP")])
     for source in (register, "prior"):
         invoices = data.get(source, [])
         if register == "VIVc" or by in ("item", "item_group"):
@@ -757,6 +1067,8 @@ def _sales_values(data, by, code, items, et, *, register, date_field, key_field,
         kept, _, _, counts = records.apply_count_rule(invoices, count, {})
         if source == register:
             unconfirmed = counts["left_out"].get("unconfirmed", 0)
+            if profit and unconfirmed:
+                unconfirmed = profit.unconfirmed(invoices, count, amount_for)
         for invoice in kept:
             amount, parts = amount_for(invoice)
             if amount is None:
@@ -766,7 +1078,10 @@ def _sales_values(data, by, code, items, et, *, register, date_field, key_field,
                 month = f"{int(month[:4]) + 1:04}" + month[4:]
             if parts is None:
                 parts = [(month if by == "month" else invoice.get(key_field, ""), amount)]
-            for key, value in parts:
+            if profit:
+                parts = profit.parts(invoice, parts)
+            for part in parts:
+                key, value = part[:2]
                 if by == "item_group" and key:
                     key = items.get(key, {}).get("Group", "")
                 elif by in ("item", "item_group") and not key:
@@ -777,13 +1092,33 @@ def _sales_values(data, by, code, items, et, *, register, date_field, key_field,
                 if code and code != key and code not in people:
                     continue
                 shared |= len(people) > 1
-                values[key or none]["prior" if source == "prior" else month] += value
+                # Filter on the original code before combining this salesperson's individual and shared sales.
+                output_key = month if profit and code else key or none
+                bucket = values[output_key]
+                bucket["prior" if source == "prior" else month] += value
+                if profit:
+                    stored, split, missing = part[2:]
+                    bucket["prior_profit" if source == "prior" else "profit"] += stored
+                    if split:
+                        profit.details[output_key]["split"] += 1
+                    if source == register and "matrix" not in invoice:
+                        costs = profit.details[output_key]
+                        has_cost = round(stored, 2) != round(value, 2)
+                        costs["costed"] += has_cost
+                        if value > 0:
+                            costs["positive"] += 1
+                            missing = not has_cost
+                        elif value < 0:
+                            costs["credits"] += 1
+                    if missing and source == register:
+                        profit.details[output_key]["missing"] += 1
+                        profit.details[output_key]["net"] += value
     return values, unconfirmed, shared
 
 
-def _sales(data, spec, et, rid):
+def _sales(data, spec, language, rid, *, profit=None):
     by = spec.get("by", "month")
-    monthly = by == "month"
+    monthly = _month_rows(rid, spec)
     code = _code(spec)
     start, end = (date.fromisoformat(spec[k]) for k in _PERIOD)
     months = []
@@ -795,9 +1130,8 @@ def _sales(data, spec, et, rid):
     if rid == PURCHASES:
         omitted = Counter()
         values, unconfirmed, shared = _sales_values(
-            data, by, code, items, et, register="VIVc", date_field="TransDate", key_field="VECode",
+            data, by, code, items, language, register="VIVc", date_field="TransDate", key_field="VECode",
             count=_PURCHASE_COUNT, amount_for=partial(_purchase_amount, by=by, base=base, omitted=omitted))
-        title = "Ostud" if et else "Purchases"
     else:
         rates = defaultdict(list)
         for rate in data.get("VATCodeBlock", []):
@@ -805,27 +1139,22 @@ def _sales(data, spec, et, rid):
                 rates[rate["VATCode"]].append(rate)
         entry = records.load("IVVc") or {}
         values, unconfirmed, shared = _sales_values(
-            data, by, code, items, et, register="IVVc", date_field="InvDate",
+            data, by, code, items, language, register="IVVc", date_field="InvDate",
             key_field="SalesMan" if by == "salesperson" else "CustCode", count=entry.get("count_rule") or _COUNT,
-            amount_for=partial(_sale_amount, rates=rates, currency=entry.get("currency_rule") or _CURRENCY))
-        title = "Müük" if et else "Sales"
+            amount_for=partial(_sale_amount, rates=rates, currency=entry.get("currency_rule") or _CURRENCY),
+            profit=profit)
     if by == "account":
         cards = _index(data["AccVc"], "AccNumber")
     elif by in ("customer", "supplier"):
         cards = _index(data["CUVc"])
     else:
         cards = items if by == "item" else _index(data.get("ITVc", []))
-    if monthly:
-        headings = ["Kuu" if et else "Month", title]
-        keys = [m for m in months if not code or m == code]
-        previous = "Sama kuu eelmisel aastal" if et else "Same month last year"
+    headings = _headings(rid, language, monthly=monthly, previous=_previous(spec), months=months)
+    keys = [m for m in months if by != "month" or not code or m == code] if monthly else sorted(values)
+    if profit:
+        total_column = say(language, "cmp.column.profit")
     else:
-        headings = (["Kood", "Nimetus", *months, "Kokku"] if et else ["Code", "Name", *months, "Total"])
-        keys = sorted(values)
-        previous = "Sama periood eelmisel aastal" if et else "Same period last year"
-    total_column = headings[-1]
-    if _previous(spec):
-        headings += [previous, "Muutus", "Muutus %"] if et else [previous, "Change", "Change %"]
+        total_column = headings[-4] if _previous(spec) else headings[-1]  # before the three comparison columns
     rows = []
     for key in keys:
         sales = values.get(key, Counter())
@@ -833,76 +1162,65 @@ def _sales(data, spec, et, rid):
         cells = [key]
         if not monthly:
             cells.append(cards.get(key, {}).get("Comment" if by in ("item_group", "account") else "Name", ""))
-            cells.extend(sales[m] for m in months)
+            if not profit:
+                cells.extend(sales[m] for m in months)
         cells.append(total)
-        if _previous(spec):
+        if profit:
+            gross = sales["profit"]
+            cells.extend([total - gross, gross, _margin(gross, total)])
+            if _previous(spec):
+                last = sales["prior_profit"]
+                cells.extend([last, _margin(last, sales["prior"]), gross - last])
+        elif _previous(spec):
             prior = sales["prior"]
-            change = total - prior
-            cells.extend([prior, change, change * 100 / prior if prior else ""])
+            cells.extend([prior, *_changes(total, prior)])
         rows.append(dict(zip(headings, cells)))
     if not monthly:
         rows.sort(key=lambda row: -row[total_column])
-    notes = _purchase_notes(et, base, monthly, unconfirmed, omitted) if rid == PURCHASES else []
+    notes = _purchase_notes(language, base, monthly, unconfirmed, omitted) if rid == PURCHASES else []
+    prefix = "cmp.purchases." if rid == PURCHASES else "cmp.sales."
     if "cutoff" in data:
-        cutoff = data["cutoff"]
-        notes.insert(int(rid == PURCHASES),
-                     f"Periood kestab veel. Eelmise aasta {title.lower()} on arvestatud kuni {cutoff}." if et else
-                     f"The period is unfinished. Last year's {title.lower()} are included only through {cutoff}.")
+        notes.insert(int(rid == PURCHASES), say(language, prefix + "cutoff", cutoff=data["cutoff"]))
     if not values or not rows:
-        selection = "vastavaid oste" if rid == PURCHASES else "vastavat müüki"
-        notes.append(f"Valikule {selection} ei olnud." if et else f"No {title.lower()} matched the selection.")
+        notes.append(say(language, prefix + "empty"))
     if rid == PURCHASES:
         return headings, rows, notes, total_column
     label = f" ({base})" if base else ""
-    notes.append((f"Müük on käibemaksuta baasvaluutas{label}. Arvestasin arve kuupäeva järgi kinnitatud ja "
-                  f"tühistamata müügiarveid ning sularahaarveid. Lahutasin kreeditarved. "
-                  f"Kinnitamata arveid jäi perioodil välja {unconfirmed}.") if et else
-                 (f"Sales exclude VAT and use the base currency{label}. Counted confirmed, valid invoices and cash "
-                  f"notes by invoice date. Credit notes were subtracted. "
-                  f"Left out {_count(unconfirmed, 'unconfirmed invoice')} in the period."))
+    if profit:
+        net = f"{profit.unconfirmed_net:.2f} {base}".rstrip()
+        summary = plural(language, "cmp.gp.summary", unconfirmed, net=net)
+    else:
+        summary = plural(language, "cmp.sales.summary", unconfirmed)
+    notes.append(say(language, "cmp.sales.basis", label=label) + " " + summary)
     if shared:
-        notes.append("Mitme müügimehe ühine müük on eraldi real." if et else
-                     "A shared sale appears on a separate line with all its salesperson codes.")
+        notes.append(say(language, "cmp.gp.shared" if profit and code else "cmp.sales.shared"))
+    if profit:
+        profit.currency = base
+        notes.extend([say(language, "cmp.gp.basis"), say(language, "cmp.gp.cost")])
     return headings, rows, notes, total_column
 
 
-def _purchase_notes(et, base, monthly, unconfirmed, omitted):
-    if base:
-        currency = f"Summad on baasvaluutas ({base})." if et else f"Amounts are in the base currency ({base})."
-    else:
-        currency = "Baasvaluuta on teadmata." if et else "The base currency is unknown."
-    notes = [(f"Ostud on käibemaksuta. {currency} Arvestasin kinnitatud ja tühistamata ostuarveid "
-              f"kande kuupäeva järgi. Lahutasin kreeditarved. Kinnitamata arveid jäi perioodil välja {unconfirmed}.")
-             if et else
-             (f"Purchases exclude VAT. {currency} Counted confirmed, valid purchase invoices by transaction date. "
-              f"Credit notes were subtracted. Left out {_count(unconfirmed, 'unconfirmed invoice')} in the period.")]
+def _purchase_notes(language, base, monthly, unconfirmed, omitted, *, require_rate=False):
+    currency = say(language, "cmp.purchases.currency", base=base) if base else say(language, "cmp.purchases.unknown")
+    notes = [say(language, "cmp.purchases.basis", currency=currency) + " " +
+             plural(language, "cmp.purchases.summary", unconfirmed)]
     if monthly:
-        notes.append("Välja jäi saabunud kaup, mille kohta pole veel arvet, ja kulud, millel pole ostuarvet." if et else
-                     "Goods received but not yet invoiced, and costs without a purchase invoice, are excluded.")
-    if not base:
-        notes.append("Kui arvel oli valuuta ja kurss, teisendasin summa. Kursita summad jäid muutmata." if et else
-                     "Converted amounts with a currency and a rate. Kept amounts without a rate as they were.")
+        notes.append(say(language, "cmp.purchases.excluded"))
+    if not base and not require_rate:
+        notes.append(say(language, "cmp.purchases.rates"))
     if n := omitted["rates"]:
-        notes.append(f"Puuduva valuutakursi tõttu jäi välja {n} {'arve' if n == 1 else 'arvet'}." if et else
-                     f"Left out {_count(n, 'invoice')} with a missing exchange rate.")
+        notes.append(plural(language, "cmp.purchases.missing", n))
     if n := omitted["rows"]:
-        notes.append(f"Jätsin välja {n} muud tüüpi rida." if et else
-                     f"Left out {_count(n, 'row')} of other types.")
+        notes.append(plural(language, "cmp.purchases.other", n))
     return notes
 
 
-def _orders(data, code, et, warehouse=""):
-    headings = (["Artikkel", "Nimetus", "Tarnida", "Sellest kinnitamata", "Laoseis", "Puudu",
-                 "Ostutellimustel", "Sellest kinnitamata ostutellimustel", "Osta", "Puudujäägiga tellimused"] if et else
-                ["Item", "Name", "To deliver", "of it unconfirmed", "In stock", "Short now",
-                 "On purchase orders", "of it on unconfirmed purchase orders", "To buy", "Orders short"])
+def _orders(data, code, language, warehouse=""):
     split = "MainStockBlock" in data
+    headings = _headings(ORDERS, language, split=split)
     main = next((r["MainStock"] for r in data.get("MainStockBlock", []) if r.get("MainStock")), "")
     fallback = Counter()
-    none = "(puudub)" if et else "(none)"
-    if split:
-        headings.insert(2, "Ladu" if et else "Warehouse")
-        headings.insert(-2, _FREE[et])
+    none = say(language, "cmp.none")
     items = _index(data["INVc"])
     available = _quantities(data, split)
     demand = defaultdict(Counter)
@@ -968,7 +1286,7 @@ def _orders(data, code, et, warehouse=""):
                 missed.append(str(date_number[1]))
         numbers = ", ".join(missed[:SHOWN])
         if len(missed) > SHOWN:
-            numbers += (f" ja veel {len(missed) - SHOWN}" if et else f" and {len(missed) - SHOWN} more")
+            numbers = plural(language, "cmp.orders.more", len(missed) - SHOWN, numbers=numbers)
         cells = [item, items[item].get("Name", ""), float(total), float(unconfirmed[key]),
                  float(stock), float(short), float(incoming[key]), float(planned[key]),
                  float(max(0, short - incoming[key])), numbers]
@@ -977,49 +1295,27 @@ def _orders(data, code, et, warehouse=""):
             cells.insert(-2, float(free[item] - max(0, available[key] - total)))
         rows.append(dict(zip(headings, cells)))
     checked = (len({item for item, _ in demand}) if split else len(demand)) + len(excluded)
-    notes = [(f"Kontrollisin {checked} artiklit {len(orders)} avatud müügitellimusel." if et else
-              f"Checked {_count(checked, 'item')} on {_count(len(orders), 'open sales order')}.")]
-    if not rows and warehouse:
-        which = (f" artikli {code} osas" if et else f" of item {code}") if code else ""
-        notes[0] = (f"Laos {warehouse} ei ole ühelgi avatud müügitellimusel{which} puudujääki. " if et else
-                    f"No open order is short{which} in warehouse {warehouse}. ") + notes[0]
-    elif not rows:
-        notes[0] = ((f"Artiklit {code} on kõigi avatud müügitellimuste jaoks piisavalt. " if code else
-                     "Ühelgi avatud müügitellimusel ei ole puudujääki. ") if et else
-                    (f"No open order is short of item {code}. " if code else "No open order is short. ")) + notes[0]
-    unit = "item and warehouse combination" if split else "item"
-    enough = (f"Piisava laoseisu tõttu jäi välja {covered} rida. " if split else
-              f"Piisava laoseisuga artikleid jäi välja {covered}. ")
-    notes.append((enough +
-                  f"Lisaks jäi välja {len(excluded)} artiklit, mis ei ole laoartiklid. "
-                  "Arvestasin ka kinnitamata müügitellimusi. Kaup läheb esmalt vanimale tellimusele. "
-                  "Ostuvajadusest lahutasin avatud ostutellimuste saabumata kogused.") if et else
-                 (f"Left out {_count(covered, unit)} with enough stock and {_count(len(excluded), 'non-stocked item')}. "
-                  "Unconfirmed sales orders count. Stock goes to the oldest order first. "
-                  "To buy excludes quantities still due on open purchase orders."))
-    if split:
-        sales, purchases = fallback["ORVc"], fallback["POVc"]
-        if main:
-            notes.append(f"Kui tellimusel ja real ladu puudus, kasutasin pealadu {main}. Selliseid ridu oli "
-                         f"müügitellimustel {sales} ja ostutellimustel {purchases}." if et else
-                         f"Assigned {_count(sales, 'sales order line')} and {_count(purchases, 'purchase order line')} "
-                         f"without a warehouse to main warehouse {main}.")
+    notes = [plural(language, "cmp.orders.checked", checked, orders=plural(language, "cmp.orders.open", len(orders)))]
+    if not rows:
+        if warehouse:
+            key = "cmp.orders.covered_both" if code else "cmp.orders.covered_warehouse"
         else:
-            notes.append(f"Pealadu on määramata. Laota ridu on müügitellimustel {sales} ja ostutellimustel "
-                         f"{purchases}. Nende laoseis on 0." if et else
-                         f"No main warehouse is set. {_count(sales, 'sales order line')} and "
-                         f"{_count(purchases, 'purchase order line')} have no warehouse. Counted zero stock for them.")
-        notes.append(("Puudujäägi katmiseks võib piisata kauba toomisest teisest laost. " if et else
-                      "A stock move from another warehouse may cover the shortage. ") + _NO_SUM[et])
+            key = "cmp.orders.covered_item" if code else "cmp.orders.covered"
+        notes[0] = say(language, key, warehouse=warehouse, code=code) + " " + notes[0]
+    enough = plural(language, "cmp.orders.enough_split" if split else "cmp.orders.enough", covered,
+                    excluded=plural(language, "cmp.orders.excluded", len(excluded)))
+    notes.append(enough + " " + say(language, "cmp.orders.priority"))
+    if split:
+        notes.append(plural(language, "cmp.orders.main" if main else "cmp.orders.no_main", fallback["ORVc"],
+                            purchases=plural(language, "cmp.orders.purchase_lines", fallback["POVc"]), main=main))
+        notes.append(say(language, "cmp.orders.move") + " " + say(language, "cmp.orders.no_sum"))
     if varieties:
-        notes.append("Tellimusel on teisendiga artikkel. Laoseis hõlmab kõiki artikli teisendeid." if et else
-                     "Some order lines specify a variety. Stock combines all varieties of each item.")
+        notes.append(say(language, "cmp.orders.varieties"))
     return headings, rows, notes
 
 
-def _prices(data, code, et):
-    headings = (["Hinnakiri", "Artikkel", "Nimetus", "Klient", "Hind", "Omahind", "Vahe", "Hind sisaldab käibemaksu"] if et else
-                ["Price list", "Item", "Name", "Customer", "Price", "Cost price", "Difference", "Price includes VAT"])
+def _prices(data, code, language):
+    headings = _headings(PRICES, language)
     lists = _index(data["PLDefVc"])
     items = _index(data["INVc"])
     today = date.today().isoformat()
@@ -1050,45 +1346,30 @@ def _prices(data, code, et):
             skipped["cost"] += 1
         elif price < cost:
             rows.append(dict(zip(headings, (name, row["ArtCode"], item.get("Name", ""), row.get("CustCode", ""),
-                                            float(price), float(cost), float(cost - price), _yes(taxed, et)))))
+                                            float(price), float(cost), float(cost - price), _yes(taxed, language)))))
         elif taxed:
             vat[name] += 1          # below cost with VAT is certain, above it is not
         else:
             skipped["higher"] += 1
     rows.sort(key=lambda row: -row[headings[6]])
-    left_out = [(skipped[key], text) for key, text in (
-        ("higher", "hind on omahinnaga võrdne või kõrgem" if et else "at or above cost"),
-        ("zero", "hind puudub, on null või negatiivne" if et else "without a price above zero"),
-        ("cost", "artiklil puudub omahind" if et else "whose item has no cost price"),
-        ("inactive", "hinnakiri on aegunud või pole veel jõustunud" if et else "from lists that ended or have not started"),
-        ("unknown", "hinnakirja ei ole olemas" if et else "from unknown price lists")) if skipped[key]]
-    notes = ["Võrdlesin hindu, ka kliendipõhiseid, artiklikaardi omahinnaga." if et else
-             "Compared prices, including customer prices, with the cost price on the item card."]
+    left_out = [plural(language, "cmp.prices." + key, skipped[key])
+                for key in ("higher", "zero", "cost", "inactive", "unknown") if skipped[key]]
+    notes = [say(language, "cmp.prices.basis")]
     if left_out:
-        notes.append(("Välja jäänud hinnaread: " if et else "Price rows left out: ")
-                     + "; ".join(f"{n} ({text})" if et else f"{n} {text}" for n, text in left_out) + ".")
+        reasons = say(language, "cmp.prices.separator").join(left_out)
+        notes.append(say(language, "cmp.prices.excluded", reasons=reasons))
     if vat:
-        n, names = vat.total(), ", ".join(sorted(vat))
-        notes.append(f"Käibemaksuga hindu, mis ei ole sellisena alla omahinna, kuid käibemaksuta võivad olla: {n} ({names})."
-                     if et else f"{_count(n, 'price')} with VAT {'is' if n == 1 else 'are'} not below cost as "
-                     f"{'it stands' if n == 1 else 'they stand'}, but may be without VAT ({names}).")
+        notes.append(plural(language, "cmp.prices.vat", vat.total(), names=", ".join(sorted(vat))))
     if currency:
-        names = ", ".join(sorted(currency))
-        known = data.get("currency")
-        notes.append((f"Jätsin välja {currency.total()} rida muus valuutas ({names})." if known else
-                      f"Baasvaluutat ei õnnestunud lugeda. Jätsin välja {currency.total()} rida, mille hinnakirjal on valuuta ({names}).")
-                     if et else
-                     (f"Excluded {_count(currency.total(), 'row')} in another currency ({names})." if known else
-                      f"Could not read the base currency. Excluded {_count(currency.total(), 'row')} from lists "
-                      f"with a currency ({names})."))
+        key = "cmp.prices.foreign" if data.get("currency") else "cmp.prices.no_base"
+        notes.append(plural(language, key, currency.total(), names=", ".join(sorted(currency))))
     if not rows:
-        notes.insert(0, "Ükski võrreldav hind ei ole alla omahinna." if et else "No comparable price is below cost.")
+        notes.insert(0, say(language, "cmp.prices.empty"))
     return headings, rows, notes
 
 
-def _customers(data, code, et):
-    headings = (["Klient", "Nimi", "Loodud", "Kinnitamata arve"] if et else
-                ["Customer", "Name", "Created", "Unconfirmed invoice"])
+def _customers(data, code, language):
+    headings = _headings(CUSTOMERS, language)
     confirmed, unconfirmed = set(), set()
     for row in data["IVVc"]:
         if row.get("CustCode") and row.get("Invalid") != "1":
@@ -1097,19 +1378,15 @@ def _customers(data, code, et):
     customers = [r for r in data["CUVc"] if r.get("Code") and r.get("CUType") == "1" and r.get("Closed") != "1"]
     remaining = [r for r in customers if r["Code"] not in confirmed]
     rows = [dict(zip(headings, (r["Code"], r.get("Name", ""), r.get("DateCreated", ""),
-                                _yes(r["Code"] in unconfirmed, et)))) for r in remaining if r["Code"] not in active]
+                                _yes(r["Code"] in unconfirmed, language)))) for r in remaining if r["Code"] not in active]
     excluded = len(customers) - len(remaining)
-    notes = [(f"Kontrollisin {len(customers)} aktiivset klienti. Perioodil oli {excluded} kliendil kinnitatud ja "
-              "tühistamata arve.") if et else
-             (f"Checked {_count(len(customers), 'active customer')}. Excluded {excluded} with a confirmed, valid invoice "
-              "in the period.")]
+    notes = [plural(language, "cmp.customers.checked", len(customers)) + " " +
+             plural(language, "cmp.customers.confirmed", excluded)]
     if "ActVc" in data:
         blank = sum(not r.get("CUCode") for r in data["ActVc"])
         removed = len(remaining) - len(rows)
-        notes.append(f"Jätsin välja {removed} klienti, kellel oli perioodil tegevus. Kliendikoodita tegevusi oli {blank}."
-                     if et else f"Excluded {_count(removed, 'customer')} with activities in the period. "
-                     f"{_count(blank, 'activity', 'activities')} had no customer code.")
+        notes.append(plural(language, "cmp.customers.removed", removed) + " " +
+                     plural(language, "cmp.customers.blank", blank))
     if not rows:
-        notes.insert(0, "Ükski aktiivne klient ei vasta tingimustele." if et else
-                     "No active customer meets the conditions.")
+        notes.insert(0, say(language, "cmp.customers.empty"))
     return headings, rows, notes

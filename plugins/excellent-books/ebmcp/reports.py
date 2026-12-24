@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import types
+from contextvars import ContextVar
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -21,6 +22,10 @@ from typing import Optional
 from xml.etree import ElementTree
 
 from . import config, control, dates, erp_fields, privacy, register_fields, remote_catalog
+
+
+# A comparison with optional reports must distinguish a session stop from a report refusal.
+propagate_stops = ContextVar("propagate_stops", default=False)
 
 
 class SpecError(ValueError):
@@ -921,7 +926,7 @@ def _prepare_comparison(text):
     return matches
 
 
-def table_answer(answer, max_rows, *, full_table=False, et=False):
+def table_answer(answer, max_rows, *, full_table=False, language="en"):
     """Keep the summary visible even when the client cuts the end of the JSON."""
     groups = answer.get("groups")
     if groups and not full_table:
@@ -931,8 +936,9 @@ def table_answer(answer, max_rows, *, full_table=False, et=False):
         answer["groups"] = shown
         if len(shown) < total:
             answer["truncated"] = True
-            answer["notes"].append(f"Näitan {len(shown)} rühma {total} rühmast." if et else
-                                   f"Showing {len(shown)} of {total} groups. Narrow the selection to see more.")
+            from .comparison_texts import plural
+            answer["notes"].append(plural(language, "cmp.groups", len(shown),
+                                          total=plural(language, "cmp.groups.total", total)))
     for key in ("rows", "groups"):
         if key in answer:
             answer[key] = answer.pop(key)
@@ -1177,6 +1183,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     except SpecError as exc:
         return {"error": "bad_spec", "id": doc.get("id"), "why": str(exc)}
     except control.Stopped as exc:          # before the broad handler: a stop is its own answer
+        if propagate_stops.get():
+            raise
         return dict(exc.refusal)
     except (OSError, ErpError, HTTPException) as exc:
         if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError)):
@@ -1314,6 +1322,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         return {"error": "report_error", "id": doc.get("id"), "why": why}
     except control.Stopped as exc:
         # The report request can stop during re-login after its first attempt.
+        if propagate_stops.get():
+            raise
         if seen is not None and probe_field is None:
             seen["sending"] = False
         return dict(exc.refusal)

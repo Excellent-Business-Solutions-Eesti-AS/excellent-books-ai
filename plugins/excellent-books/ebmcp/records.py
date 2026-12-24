@@ -412,7 +412,7 @@ def _balance_date(span: str):
     return end if _DATE.match(end) else None
 
 
-def _balance_report(report_id: str, session=None) -> dict:
+def _balance_report(report_id: str, session=None, hr_gate=None) -> dict:
     """The catalogue entry of the report a block's balances come from, or the refusal: the same
     gate as run_report (with the session: what this sign-in may run), because a fetched
     catalogue decides what the entry says."""
@@ -420,29 +420,29 @@ def _balance_report(report_id: str, session=None) -> dict:
     if doc is None:
         return {"error": "unknown_report", "id": report_id,
                 "why": "the catalogue has no %s, so the balances cannot be read." % report_id}
-    return reports.gate(doc, session) or doc
+    return (hr_gate and hr_gate(doc=doc)) or reports.gate(doc, session) or doc
 
 
-def _balance_source(balances: dict, session) -> tuple:
+def _balance_source(balances: dict, session, hr_gate=None) -> tuple:
     """(entry or refusal, report id, extra spec, the report that was refused or None).
 
     The entry may name a second report (`fallback`: report + spec) for a sign-in the first does
     not run on: over MyStandard the Trial Balance restarts Books before 1381, and the Balance Sheet with
     every account listed gives the same balances (pkorea 1377, 2026-11-28). The second report
     passes the same gate; with none that may run, the first refusal stands."""
-    first = _balance_report(balances["report"], session)
+    first = _balance_report(balances["report"], session, hr_gate)
     second = balances.get("fallback")
     second = second if isinstance(second, dict) else {}
     if "error" not in first or not second.get("report"):
         return first, balances["report"], {}, None
-    other = _balance_report(second["report"], session)
+    other = _balance_report(second["report"], session, hr_gate)
     if "error" in other:
         return first, balances["report"], {}, None
     return other, second["report"], dict(second.get("spec") or {}), balances["report"]
 
 
 def read_block(session, register: str, entry: dict, span: str = "",
-               timeout: Optional[float] = None) -> dict:
+               timeout: Optional[float] = None, *, hr_gate=None, remaining=None) -> dict:
     """A settings block read three fields wide, with each row's account balance attached.
 
     PMBlock: the payment modes. Kaupo, 2026-10-01: "money in the bank" is every payment-mode
@@ -477,7 +477,11 @@ def read_block(session, register: str, entry: dict, span: str = "",
     for mode in modes:
         if mode.get("AccNr"):
             accounts.setdefault(mode["AccNr"], []).append(mode)
-    doc, source, extra, instead_of = _balance_source(balances, session)
+    doc, source, extra, instead_of = _balance_source(balances, session, hr_gate)
+    if remaining:
+        timeout = min(timeout or TIMEOUT, remaining())
+        if timeout <= 0:
+            raise TimeoutError
     got = doc if "error" in doc else reports.run(
         doc, session, dict(extra, sStartDate=date, sEndDate=date), raw=True,
         timeout=timeout or 60.0)
