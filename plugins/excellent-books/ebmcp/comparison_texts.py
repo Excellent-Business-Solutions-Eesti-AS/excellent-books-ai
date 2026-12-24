@@ -6,6 +6,394 @@ from . import page_texts
 
 
 TEXTS = {
+    "cmp.order.title": ("Sales order status", "Müügitellimuse seis"),
+    "cmp.order.question": ("Where is an order stuck? Which orders are late? What stage are open orders at?",
+                           "Kus on tellimus kinni? Millised tellimused on hiljaks jäänud? Mis seisus on müügitellimused?"),
+    "cmp.order.spec.order": ("One sales order number, used alone", "Ühe müügitellimuse number, ilma muude valikuteta"),
+    "cmp.order.spec.customer": ("Customer code for the overview", "Kliendi kood ülevaate jaoks"),
+    "cmp.order.spec.late": ("Only late orders in the overview", "Ülevaates ainult hilinenud tellimused"),
+    "cmp.order.combine": ("Give the order number alone. Use customer and late only for the overview.",
+                          "Sisesta ainult tellimuse number. Valikud customer ja late on ülevaate jaoks."),
+    "cmp.order.number": ("Give one sales order number.", "Sisesta ühe müügitellimuse number."),
+    "cmp.order.code": ("Give one customer code.", "Sisesta ühe kliendi kood."),
+    "cmp.order.boolean": ("Set late to yes or no.", "Vali late väärtuseks yes või no."),
+    "cmp.order.no_sum": ("Quantities of different items cannot be added up here.",
+                         "Eri artiklite koguseid ei saa siin kokku liita."),
+    "cmp.order.missing": ("Order {n} was not found.", "Tellimust {n} ei leitud."),
+    "cmp.order.narrow": ("Ask for one customer.", "Küsi ühe kliendi tellimusi."),
+    "cmp.order.unread": ("Could not read {reg}.", "Registrit {reg} ei saanud lugeda."),
+    "cmp.order.item": ("Item", "Artikkel"),
+    "cmp.order.name": ("Name", "Nimetus"),
+    "cmp.order.ordered": ("Ordered", "Tellitud"),
+    "cmp.order.on": ("On deliveries", "Lähetustel"),
+    "cmp.order.delivered": ("Delivered", "Lähetatud"),
+    "cmp.order.invoiced": ("Invoiced", "Arveldatud"),
+    "cmp.order.left": ("Left to deliver", "Lähetamata"),
+    "cmp.order.order": ("Order", "Tellimus"),
+    "cmp.order.customer": ("Customer", "Klient"),
+    "cmp.order.date": ("Order date", "Tellimuse kuupäev"),
+    "cmp.order.plan": ("Planned date", "Planeeritud lähetus"),
+    "cmp.order.stage": ("Stage", "Seis"),
+    "cmp.order.days": ("Late (days)", "Hilinenud (päevi)"),
+    "cmp.order.closed": ("Closed", "Suletud"),
+    "cmp.order.empty": ("No quantity", "Kogus puudub"),
+    "cmp.order.none": ("No delivery", "Lähetus koostamata"),
+    "cmp.order.pending": ("Delivery not confirmed", "Lähetus kinnitamata"),
+    "cmp.order.partial": ("Partly delivered", "Osaliselt lähetatud"),
+    "cmp.order.full": ("Nothing left to deliver", "Lähetada ei ole enam midagi"),
+    "cmp.order.unbilled.one": ("Nothing left to deliver, not fully invoiced {count}",
+                               "Lähetada ei ole enam midagi, kuid lõpuni arveldamata on {count} tellimus"),
+    "cmp.order.unbilled.few": ("Nothing left to deliver, not fully invoiced {count}",
+                               "Lähetada ei ole enam midagi, kuid lõpuni arveldamata on {count} tellimust"),
+    "cmp.order.unbilled.many": ("Nothing left to deliver, not fully invoiced {count}",
+                                "Lähetada ei ole enam midagi, kuid lõpuni arveldamata on {count} tellimust"),
+    "cmp.order.done": ("Done", "Lõpetatud"),
+    "cmp.order.unknown": ("Delivery stage unknown", "Lähetuse seis teadmata"),
+    "cmp.order.zero": ("Nothing invoiced", "Arveldamata"),
+    "cmp.order.zero_quantity": ("Invoiced quantity 0", "Arveldatud kogus 0"),
+    "cmp.order.credit_possible": ("A credit note may have reduced the invoiced quantity.",
+                                  "Kreeditarve võis arveldatud kogust vähendada."),
+    "cmp.order.open_one": ("Open one order to see why.", "Põhjuse vaatamiseks ava üks tellimus."),
+    "cmp.order.some": ("Partly invoiced", "Osaliselt arveldatud"),
+    "cmp.order.all": ("Fully invoiced", "Täielikult arveldatud"),
+    "cmp.order.start.closed": ("Order {n} is closed. Books makes no delivery from a closed order.",
+                               "Tellimus {n} on suletud. Suletud tellimusest Books lähetust ei koosta."),
+    "cmp.order.start.empty": ("Order {n} has no row with a quantity above 0.",
+                              "Tellimusel {n} ei ole ühtegi rida, mille kogus on suurem kui 0."),
+    "cmp.order.start.none": ("No delivery is made for order {n}: {left} on {rows} wait.",
+                             "Tellimusest {n} ei ole lähetust koostatud: ootel on kogus {left} ({rows})."),
+    "cmp.order.waiting": ("Order {n}: {left} on {rows} wait.", "Tellimus {n}: ootel on kogus {left} ({rows})."),
+    "cmp.order.start.partial": ("Delivered {done} of {q}; {left} on {rows} are left.",
+                                "Lähetatud on {done} tellitud kogusest {q}; lähetamata on {left} ({rows})."),
+    "cmp.order.back": ("Delivered {done} of {q} ({qty} came back with return {numbers}); {left} on {rows} are left.",
+                       "Lähetatud on {done} tellitud kogusest {q} (tagastatud kaupade kaardiga {numbers} tuli tagasi {qty}); lähetamata on {left} ({rows})."),
+    "cmp.order.returns": ("With returns {numbers}, {qty} came back. The delivered quantity is {done} of {q}. The remaining quantity on {rows} is {left}.",
+                          "Tagastatud kaupade kaartidega {numbers} tuli tagasi {qty}. Lähetatud on {done} tellitud kogusest {q}. Lähetamata on {left} ({rows})."),
+    "cmp.order.start.zero": ("Nothing is left to deliver and no invoice is made.",
+                             "Lähetada ei ole enam midagi, arvet ei ole koostatud."),
+    "cmp.order.start.some": ("Nothing is left to deliver; invoiced {inv} of {q}.",
+                             "Lähetada ei ole enam midagi; arveldatud on {inv} tellitud kogusest {q}."),
+    "cmp.order.start.all": ("Nothing is left to deliver or to invoice on order {n}.",
+                            "Tellimusel {n} ei ole enam midagi lähetada ega arveldada."),
+    "cmp.order.start.confirm": ("Nothing is left to deliver or to invoice. {invoices}",
+                                "Lähetada ega arveldada ei ole enam midagi. {invoices}"),
+    "cmp.order.hold": ("Unconfirmed delivery quantity on the order: {held}.",
+                       "Kinnitamata lähetuste kogus tellimusel: {held}."),
+    "cmp.order.step.none": ("Next step: make the delivery.", "Järgmine samm: koosta lähetus."),
+    "cmp.order.step.pending": ("Next step: confirm the delivery.", "Järgmine samm: kinnita lähetus."),
+    "cmp.order.step.partial": ("Next step: make a delivery for the rest.", "Järgmine samm: koosta lähetus ülejäänud kogusele."),
+    "cmp.order.step.zero": ("Next step: make the invoice.", "Järgmine samm: koosta arve."),
+    "cmp.order.step.some": ("Next step: invoice the rest.", "Järgmine samm: koosta arve ülejäänud kogusele."),
+    "cmp.order.step.confirm": ("Next step: confirm the invoice.", "Järgmine samm: kinnita arve."),
+    "cmp.order.check_returns": ("This list does not check returns. Open one order to see them.",
+                                "Tagastusi see loetelu ei kontrolli. Nende nägemiseks ava üks tellimus."),
+    "cmp.order.ahead.one": ("{qty} is invoiced and not delivered.", "Arveldatud, aga lähetamata on {qty}."),
+    "cmp.order.ahead.few": ("{qty} are invoiced and not delivered.", "Arveldatud, aga lähetamata on {qty}."),
+    "cmp.order.ahead.many": ("{qty} are invoiced and not delivered.", "Arveldatud, aga lähetamata on {qty}."),
+    "cmp.order.link": ("Delivery {n} is linked to the order and carries no quantity for the waiting rows.",
+                       "Lähetus {n} on tellimusega seotud, aga ootel ridade kogust sellel ei ole."),
+    "cmp.order.links": ("Deliveries {n} are linked to the order and carry no quantity for the waiting rows.",
+                        "Lähetused {n} on tellimusega seotud, aga ootel ridade kogust neil ei ole."),
+    "cmp.order.advance": ("Prepayment invoice {n} is linked to the order; it is not counted as invoiced quantity.",
+                          "Tellimusega on seotud ettemaksuarve {n}; arveldatud koguse hulka seda ei loeta."),
+    "cmp.order.collective": ("Invoice {n} is a collective invoice: it also covers order {others}.",
+                             "Arve {n} on koondarve: sellel on ka tellimus {others}."),
+    "cmp.order.collective_many": ("Collective invoice {n} also covers orders {others}.",
+                                  "Koondarvel {n} on ka tellimused {others}."),
+    "cmp.order.credited": ("Invoice {n} (credit note {credit}): the order's invoiced quantity does not show the credit note.",
+                           "Arve {n} (kreeditarve {credit}): tellimuse arveldatud kogus kreeditarvet ei näita."),
+    "cmp.order.credit_link": ("Invoice {n} (credit note {credit}).", "Arve {n} (kreeditarve {credit})."),
+    "cmp.order.absent": ("The order shows {qty} invoiced; no invoice that names this order was found.",
+                         "Tellimusel on arveldatud {qty}, kuid selle tellimuse numbriga arvet ei leitud."),
+    "cmp.order.planned_text": ("Planned delivery: {text}.", "Planeeritud lähetus: {text}."),
+    "cmp.order.no_late": ("Books keeps planned dates as text here, so late orders cannot be listed.",
+                          "Booksis on planeeritud lähetuse kuupäevad tekstina, seega ei saa hilinenud tellimusi kuvada."),
+    "cmp.order.drift": ("The order's own figures do not agree with its documents; the stage above uses the order's figures. Check row {rows} and the Recalculate Orders function.",
+                        "Tellimuse enda kogused ei lähe dokumentidega kokku; ülaltoodud seis põhineb tellimuse kogustel. Kontrolli ridu ({rows}) ja hooldust „Arvuta tellimused ümber“."),
+    "cmp.order.delivery": ("Delivery", "Lähetus"),
+    "cmp.order.invoice": ("Invoice", "Arve"),
+    "cmp.order.cash": ("Cash note", "Sularahaarve"),
+    "cmp.order.prepay": ("Prepayment invoice", "Ettemaksuarve"),
+    "cmp.order.credit": ("Credit note", "Kreeditarve"),
+    "cmp.order.interest": ("Interest invoice", "Intressiarve"),
+    "cmp.order.other": ("Document", "Dokument"),
+    "cmp.order.return": ("Return", "Tagastatud kaubad"),
+    "cmp.order.ok": ("confirmed", "kinnitatud"),
+    "cmp.order.draft": ("not confirmed", "kinnitamata"),
+    "cmp.order.document": ("{kind} {number}, {state}", "{kind} {number}, {state}"),
+    "cmp.order.rows.one": (
+        "{count} row",
+        "{count} rida"),
+    "cmp.order.rows.few": (
+        "{count} rows",
+        "{count} rida"),
+    "cmp.order.rows.many": (
+        "{count} rows",
+        "{count} rida"),
+    "cmp.order.hold.one": (
+        "Delivery {numbers} is made and not confirmed. It holds {held}.",
+        "Lähetus {numbers} on koostatud, aga kinnitamata. See hoiab kinni kogust {held}."),
+    "cmp.order.hold.few": (
+        "Deliveries {numbers} are made and not confirmed. They hold {held}.",
+        "Lähetused {numbers} on koostatud, aga kinnitamata. Need hoiavad kinni kogust {held}."),
+    "cmp.order.hold.many": (
+        "Deliveries {numbers} are made and not confirmed. They hold {held}.",
+        "Lähetused {numbers} on koostatud, aga kinnitamata. Need hoiavad kinni kogust {held}."),
+    "cmp.order.draft.one": (
+        "Invoice {numbers} is not confirmed.",
+        "Arve {numbers} on kinnitamata."),
+    "cmp.order.draft.few": (
+        "Invoices {numbers} are not confirmed.",
+        "Arved {numbers} on kinnitamata."),
+    "cmp.order.draft.many": (
+        "Invoices {numbers} are not confirmed.",
+        "Arved {numbers} on kinnitamata."),
+    "cmp.order.over.one": (
+        "{count} row shows more delivered or invoiced than ordered.",
+        "{count} real on lähetatud või arveldatud rohkem kui tellitud."),
+    "cmp.order.over.few": (
+        "{count} rows show more delivered or invoiced than ordered.",
+        "{count} real on lähetatud või arveldatud rohkem kui tellitud."),
+    "cmp.order.over.many": (
+        "{count} rows show more delivered or invoiced than ordered.",
+        "{count} real on lähetatud või arveldatud rohkem kui tellitud."),
+    "cmp.order.late.one": (
+        "The planned delivery date {day} has passed ({count} day).",
+        "Planeeritud lähetuse kuupäev {day} on möödas ({count} päev)."),
+    "cmp.order.late.few": (
+        "The planned delivery date {day} has passed ({count} days).",
+        "Planeeritud lähetuse kuupäev {day} on möödas ({count} päeva)."),
+    "cmp.order.late.many": (
+        "The planned delivery date {day} has passed ({count} days).",
+        "Planeeritud lähetuse kuupäev {day} on möödas ({count} päeva)."),
+    "cmp.order.excluded.one": (
+        "{count} other document carries this order number but is invalid or does not match the order. It is not counted.",
+        "Sama tellimuse numbriga on veel {count} dokument, mis on tühistatud või ei vasta tellimusele. Seda ei arvestatud."),
+    "cmp.order.excluded.few": (
+        "{count} other documents carry this order number but are invalid or do not match the order. They are not counted.",
+        "Sama tellimuse numbriga on veel {count} dokumenti, mis on tühistatud või ei vasta tellimusele. Neid ei arvestatud."),
+    "cmp.order.excluded.many": (
+        "{count} other documents carry this order number but are invalid or do not match the order. They are not counted.",
+        "Sama tellimuse numbriga on veel {count} dokumenti, mis on tühistatud või ei vasta tellimusele. Neid ei arvestatud."),
+    "cmp.order.more.one": (
+        "and {count} more",
+        "ja veel {count}"),
+    "cmp.order.more.few": (
+        "and {count} more",
+        "ja veel {count}"),
+    "cmp.order.more.many": (
+        "and {count} more",
+        "ja veel {count}"),
+    "cmp.order.open.one": (
+        "{count} order Books marks as open.",
+        "Booksis on avatuks märgitud {count} tellimus."),
+    "cmp.order.open.few": (
+        "{count} orders Books marks as open.",
+        "Booksis on avatuks märgitud {count} tellimust."),
+    "cmp.order.open.many": (
+        "{count} orders Books marks as open.",
+        "Booksis on avatuks märgitud {count} tellimust."),
+    "cmp.order.past.one": (
+        "{count} is past its planned date",
+        "planeeritud lähetuse kuupäev on möödas {count} tellimusel"),
+    "cmp.order.past.few": (
+        "{count} are past their planned date",
+        "planeeritud lähetuse kuupäev on möödas {count} tellimusel"),
+    "cmp.order.past.many": (
+        "{count} are past their planned date",
+        "planeeritud lähetuse kuupäev on möödas {count} tellimusel"),
+    "cmp.order.undated.one": (
+        "{count} has no planned date",
+        "{count} tellimusel kuupäeva ei ole"),
+    "cmp.order.undated.few": (
+        "{count} have no planned date",
+        "{count} tellimusel kuupäeva ei ole"),
+    "cmp.order.undated.many": (
+        "{count} have no planned date",
+        "{count} tellimusel kuupäeva ei ole"),
+    "cmp.order.old.one": (
+        "{count} without a planned date is older than 30 days.",
+        "Kuupäevata tellimustest on {count} vanem kui 30 päeva."),
+    "cmp.order.old.few": (
+        "{count} without a planned date are older than 30 days.",
+        "Kuupäevata tellimustest on {count} vanem kui 30 päeva."),
+    "cmp.order.old.many": (
+        "{count} without a planned date are older than 30 days.",
+        "Kuupäevata tellimustest on {count} vanem kui 30 päeva."),
+    "cmp.order.text.one": (
+        "{count} planned as text.",
+        "Planeeritud lähetus on tekstina {count} tellimusel."),
+    "cmp.order.text.few": (
+        "{count} planned as text.",
+        "Planeeritud lähetus on tekstina {count} tellimusel."),
+    "cmp.order.text.many": (
+        "{count} planned as text.",
+        "Planeeritud lähetus on tekstina {count} tellimusel."),
+    "cmp.goods.title": ("Stock of one item", "Ühe artikli laoseis"),
+    "cmp.goods.question": ("How much of this item is in stock, free and on order? Where did my stock go?",
+                           "Kui palju artiklit on laos, vaba ja tellitud? Kuhu mu laoseis kadus?"),
+    "cmp.goods.waiting": ("Unconfirmed stock documents", "Kinnitamata laodokumendid"),
+    "cmp.goods.held": ("Which stock documents are not confirmed and what do they hold?",
+                        "Millised laodokumendid on kinnitamata ja mida nad kinni hoiavad?"),
+    "cmp.goods.item": ("Item code", "Artiklikood"),
+    "cmp.goods.warehouse": ("Warehouse", "Ladu"),
+    "cmp.goods.history": ("Show history (yes/no)", "Näita ajalugu (yes/no)"),
+    "cmp.goods.kind": ("Document kind", "Dokumendi liik"),
+    "cmp.goods.bad": ("Enter a code for {field}.", "Sisesta kood väljale „{field}“."),
+    "cmp.goods.choose": ("Choose {field} from {choices}.", "Välja „{field}“ valikud on {choices}."),
+    "cmp.goods.unknown": ("Item not found. Use find_records in INVc to find the code by name.",
+                          "Artiklit ei leitud. Otsi kood nime järgi registrist INVc tööriistaga find_records."),
+    "cmp.goods.stock": ("In stock", "Laos"),
+    "cmp.goods.deliveries": ("On unconfirmed deliveries", "Kinnitamata lähetustel"),
+    "cmp.goods.reserved": ("Reserved", "Reserveeritud"),
+    "cmp.goods.free": ("Free", "Vaba"),
+    "cmp.goods.sales": ("On sales orders", "Tellimustel"),
+    "cmp.goods.purchases": ("On purchase orders", "Ostutellimustel"),
+    "cmp.goods.total": ("Total", "Kokku"),
+    "cmp.goods.date": ("Date", "Kuupäev"),
+    "cmp.goods.document": ("Document", "Dokument"),
+    "cmp.goods.number": ("Number", "Number"),
+    "cmp.goods.in": ("In", "Sisse"),
+    "cmp.goods.out": ("Out", "Välja"),
+    "cmp.goods.days": ("Days", "Päevi"),
+    "cmp.goods.rows": ("Rows", "Ridu"),
+    "cmp.goods.contents": ("What it holds", "Mida hoiab kinni"),
+    "cmp.goods.effect": ("Effect", "Mõju"),
+    "cmp.goods.no_sum": ("The warehouse table already includes totals. Use its Free figure.",
+                         "Ladude tabelis on kogused juba kokku liidetud. Vaata veergu „Vaba“."),
+    "cmp.goods.unread": ("Could not read {name} ({reg}).", "Andmeid ei saanud lugeda. {name} ({reg})."),
+    "cmp.goods.none": ("Books has no stock records for {code}.", "Booksis ei ole artikli {code} kohta ühtegi laokannet."),
+    "cmp.goods.empty": ("No stock records in {wh}.", "Laos {wh} puuduvad laokanded."),
+    "cmp.goods.0": ("a plain item", "tavaline artikkel"),
+    "cmp.goods.2": ("a structured item", "struktuurartikkel"),
+    "cmp.goods.3": ("a service", "teenus"),
+    "cmp.goods.nonstock": ("{code} is {kind}. Books keeps no stock for it.",
+                           "{code} on {kind}. Books selle kohta laoarvestust ei pea."),
+    "cmp.goods.single": ("{q} in stock in {wh}", "laos {wh} on {q}"),
+    "cmp.goods.multiple": ("{q} in stock in total.", "kokku laos {q}."),
+    "cmp.goods.place": ("{wh}: {q} in stock", "Ladu {wh}: laos {q}"),
+    "cmp.goods.all": (", all of it on unconfirmed deliveries, so 0 is free",
+                      ". Kogu kogus on kinnitamata lähetustel, seega vaba on 0"),
+    "cmp.goods.on_delivery": (", {q} on unconfirmed deliveries", ", kinnitamata lähetustel {q}"),
+    "cmp.goods.set_aside": (", {q} reserved", ", reserveeritud {q}"),
+    "cmp.goods.available": (", {q} free", ", vaba {q}"),
+    "cmp.goods.short": ("{wh} is short by {q}.", "Laos {wh} jääb puudu {q}."),
+    "cmp.goods.formula": ("Free is stock minus unconfirmed deliveries minus reservations. "
+                          "A reserved quantity that is already on a delivery is taken off once. "
+                          "The connector works it out; Books has no such figure.",
+                          "Vaba kogus on laoseis miinus kinnitamata lähetused ja reserveeringud. "
+                          "Kui reserveeritud kogus on juba lähetusel, lahutatakse see ainult üks kord. "
+                          "Selle arvutab ühendus. Booksis sellist arvu ei ole."),
+    "cmp.goods.shipments": ("Unconfirmed deliveries: {items}.", "Kinnitamata lähetused: {items}."),
+    "cmp.goods.delivery": ("{n}{date} ({q})", "{n} ({date}kogus {q})"),
+    "cmp.goods.zero": ("Delivery {n} holds 0 of it now.", "Lähetusel {n} on praegu selle artikli kogus 0."),
+    "cmp.goods.orders": ("Sales orders to deliver: {items}.", "Tellimustel veel lähetamata: {items}."),
+    "cmp.goods.sale": ("{n}{date} ({left} of {q}{detail})", "{n} ({date}{left}/{q}{detail})"),
+    "cmp.goods.on_draft": (", {q} on an unconfirmed delivery", ", kinnitamata lähetusel {q}"),
+    "cmp.goods.purchase": ("Purchase order {n}{date}: {q} to come", "Ostutellimus {n}{date}: veel saabumata {q}"),
+    "cmp.goods.list_date": (" of {day}", "{day}, "),
+    "cmp.goods.dated": (" of {day}", " ({day})"),
+    "cmp.goods.planned": (", planned {day}", ", planeeritud {day}"),
+    "cmp.goods.unconfirmed": (", not confirmed", ", kinnitamata"),
+    "cmp.goods.undated": (". It has no planned date, so Books does not say when",
+                          ". Planeeritud kuupäeva ei ole, seega Booksist ei selgu, millal kaup saabub"),
+    "cmp.goods.reservation": ("Reservation {n} in {wh}: {q}", "Reserveering {n} laos {wh}: {q}"),
+    "cmp.goods.pending": ("Not confirmed yet: {items}.", "Veel kinnitamata: {items}."),
+    "cmp.goods.transfer": ("{q} from {wh} to {to}", "{q} laost {wh} lattu {to}"),
+    "cmp.goods.more": ("and {n} more", "ja veel {n}"),
+    "cmp.goods.negative": ("Stock in {wh} is below zero: {q}.", "Laoseis laos {wh} on miinuses: {q}."),
+    "cmp.goods.closed.one": ("The item card is closed, but {q} is still in stock.", "Artiklikaart on suletud, kuid laos on veel {q}."),
+    "cmp.goods.closed.few": ("The item card is closed, but {q} are still in stock.", "Artiklikaart on suletud, kuid laos on veel {q}."),
+    "cmp.goods.closed.many": ("The item card is closed, but {q} are still in stock.", "Artiklikaart on suletud, kuid laos on veel {q}."),
+    "cmp.goods.varieties": ("This item has varieties. Orders and deliveries of the varieties are not in these figures.",
+                            "Artiklil on teisendid. Teisendite tellimused ja lähetused nendes arvudes ei sisaldu."),
+    "cmp.goods.rewrite": ("Books recalculates unconfirmed delivery quantities when a goods receipt is confirmed. "
+                          "A delivery shows less than its order row.",
+                          "Laosissetuleku kinnitamisel arvutab Books kinnitamata lähetuste kogused uuesti "
+                          "(„Uuenda lähetatavat kogust laosissetuleku kinnitamisel“). Lähetusel on kogus väiksem kui tellimuse real."),
+    "cmp.goods.numbers": ("Serial or batch numbers in stock", "Laos olevad seeria- või partiinumbrid"),
+    "cmp.goods.second": ("Books shows {b} {unit2} in the second unit", "Books näitab teises ühikus {b} {unit2}"),
+    "cmp.goods.history_name": ("Item history", "Artikli ajalugu"),
+    "cmp.goods.long": ("Long history. Only the last {months} months are shown. Stock was not checked against history.",
+                       "Näitan pika ajaloo viimast {months} kuud. Ajalugu ja laoseisu ei võrreldud."),
+    "cmp.goods.mismatch": ("Books shows {a} in {wh}, but the movements add up to {h}. "
+                           "The data does not say which is right. Ask your consultant to check.",
+                           "Books näitab laos {wh} kogust {a}, kuid laokanded annavad kokku {h}. "
+                           "Andmetest ei selgu, kumb on õige. Palu konsultandil see üle vaadata."),
+    "cmp.goods.no_receipt": ("The item history shows no confirmed goods receipt.",
+                             "Artikli ajaloos ei ole kinnitatud laosissetulekut."),
+    "cmp.goods.invoice": ("Invoice {n} took {q} out of stock itself.", "Arve {n} võttis ise laost maha {q}."),
+    "cmp.goods.invoice_in": ("Invoice {n} added {q} to stock.", "Arve {n} lisas lattu {q}."),
+    "cmp.goods.counted": ("Stocktaking counted {q}", "Inventuuril loendati {q}"),
+    "cmp.goods.stocktake": ("stocktaking {n} counted {q}", "inventuur {n}, loendati {q}"),
+    "cmp.goods.count": ("A stocktaking is a count. It changes no stock by itself.",
+                        "Inventuur on loendus ja laoseisu see ise ei muuda."),
+    "cmp.goods.movements": ("Movements so far: {items}.", "Senised laokanded: {items}."),
+    "cmp.goods.window": ("Movements in the last {months} months: {items}.", "Viimase {months} kuu laokanded: {items}."),
+    "cmp.goods.latest": ("Latest: {items}.", "Viimased kanded: {items}."),
+    "cmp.goods.both": ("{a} in and {b} out", "{a} sisse ja {b} välja"),
+    "cmp.goods.SHVc.plural": ("deliveries", "lähetused"),
+    "cmp.goods.PUVc.plural": ("goods receipts", "laosissetulekud"),
+    "cmp.goods.StockMovVc.plural": ("stock movements", "laoliikumised"),
+    "cmp.goods.SDVc.plural": ("write-offs", "laomahakandmised"),
+    "cmp.goods.RetVc.short": ("return from customer", "tagastus kliendilt"),
+    "cmp.goods.RetPUVc.short": ("return to supplier", "tagastus tarnijale"),
+    "cmp.goods.RetVc.plural": ("returns from customers", "tagastused klientidelt"),
+    "cmp.goods.RetPUVc.plural": ("returns to suppliers", "tagastused tarnijatele"),
+    "cmp.goods.IVVc.plural": ("invoices", "arved"),
+    "cmp.goods.SRVc.plural": ("stock revaluations", "lao ümberhindlused"),
+    "cmp.goods.ProdVc.plural": ("productions", "tootmised"),
+    "cmp.goods.ProdOperationVc.plural": ("production operations", "tootmisoperatsioonid"),
+    "cmp.goods.IVCashVc.plural": ("cash notes", "kassaarved"),
+    "cmp.goods.SHVc": ("Delivery", "Lähetus"),
+    "cmp.goods.PUVc": ("Goods receipt", "Laosissetulek"),
+    "cmp.goods.StockMovVc": ("Stock movement", "Laoliikumine"),
+    "cmp.goods.SDVc": ("Write-off", "Laomahakandmine"),
+    "cmp.goods.RetVc": ("Return from customer", "Tagastatud kaubad"),
+    "cmp.goods.RetPUVc": ("Return to supplier", "Tagastatud kaubad tarnijale"),
+    "cmp.goods.StockTakeVc": ("Stocktaking", "Inventuur"),
+    "cmp.goods.IVVc": ("Invoice", "Arve"),
+    "cmp.goods.SRVc": ("Stock revaluation", "Lao ümberhindlus"),
+    "cmp.goods.ProdVc": ("Production", "Tootmine"),
+    "cmp.goods.ProdOperationVc": ("Production operation", "Tootmisoperatsioon"),
+    "cmp.goods.IVCashVc": ("Cash note", "Kassaarve"),
+    "cmp.goods.hold.SHVc": ("leaves stock when confirmed", "läheb kinnitamisel laost maha"),
+    "cmp.goods.hold.PUVc": ("not in stock yet", "veel lattu võtmata"),
+    "cmp.goods.hold.StockMovVc": ("not received yet", "veel vastu võtmata"),
+    "cmp.goods.hold.SDVc": ("not written off yet", "veel maha kandmata"),
+    "cmp.goods.hold.RetVc": ("not taken back into stock yet", "veel lattu tagasi võtmata"),
+    "cmp.goods.hold.RetPUVc": ("not taken out of stock yet", "veel laost välja kandmata"),
+    "cmp.goods.hold.StockTakeVc": ("a count, changes no stock", "loendus, mis laoseisu ei muuda"),
+    "cmp.goods.header.one": ("{count} stock document is not confirmed", "{count} laodokument on kinnitamata"),
+    "cmp.goods.header.few": ("{count} stock documents are not confirmed", "{count} laodokumenti on kinnitamata"),
+    "cmp.goods.header.many": ("{count} stock documents are not confirmed", "{count} laodokumenti on kinnitamata"),
+    "cmp.goods.SHVc.one": ("{count} delivery", "{count} lähetus"),
+    "cmp.goods.SHVc.few": ("{count} deliveries", "{count} lähetust"),
+    "cmp.goods.SHVc.many": ("{count} deliveries", "{count} lähetust"),
+    "cmp.goods.PUVc.one": ("{count} goods receipt", "{count} laosissetulek"),
+    "cmp.goods.PUVc.few": ("{count} goods receipts", "{count} laosissetulekut"),
+    "cmp.goods.PUVc.many": ("{count} goods receipts", "{count} laosissetulekut"),
+    "cmp.goods.StockMovVc.one": ("{count} stock movement", "{count} laoliikumine"),
+    "cmp.goods.StockMovVc.few": ("{count} stock movements", "{count} laoliikumist"),
+    "cmp.goods.StockMovVc.many": ("{count} stock movements", "{count} laoliikumist"),
+    "cmp.goods.SDVc.one": ("{count} write-off", "{count} laomahakandmine"),
+    "cmp.goods.SDVc.few": ("{count} write-offs", "{count} laomahakandmist"),
+    "cmp.goods.SDVc.many": ("{count} write-offs", "{count} laomahakandmist"),
+    "cmp.goods.RetVc.one": ("{count} return from customer", "{count} tagastus kliendilt"),
+    "cmp.goods.RetVc.few": ("{count} returns from customers", "{count} tagastust klientidelt"),
+    "cmp.goods.RetVc.many": ("{count} returns from customers", "{count} tagastust klientidelt"),
+    "cmp.goods.RetPUVc.one": ("{count} return to supplier", "{count} tagastus tarnijale"),
+    "cmp.goods.RetPUVc.few": ("{count} returns to suppliers", "{count} tagastust tarnijatele"),
+    "cmp.goods.RetPUVc.many": ("{count} returns to suppliers", "{count} tagastust tarnijatele"),
+    "cmp.goods.StockTakeVc.one": ("{count} stocktaking", "{count} inventuur"),
+    "cmp.goods.StockTakeVc.few": ("{count} stocktakings", "{count} inventuuri"),
+    "cmp.goods.StockTakeVc.many": ("{count} stocktakings", "{count} inventuuri"),
+    "cmp.goods.promised": ("The deliveries hold: {items}. Confirming a delivery takes its stocked items out of stock.",
+                           "Lähetused hoiavad kinni: {items}. Lähetuse kinnitamisel võtab Books sellel olevad laoartiklid laost maha."),
+    "cmp.goods.oldest": ("oldest {day}", "vanim {day}"),
+    "cmp.goods.partial": ("Partial list.", "Osaline loetelu."),
+    "cmp.goods.wait": ("An unconfirmed document can wait on purpose, for example until prices are known.",
+                       "Kinnitamata dokument võib oodata ka meelega, näiteks kuni hinnad selguvad."),
     "cmp.year.menu.maintenance": ("Happy New Year!", "Head uut aastat!"),
     "cmp.year.menu.years": ("Fiscal Years", "Arvestusaastad"),
     "cmp.year.menu.locking": ("Locking", "Kuu lukustamine"),
@@ -864,6 +1252,141 @@ _NORMAL = {
     "yes": ("payment_ordered", "prepayment", "different_dates"),
     "no": ("changed_transaction", "credit_missing_invoice", "credit_unconfirmed_invoice", "balance_without_transaction"),
 }
+
+
+def order_notes(language, o, unread, update):
+    from .year_check import _show
+
+    def text(key, **values):
+        return say(language, "cmp.order." + key, **values)
+
+    def number(d):
+        return d["n"] + (" (" + _show(d["day"]) + ")" if d["day"] else "")
+
+    def marked(d):
+        return d["n"] if d["ok"] else d["n"] + " (" + text("draft") + ")"
+
+    def inline(numbers, limit=5):
+        shown = ", ".join(numbers[:limit])
+        if len(numbers) > limit:
+            shown += " " + plural(language, "cmp.order.more", len(numbers) - limit)
+        return shown
+
+    def quantity(value):
+        value = format(value, "f") if not isinstance(value, int) else str(value)
+        return value.rstrip("0").rstrip(".") if "." in value else value
+
+    stage, docs = o["stage"], o["docs"]
+    deliveries = [d for d in docs if d["kind"] == "delivery"]
+    pending = [number(d) for d in deliveries if not d["ok"]]
+    returns = [d for d in docs if d["kind"] == "return" and d["ok"]]
+    drafts = [d["n"] for d in o["sales"] if not d["ok"]]
+    invoices = plural(language, "cmp.order.draft", len(drafts), numbers=inline(drafts))
+    totals = {k: quantity(sum(r[k] for r in o["items"])) for k in ("q", "done", "inv", "left")}
+    values = dict(totals, n=o["n"], rows=plural(language, "cmp.order.rows", len(o["waiting"])), invoices=invoices)
+    step = o["invoice"] if stage == "full" else stage
+    if step == "all" and drafts:
+        step = "confirm"
+    excluded_sale = any(d["kind"] in ("invoice", "cash") and d["h"].get("Invalid") != "1"
+                        and d["h"].get("CustCode") == o["h"].get("CustCode") for d in o["excluded"])
+    if step in ("zero", "some") and (o["credit_adjusted"] or step == "zero" and (
+            o["sales"] or excluded_sale or "IVVc" in unread or any(d["kind"] == "credit" for d in docs))):
+        first, step = text("full") + ".", None
+    elif returns and stage in ("none", "partial"):
+        first = text("back" if len(returns) == 1 else "returns", **values, qty=quantity(sum(d["qty"] for d in returns)),
+                     numbers=inline([d["n"] for d in returns]))
+    elif stage == "none" and (pending or unread.intersection(("RetVc", "SHVc"))):
+        first, step = text("waiting", **values), None
+    elif stage == "pending":
+        held = quantity(o["held"])
+        first = (plural(language, "cmp.order.hold", len(pending), numbers=inline(pending), held=held)
+                 if pending else text("hold", held=held))
+    elif stage == "unknown":
+        first = text("unknown") + "."
+    else:
+        first = text("start." + step, **values)
+    if (step in ("none", "partial", "pending", "zero", "some", "confirm") and not returns
+            and not (step == "partial" and pending)
+            and not unread.intersection(("RetVc", "SHVc", "IVVc")) and (stage != "pending" or pending)):
+        first += " " + text("step." + step)
+    notes = [first]
+    if stage == "none" and deliveries and not returns and "RetVc" not in unread:
+        notes.append(text("link" if len(deliveries) == 1 else "links", n=inline([d["n"] for d in deliveries])))
+    if o["ahead"] and stage != "full":
+        notes.append(plural(language, "cmp.order.ahead", o["ahead"], qty=quantity(o["ahead"])))
+    if drafts and step != "confirm":
+        notes.append(invoices)
+    for d in docs:
+        if d["kind"] == "prepay":
+            notes.append(text("advance", n=marked(d)))
+        if d["others"]:
+            notes.append(text("collective" if len(d["others"]) == 1 else "collective_many",
+                              n=d["n"], others=inline(d["others"], 4)))
+        if d["kind"] == "credit" and d["h"].get("CredInv"):
+            notes.append(text("credited" if update is False else "credit_link",
+                              n=d["h"]["CredInv"], credit=marked(d)))
+    if not o["sales"] and not excluded_sale and any(r["inv"] for r in o["items"]) and "IVVc" not in unread:
+        notes.append(text("absent", qty=totals["inv"]))
+    if o["over"]:
+        notes.append(plural(language, "cmp.order.over", len(o["over"])))
+    if o["late"]:
+        notes.append(plural(language, "cmp.order.late", o["late"], day=_show(o["first"])))
+    if o["texts"]:
+        notes.append(text("planned_text", text=", ".join(o["texts"])))
+    if o["drift"]:
+        notes.append(text("drift", rows=", ".join(str(i + 1) for i in o["drift"])))
+    if o["excluded"]:
+        notes.append(plural(language, "cmp.order.excluded", len(o["excluded"])))
+    notes.extend(text("unread", reg=reg) for reg in sorted(unread))
+    notes.extend(text("document", kind=text(d["kind"]), number=number(d), state=text("ok" if d["ok"] else "draft"))
+                 for d in docs[:20])
+    if len(docs) > 20:
+        notes.append(plural(language, "cmp.order.more", len(docs) - 20))
+    return notes
+
+
+def order_overview(language, orders, counts, steps, total, no_late):
+    from collections import Counter
+
+    def text(key):
+        return say(language, "cmp.order." + key)
+
+    def counted(key, n):
+        return plural(language, "cmp.order." + key, n)
+
+    table = []
+    for o in orders:
+        h, stage, inv = o["h"], o["stage"], o["invoice"]
+        if inv == "zero" and "credit_possible" in steps:
+            inv = "zero_quantity"
+        day = h.get("OrdDate", "")
+        plan = ", ".join(filter(None, [o["first"], *o["texts"]]))
+        left = Counter()
+        for r in o["waiting"]:
+            left[r["code"]] += r["left"]
+        remaining = (float(sum(left.values())) if len(left) <= 1 else
+                     ", ".join(f"{code}: {qty}" for code, qty in left.items()))
+        table.append([o["n"], h.get("Addr0") or h.get("CustCode", ""), day, plan, text(stage),
+                      text(inv) if inv else "", remaining, o["late"] or ""])
+    summary = counted("open", total)
+    stages = ("closed", "empty", "none", "pending", "partial", "unbilled", "done", "unknown")
+    for parts in ([counted(key, counts[key]) if key == "unbilled" else f"{text(key)} {counts[key]}"
+                   for key in stages if counts[key]],
+                  [counted(key, counts[key]) for key in ("past", "undated") if counts[key]]):
+        if parts:
+            sentence = ", ".join(parts)
+            summary += " " + sentence[0].upper() + sentence[1:].lower() + "."
+    notes = [summary] + [counted(key, counts[key]) for key in ("text", "old") if counts[key]]
+    if no_late:
+        notes.append(text("no_late"))
+    for step in ("none", "pending", "partial", "zero", "some"):
+        if step in steps and not (step == "zero" and "credit_possible" in steps):
+            notes.append(text(step) + ". " + text("open_one" if step == "partial" else "step." + step))
+    if "credit_possible" in steps:
+        notes.append(text("credit_possible"))
+    if steps.intersection(("none", "pending")):
+        notes.append(text("check_returns"))
+    return table, notes
 
 
 def ledger_row(language, finding, names, sales):

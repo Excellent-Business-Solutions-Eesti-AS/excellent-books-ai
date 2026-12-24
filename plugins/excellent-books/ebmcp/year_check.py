@@ -1,8 +1,9 @@
 """Read the company's settings and documents at a fiscal year boundary."""
 from datetime import date, timedelta
 
-from . import dates, preview_texts, records, reports
+from . import dates, preview_texts, records, register_fields, reports
 from .comparison_texts import plural, say
+from .preview_texts import message
 
 _GUIDE = "https://www.excellent.ee/kasutajatugi/majandusaasta-lopetamise-toimingud-programmis/"
 # CO is the commercial contract. ContractSerBlock belongs to payroll.
@@ -84,6 +85,94 @@ def _active(rows, day, start="StartDate", end="EndDate"):
     return [r for r in rows if (r.get(start) or "") <= day <= (r.get(end) or "~")]
 
 
+def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, optional=False, existing=None):
+    from . import comparisons as cmp
+
+    names = fields.split()
+    if (reader.remaining() <= 0 or (hr_gate and hr_gate(register=reg))
+            or records._read_refusal(reg, names[0], names)):
+        return
+    if optional:
+        # A plan or refusal must never trigger field discovery or refresh the listing.
+        declared = register_fields.declared(reader.session, reg, fetch=False)
+        if declared and records._not_declared(reg, declared, names):
+            return
+    elif cmp._listing(reader.session, reg, names):
+        return
+    if reg == "SHVc" and fields == "OKFlag":
+        reply = reader.rest_get("/SHVc", sort="OKFlag", range="0:0", fields="OKFlag", limit=1001, timeout=1)
+        rows = records.list_records(reply.body, reg)
+        # Books omits a zero tick. Keep those empty records in the count.
+        if reader.remaining() > 0 and all(r.get("OKFlag", "0") == "0" for r in rows):
+            return rows
+        return
+    rows = existing if existing is not None else cmp._read(reader, cmp.YEAR, reg, names, [], spec, language, period=period)
+    if isinstance(rows, list):
+        rows = [r for r in rows if r]  # An empty block has just its empty header.
+        if _readable(reg, rows, names):
+            return rows
+
+
+def _optional(session, reg, fields, existing=None):
+    """One second for one line: a slow server loses the line, never the plan. At most three per plan."""
+    from . import comparisons as cmp
+
+    reader = cmp._Reader(session, records._now(), seconds=1)
+    token = records.desktop_read_remaining.set(reader.remaining)
+    try:
+        return _read(reader, reg, fields, {}, "en", optional=True, existing=existing)
+    except Exception:
+        return None
+    finally:
+        records.desktop_read_remaining.reset(token)
+
+
+def plan_warnings(session, register, day, confirming, *, receipt=False, years=None):
+    if not _valid(day) or not (receipt or register in ("IVVc", "VIVc", "TRVc", "ExpVc", "IPVc", "OPVc")):
+        return []
+    warnings = []
+    calendar = _optional(session, "YearBlock", "StartDate EndDate", years)
+    if calendar and not _active(calendar, day):
+        first, last = min(r["StartDate"] for r in calendar), max(r["EndDate"] for r in calendar)
+        key, args = "year_gap", {}
+        if day < first:
+            key, args = "year_before", dict(start=_show(first))
+        elif day > last:
+            key, args = "year_after", dict(end=_show(last))
+        if not confirming and register != "TRVc":
+            key += "_draft"
+        warnings.append(message(key, day=_show(day), **args))
+    if field := {"IVVc": "SLLock", "VIVc": "PLLock", "TRVc": "TRLock"}.get(register):
+        for row in _optional(session, "DBLockBlock", field) or []:
+            if day <= row.get(field, ""):
+                warnings.append(message("date_locked", day=_show(row[field])))
+    if receipt and any(r.get("BKSHUpdOnPU") == "1" for r in _optional(session, "MainStockBlock", "BKSHUpdOnPU") or []):
+        count = len(_optional(session, "SHVc", "OKFlag") or [])
+        if count == 1 or count > 1000:
+            warnings.append(message("receipt_delivery" if count == 1 else "receipt_many"))
+        elif count:
+            warnings.append(message("receipt_deliveries", count=count))
+    return warnings
+
+
+def refusal_fact(session, register, fields, fiscal):
+    if fiscal:
+        if years := _optional(session, "YearBlock", "StartDate EndDate"):
+            return message("last_year", day=_show(max(r["EndDate"] for r in years)))
+        return
+    prefix = register.removesuffix("Vc")
+    date_field = _DOCUMENTS.get(prefix, "TransDate").split()[0]
+    day = fields.get("TransDate") or fields.get(date_field)
+    if prefix in _SERIES and _valid(day):
+        rows = _optional(session, prefix + "SerBlock", "TSerStart TSerEnd StartDate EndDate")
+        if rows and not _active(rows, day):
+            end = max(r.get("EndDate", "") for r in rows)
+            ranges = [f"{r['TSerStart']}-{r['TSerEnd']}" for r in rows if r.get("EndDate") == end
+                      and r.get("TSerStart", "").isdigit() and r.get("TSerEnd", "").isdigit()]
+            if end and ranges:
+                return message("series_end", prefix=prefix, day=_show(end), ranges=", ".join(ranges))
+
+
 def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows, full_table):
     from . import comparisons as cmp
 
@@ -101,14 +190,9 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
         findings.append((state, dict(zip(header, (name, text(state), detail, action)))))
 
     def read(reg, fields, name, period=None):
-        names = fields.split()
-        if reader.remaining() > 0 and not (hr_gate(register=reg) or records._read_refusal(reg, names[0], names)
-                                           or cmp._listing(reader.session, reg, names)):
-            rows = cmp._read(reader, cmp.YEAR, reg, names, [], spec, language, period=period)
-            if isinstance(rows, list):
-                rows = [r for r in rows if r]  # An empty block has just its empty header.
-                if _readable(reg, rows, names):
-                    return rows
+        rows = _read(reader, reg, fields, spec, language, hr_gate, period)
+        if rows is not None:
+            return rows
         notes.append(text("unread", name=name, reg=reg))
         add(name, "check", notes[-1], text("manual"))
 

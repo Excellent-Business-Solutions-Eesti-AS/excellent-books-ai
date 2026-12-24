@@ -65,7 +65,7 @@ from typing import Optional
 from xml.etree import ElementTree
 
 from . import (approval, apps, attachments, audit, config, control, credentials, dates, erp, preview_texts, privacy,
-               register_fields, remote_catalog, report_html, unfinished_write, write_outcome)
+               register_fields, remote_catalog, report_html, unfinished_write, write_outcome, year_check)
 from .attachments import AttachedFile
 from .money import pad as pad_money, total as money_total
 from .preview_texts import message
@@ -1467,14 +1467,14 @@ def _read(session, register: str, record_id: str) -> tuple:
     return header, lines
 
 
-def _check_manual_transaction(session, record_id: str, header: dict) -> None:
+def _check_manual_transaction(session, record_id: str, header: dict) -> list:
     year_codes = set()
     try:
         response = session.rest_get("/YearBlock")
         if (response.status == 200 and write_outcome.has_data_root(response.body)
                 and not erp.reply_problems(response.body)):
-            year_codes = {line["IntYc"] for _, lines in erp.records_with_lines(response.body, "YearBlock")
-                          for line in lines.values() if "IntYc" in line}
+            years = [line for _, lines in erp.records_with_lines(response.body, "YearBlock") for line in lines.values()]
+            year_codes = {line["IntYc"] for line in years if "IntYc" in line}
     except Exception:
         pass  # An unreadable fiscal-year setting cannot establish that the transaction is manual.
     if not year_codes:
@@ -1484,6 +1484,7 @@ def _check_manual_transaction(session, record_id: str, header: dict) -> None:
         raise ChangeError("Transaction %s was made by Excellent Books from a document, so it is "
                           "not changed through this connector. Correct the source document in "
                           "Excellent Books, or plan a new correcting journal entry." % record_id)
+    return years
 
 
 def _preview_name(record):
@@ -2010,6 +2011,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         if current and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(DONE_ACTIVITY_REFUSED % record_id)
     approving = _check_approval(register, header, lines, record_id)
+    years = None
 
     preview = {"status": "planned", "register": register,
                "action": "update" if record_id else "create"}
@@ -2020,7 +2022,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         if current is None:
             raise ChangeError("No %s record %s was found." % (register, record_id))
         if register.casefold() == "trvc":
-            _check_manual_transaction(session, record_id, current)
+            years = _check_manual_transaction(session, record_id, current)
         # Review 2026-11-30 MUST: an ordered payment waits for the bank; only a draft changes.
         if register.casefold() in ("opvc", "ppvc") and any(
                 str(v).strip() == "1" for k, v in current.items()
@@ -2108,6 +2110,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         preview["contact_name"] = name
     if not record_id and lines and register.casefold() in ("ivvc", "orvc", "qtvc", "povc"):
         _preview_rows(session, preview, lines, warnings)
+    day = header.get("TransDate", (current or {}).get("TransDate") if approving else None)
+    warnings += year_check.plan_warnings(session, register, day, approving, years=years)
     if warnings:
         preview["warnings"] = warnings
     if approving:
@@ -2639,16 +2643,25 @@ def _execute(session, approved: approval.Approved, still_allowed) -> dict:
     if plan.payload.get("from_record"):
         from . import conversions
         return conversions.execute(session, approved, plan)
+
+    def write_record(forms):
+        result = _execute_record(session, approved, plan, still_allowed, forms)
+        if result.get("erp_said") and (result.get("status") not in ("created", "updated")
+                                       or result.get("confirmed") is False):
+            fields = {**(plan.payload["document_header"] or {}), **dict(plan.payload["header"])}
+            write_outcome.add_refusal_facts(result, session, plan.payload["register"], fields, result["erp_said"])
+        return result
+
     slots = plan.payload.get("attach")
     writes = approved.envelope.writes
     if not slots:
-        return _execute_record(session, approved, plan, still_allowed, writes)
+        return write_record(writes)
 
     forms, uploads = writes[:-len(slots)], writes[-len(slots):]
     # Keep one audit line, including the record executor's refusal evidence and counts.
     with audit.capture_executor() as facts:
         try:
-            result = _execute_record(session, approved, plan, still_allowed, forms)
+            result = write_record(forms)
         except ChangeError as exc:
             result = {"error": exc.code, "why": str(exc)}
             facts["outcome"] = "refused"

@@ -370,6 +370,20 @@ def refusal_explanations(problems: list) -> dict:
     return {"erp_explanations": explanations} if explanations else {}
 
 
+def add_refusal_facts(result, session, register, fields, said):
+    from . import preview_texts, year_check
+
+    codes = {p.get("error") for p in said}
+    for fiscal, group in ((True, ("1075", "1047")), (False, ("1557", "1033"))):
+        matching = [code for code in group if code in codes]
+        if matching and (fact := year_check.refusal_fact(session, register, fields, fiscal)):
+            answers = result.setdefault("erp_explanations", {})
+            for code in matching:
+                base = answers.get(code, FISCAL_YEAR_REFUSAL if fiscal else BOOKS_REFUSALS["1557"])
+                answers[code] = base + " " + preview_texts.english_message(fact)
+                result.setdefault("refusal_facts", {})[code] = fact
+
+
 _DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
 
 

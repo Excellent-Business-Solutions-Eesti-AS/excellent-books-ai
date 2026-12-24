@@ -10,10 +10,11 @@ from itertools import islice
 from . import (control, dates, erp, ledger_check, page_texts, privacy, records, register_fields, remote_catalog,
                reports, year_check)
 from .comparison_texts import plural, say
-from . import month_overview
+from . import month_overview, order_status, stock_answers
 
 STOCK = "MCP/stock-without-sales"
 ORDERS = "MCP/open-orders-against-stock"
+ORDER_STATUS = "MCP/order-status"
 PRICES = "MCP/prices-below-cost"
 CUSTOMERS = "MCP/customers-without-invoices"
 SALES = "MCP/sales-by-month"
@@ -22,6 +23,8 @@ PURCHASES = "MCP/purchases-by-month"
 LEDGER = "MCP/ledger-against-account"
 MONTH = "MCP/month-overview"
 YEAR = "MCP/new-year-check"
+ITEM_STOCK = "MCP/item-stock"
+UNCONFIRMED_STOCK = "MCP/unconfirmed-stock-documents"
 SECONDS = 120
 SHOWN = 200            # order numbers in one cell: a cut list made an AI read all orders itself
 LIMIT = 250_000
@@ -48,6 +51,17 @@ def _monthly_spec(groupings):
 
 
 ENTRIES = {
+    ORDER_STATUS: _entry(ORDER_STATUS, "modSO", say("en", "cmp.order.title"), say("et", "cmp.order.title"),
+                         say("en", "cmp.order.question"), say("et", "cmp.order.question"),
+                         r"^(?=.*\b(orders?\b|(müügi)?tellimus))(?=.*\b(stuck\b|stages?\b|status\b|late\b|overdue\b|"
+                         r"where (is|are)|shipped\b|open (sales )?orders? (of|for|by (the |our )?customer) |kliendi avatud|"
+                         r"been invoiced\b|past (their |the )?planned delivery date|"
+                         r"kinni\b|seis|hilj|hiline|kus\b|etap|lähetatud|arve tehtud|lähetuse kuupäeva ületanud))",
+                         {k: {"type": "boolean" if k == "late" else "string",
+                              "label": " / ".join(say(lang, "cmp.order.spec." + k) for lang in ("en", "et"))}
+                          for k in ("order", "customer", "late")}),
+    ITEM_STOCK: stock_answers.entry(_entry, ITEM_STOCK, item=True),
+    UNCONFIRMED_STOCK: stock_answers.entry(_entry, UNCONFIRMED_STOCK, item=False),
     YEAR: _entry(YEAR, "modNL", say("en", "cmp.year.title"), say("et", "cmp.year.title"),
                  say("en", "cmp.year.question"), say("et", "cmp.year.question"),
                  r"\b(ready for (the )?((new|next) (fiscal |financial )?year|20\d\d)|year change|next fiscal year|"
@@ -191,6 +205,20 @@ def _purchases_match(text):
 
 def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
+    if rid == ORDER_STATUS:
+        text = f"{question or ''} {keywords or ''}".casefold()
+        if matches(ORDERS, question, keywords) or re.search(
+                r"\b(value|amount|worth|summa|väärtus|purchas|supplier|vendor|shortage|buy|how (do|to|can)|where (can|do)|customers? (without|not)|"
+                r"customers?.*(no invoice|not .*invoiced)|as of\b|unconfirmed orders?|orders? (are |is )?unconfirmed|"
+                r"order confirmation|ostu|tarnija|puudujää|osta\b|kuidas|kus saab|trüki|kliend.*arve|"
+                r"seisuga|kinnitamata|kinnitus)", text):
+            return False
+        # A numbered order can name a customer such as Northern Stock or Laomaja.
+        if re.search(r"\b(stock|lao)", text) and not re.search(
+                r"\b(order|(?:müügi)?tellimus)\s+\d+\b.*\b(for|customer|klient|kliendile)\s+.*\b(stock|lao)", text):
+            return False
+    if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+        return stock_answers.matches(rid == ITEM_STOCK, question, keywords)
     if rid == MONTH:
         return month_overview.matches(question, keywords)
     if rid == YEAR and re.search(
@@ -260,6 +288,11 @@ def _code(spec):
 
 
 def _sources(rid, spec):
+    if rid == ORDER_STATUS:
+        yield order_status.source(spec)
+        return
+    if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+        return  # Check each register at its read so the others can still answer.
     if rid == YEAR:
         return  # Each read is optional. Name unavailable registers in the answer.
     if rid == LEDGER:
@@ -338,6 +371,10 @@ def _listing(session, reg, fields, *, unchecked=None):
 def check_spec(doc, spec, language="en"):
     prefix = "cmp.purchases.spec." if doc["id"] == PURCHASES else "cmp.spec."
     reports.check_given(doc, spec)
+    if doc["id"] == ORDER_STATUS:
+        return order_status.check_spec(spec, language)
+    if doc["id"] in (ITEM_STOCK, UNCONFIRMED_STOCK):
+        return stock_answers.check_spec(doc["id"] == ITEM_STOCK, spec, language)
     if doc["id"] == YEAR:
         return year_check.check_spec(spec, language)
     if doc["id"] == LEDGER:
@@ -414,6 +451,10 @@ def _card_span(rid, reg, spec):
 
 
 def _narrower(rid, reg, spec, language, prior, reason):
+    if rid == ORDER_STATUS:
+        return "" if "order" in spec else say(language, "cmp.order.narrow")
+    if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+        return ""
     if rid in (LEDGER, YEAR):
         return ""
     if rid == MONTH:
@@ -468,7 +509,9 @@ def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_
     if sort in ("InvDate", "TransDate"):
         span = period or spec["sStartDate"] + ":" + spec["sEndDate"]
     params = dict(sort=sort, fields=",".join(head + lines))
-    params.update(filters or _filter(reg, spec))
+    # A lookup by order number includes closed orders too.
+    if rid != ORDER_STATUS or reg != "ORVc" or "order" not in spec:
+        params.update(filters or _filter(reg, spec))
     if span:
         params["range"] = span
     try:
@@ -484,6 +527,13 @@ def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_
             page = records._read_on(reader, reg, params, first, sort, span, cap,
                                     None, bool(lines), set(head) - set(lines), max_records=limit,
                                     max_lines=LINE_LIMIT if lines else None)
+            if page["why"] == "key" and cap == records.READ_CAP and reg == "ORVc" and sort == "OSFlag":
+                # Restart once by date, keeping the open, closed and customer filters and the same deadline.
+                del first, page
+                sort, span = "OrdDate", ""
+                params.pop("range")
+                params.update({"sort": sort, "filter.OSFlag": "1"})
+                continue
             if page["why"] != "key" or cap == records.READ_CAP:
                 break
             # One key filled the small page. Restart the range once under the same deadline.
@@ -558,7 +608,8 @@ def _last_year(day, *, end=False):
     return day.replace(year=day.year - 1, day=number).isoformat()
 
 
-_TITLES = {STOCK: "cmp.stock.title", PRICES: "cmp.prices.title", CUSTOMERS: "cmp.customers.title",
+_TITLES = {ORDER_STATUS: "cmp.order.title", STOCK: "cmp.stock.title", PRICES: "cmp.prices.title",
+           CUSTOMERS: "cmp.customers.title",
            GROSS_PROFIT: "cmp.gp.title", LEDGER: "cmp.ledger.title", YEAR: "cmp.year.title",
            ORDERS: "cmp.orders.title", SALES: "cmp.sales.title", PURCHASES: "cmp.purchases.title"}
 _COLUMNS = {
@@ -571,6 +622,10 @@ _COLUMNS = {
 
 
 def _headings(rid, language, *, split=False, monthly=True, previous=False, months=()):
+    if rid == ORDER_STATUS:
+        return order_status.headings(language, split)
+    if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+        return stock_answers.headings(rid == ITEM_STOCK, language, split)
     if rid == YEAR:
         return year_check.headings(language)
     if rid == LEDGER:
@@ -603,8 +658,10 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
     """Resolve English aliases once for both the answer and its workbook. Month codes are literal."""
     if language == "en" or not (select or where or sums or group_by):
         return select, where, sums, group_by
-    options = dict(split=rid == ORDERS and _per_warehouse(spec), monthly=_month_rows(rid, spec),
-                   previous=rid in _MONTHLY_BY and _previous(spec))
+    split = "order" in spec if rid == ORDER_STATUS else rid == ORDERS and _per_warehouse(spec)
+    options = dict(split=split, monthly=_month_rows(rid, spec), previous=rid in _MONTHLY_BY and _previous(spec))
+    if rid == ITEM_STOCK:
+        options["split"] = spec.get("history") == "yes"
     printed = _headings(rid, language, **options)
     aliases = {en: local for en, local in zip(_headings(rid, "en", **options), printed) if en not in printed}
 
@@ -618,6 +675,10 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
 
 def excel_spec(rid, field, value, language):
     """Localise comparison options in the workbook. Keep codes and the AI's run card intact."""
+    if rid == ORDER_STATUS:
+        return say(language, "cmp.order.spec." + field), reports._typed(value, "boolean") if field == "late" else value
+    if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+        return stock_answers.excel_spec(field, value, language)
     if rid == YEAR:
         return say(language, "cmp.year.date"), value
     if rid == LEDGER:
@@ -641,6 +702,9 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
     reader = _Reader(session, records._now(), seconds=SECONDS)
     token = erp.desktop_read_remaining.set(reader.remaining)
     try:
+        if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+            return stock_answers.run(reader, rid, spec, language, hr_gate, select, where, sums, group_by,
+                                     max_rows, full_table)
         if rid == MONTH:
             return month_overview.run(reader, spec, select, where, sums, group_by, max_rows, language,
                                       hr_gate, full_table=full_table)
@@ -669,7 +733,16 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
         if stock and reader.remaining() > 0:
             data["values"] = _valuation(stock, session, reader)
         for reg, head, lines in sources:
-            rows = _read(reader, rid, reg, head, lines, spec, language)
+            if rid == ORDER_STATUS:
+                if sums:
+                    raise reports.SpecError(say(language, "cmp.order.no_sum"))
+                filters = {} if "order" in spec else _filter(reg, spec)
+                if "customer" in spec:
+                    filters["filter.CustCode"] = spec["customer"].strip()
+                rows = _read(reader, rid, reg, head, lines, spec, language,
+                             period=str(spec.get("order", 1)).strip(), filters=filters)
+            else:
+                rows = _read(reader, rid, reg, head, lines, spec, language)
             if isinstance(rows, dict):
                 return rows
             data[reg] = rows
@@ -714,6 +787,11 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
                 defaults = headings[start:start + 3]
                 margin = (defaults[0], total, headings[start + 3])
             sums = list(dict.fromkeys([*(sums or []), *defaults]))
+            code_fields = (headings[0],)
+        elif rid == ORDER_STATUS:
+            if "order" in spec and not data[reg]:
+                return dict(id=rid, spec=spec, empty=True, notes=[say(language, "cmp.order.missing", n=spec["order"])])
+            headings, rows, notes = order_status.run(reader, data[reg], spec, language, hr_gate, date.today())
             code_fields = (headings[0],)
         elif rid == ORDERS:
             headings, rows, notes = _orders(data, code, language, spec.get("warehouse", "").strip())

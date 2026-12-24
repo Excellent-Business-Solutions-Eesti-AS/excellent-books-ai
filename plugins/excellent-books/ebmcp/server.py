@@ -98,7 +98,8 @@ RULES:
 - Answer in the language of the question.@@GUIDE@@
 
 find_report first, one report answers: how a month went; sales/purchases/gross profit by month; ledger vs
-account; new year check; stock not sold; short orders, what to buy; prices below cost; customers not invoiced.
+account; new year check; unsold stock; short orders, what to buy; prices below cost; customers not invoiced;
+order status; an item's free stock; unconfirmed stock documents.
 Answer known record and document questions directly with find_records or show_documents.
 Unsure of a register or field: describe_register first, never guess.
 
@@ -111,8 +112,8 @@ FINDING AND RUNNING:
   ARVc, payables APVc (by DueDate); RVal is OUTSTANDING, never turnover.
 - show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related documents: links=true.
   Asked for a file: download="pdf" or the attached file name. Relay `printed`.
-Reports cover periods; registers, today's state. For Excel: download="excel" with run_report
-or find_records and give the person the link or path. Translate headings by position.
+For Excel: download="excel" with run_report or find_records and give the link/path.
+Translate headings by position.
 """
 
 # The Claude guide names Anthropic and Claude Desktop: the plugin points to none (its own skill
@@ -1651,7 +1652,8 @@ async def find_report(question: Annotated[str, Field(description=(
     One report answers each of these, so search here before reading registers: how a month went for the
     owner; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
     match its account; whether Books is ready for the new year; stock not sold; orders short of stock
-    or what to buy; prices below cost; customers not invoiced.
+    or what to buy; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
+    orders; how much of an item is free to sell; which stock documents are unconfirmed.
 
     Args:
         question: the report question, up to 300 characters.

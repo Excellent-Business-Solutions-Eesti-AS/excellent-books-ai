@@ -493,6 +493,11 @@ def write_result(outcome, register, language, *, person=False):
     if not person and language in page_texts.TRANSLATIONS:
         language = "en"
     result = dict(outcome)
+    facts = result.pop("refusal_facts", {})
+    if person and facts:
+        reasons = result["erp_explanations"] = dict(result["erp_explanations"])
+        for code, fact in facts.items():
+            reasons[code] = reasons[code].removesuffix(english_message(fact)) + render(fact, language)
 
     def evidence(row):
         if not isinstance(row, dict) or "field" not in row:
@@ -687,7 +692,55 @@ _DATE_END_ET = (" Kui Books kuupäeva salvestab, kuvatakse see kujul 2027-01-31.
 _RECEIPT_STOCK = "The receipt is created already confirmed, so stock moves immediately."
 
 # Each pair uses the same named placeholders. Planners supply the original display precision.
+_SERIES_NAMES = {
+    "IV": ("sales invoices", "Müügiarvete"), "IVCash": ("POS invoices", "Kassaarvete"),
+    "IP": ("incoming payments", "Laekumiste"), "VI": ("purchase invoices", "Ostuarvete"),
+    "OP": ("outgoing payments", "Tasumiste"), "TR": ("transactions", "Kannete"),
+    "OR": ("sales orders", "Müügitellimuste"), "QT": ("quotations", "Pakkumiste"),
+    "PO": ("purchase orders", "Ostutellimuste"), "PU": ("goods receipts", "Laosissetulekute"),
+    "SH": ("deliveries", "Lähetuste"), "SD": ("write-offs", "Mahakandmiste"),
+    "StockMov": ("stock movements", "Laoliikumiste"), "Ret": ("returned goods", "Tagastatud kaupade"),
+    "RetPU": ("returns to suppliers", "Tarnijatele tagastuste"), "StockTake": ("stocktakings", "Inventuuride"),
+    "Exp": ("expense claims", "Kuluaruannete"), "CO": ("contracts", "Lepingute"),
+    "CLIn": ("cash in", "Kassa sissetulekute"), "CLOut": ("cash out", "Kassa väljaminekute"),
+    "Prod": ("productions", "Tootmiste"), "SVO": ("service orders", "Teenindustellimuste"),
+    "WO": ("work orders", "Töökäskude"), "PR": ("projects", "Projektide"),
+}
+_OUTSIDE = (
+    ("year_after", "{day} is outside your fiscal years (the last one ends on {end}). ",
+     "Kuupäeva {day} jaoks arvestusaastat ei ole (viimane lõpeb {end}). "),
+    ("year_before", "{day} is outside your fiscal years (the first one starts on {start}). ",
+     "Kuupäeva {day} jaoks arvestusaastat ei ole (esimene algab {start}). "),
+    ("year_gap", "{day} is outside your fiscal years. ", "Kuupäeva {day} jaoks arvestusaastat ei ole. "),
+)
+_PLAN_LINES = {
+    **{key: (en + "Books will refuse this until the year is added.",
+             et + "Books ei luba seda enne arvestusaasta lisamist.") for key, en, et in _OUTSIDE},
+    **{key + "_draft": (en + "Books saves the document but refuses to confirm it until the year is added.",
+                        et + "Books salvestab dokumendi, kuid ei luba seda kinnitada enne arvestusaasta lisamist.")
+       for key, en, et in _OUTSIDE},
+    "invoice_send": (
+        "If your company sends e-invoices automatically, Books also sends this invoice to the customer "
+        "when you approve. That cannot be taken back.",
+        "Kui teie ettevõte saadab e-arveid automaatselt, saadab Books arve kinnitamisel ka kliendile. "
+        "Seda ei saa tagasi võtta."),
+    "date_locked": ("Books is locked up to {day}. It may refuse this date.",
+                    "Books on lukus kuni {day}. Books ei pruugi seda kuupäeva lubada."),
+    "last_year": ("Your last fiscal year ends on {day}.", "Teie viimane arvestusaasta lõpeb {day}."),
+    "series_end": ("The number series of {name} end on {day}: {ranges}.",
+                   "{name} numbriseeriad lõpevad {day}: {ranges}."),
+    "receipt_delivery": (
+        "Confirming this receipt can change the quantities on 1 unconfirmed delivery, also for other items.",
+        "Selle laosissetuleku kinnitamine võib muuta koguseid 1 kinnitamata lähetusel, ka teistel artiklitel."),
+    "receipt_deliveries": (
+        "Confirming this receipt can change the quantities on {count} unconfirmed deliveries, also for other items.",
+        "Selle laosissetuleku kinnitamine võib muuta koguseid {count} kinnitamata lähetusel, ka teistel artiklitel."),
+    "receipt_many": (
+        "Confirming this receipt can change the quantities on more than 1,000 unconfirmed deliveries, also for other items.",
+        "Selle laosissetuleku kinnitamine võib muuta koguseid enam kui 1000 kinnitamata lähetusel, ka teistel artiklitel."),
+}
 _MESSAGES = {
+    **_PLAN_LINES,
     "conversion": (
         "The customer, rows and total shown are from the source document. Excellent Books "
         "chooses the rows and quantities and creates an unconfirmed document. "
@@ -954,6 +1007,7 @@ _APPROVAL_DIRECTION = (" Say this to the person in plain words and apply only if
 _PAYMENT_DIRECTION = (" Say this to the person in plain words and apply only if they confirm "
                       "this payment step itself.")
 _TOOL_TEMPLATES = {
+    **{key: pair[0] for key, pair in _PLAN_LINES.items()},
     "contact_default": "Excellent Books ticks Customer on a new contact. For a supplier use plan_contacts.",
     "bank_fee_invoice": "Bank fee {fee} on invoice {invoice}" + _FEE,
     "bank_fee_line": "Bank fee {fee} on this line" + _FEE,
@@ -1054,6 +1108,9 @@ def _render(value, language, *, tool=False):
         if more := args["more"]:
             codes += translated(language, "preview.more").format(more=more)
         args = dict(args, codes=codes)
+    elif key == "series_end":
+        name = page_texts.TRANSLATIONS.get(language, {}).get("series." + args["prefix"]) if localized else None
+        args = dict(args, name=name or _SERIES_NAMES[args["prefix"]][int(language == "et")])
     elif key == "receipt_closed":
         args = dict(args, codes=", ".join(args["codes"]))
     elif key == "receipt_seen":
@@ -1123,14 +1180,15 @@ def _project(preview, format_message, *, tool=False, language="en"):
         # Keep the original warning key in the stored preview, which the approval digest binds.
         result["warning"] = message("expense_approval")
     elif (isinstance(register, str) and register.casefold() == "ivvc"
-            and result.get("warning") == message("document_approval")
-            and _number_key(_invoice_type(result)) != "3"):
+            and result.get("warning") == message("document_approval")):
         # An approved sales invoice is reversed by a credit note, which this connector plans
         # (Kaupo's test 2026-12-07); a credit note itself keeps the document warning.
-        result["warning"] = message("invoice_approval")
-        if result.get("price_note"):
-            result["warning"] = (format_message(result["warning"]) + " "
-                                 + format_message(message("invoice_missing_price")))
+        if _number_key(_invoice_type(result)) != "3":
+            result["warning"] = message("invoice_approval")
+            if result.get("price_note"):
+                result["warning"] = (format_message(result["warning"]) + " "
+                                     + format_message(message("invoice_missing_price")))
+        result["warning"] = format_message(result["warning"]) + " " + format_message(message("invoice_send"))
     for key in ("warning", "warnings"):
         if key in result:
             value = result[key]

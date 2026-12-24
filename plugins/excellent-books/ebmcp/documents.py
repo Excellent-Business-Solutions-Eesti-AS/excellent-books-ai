@@ -566,7 +566,8 @@ def _stock_overview(rows):
             total = quantities
         else:
             locations.append({"Location": row.get("Location", ""), **quantities})
-    note = "on_sales_orders counts undelivered quantities on confirmed and unconfirmed orders."
+    note = ("Orders and reserved are Books' own counters, which can be out of date. For figures from the documents and what is "
+            "free to sell, use run_report MCP/item-stock. on_sales_orders includes unconfirmed orders.")
     if missing:
         note += " Quantities shown as null could not be read."
     return {"total": total or {"error": "could not be read"}, "locations": locations, "note": note}

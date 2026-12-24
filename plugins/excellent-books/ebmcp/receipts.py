@@ -51,7 +51,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Callable, Optional
 
 from . import (approval, audit, changes, contacts, control, dates, documents, erp, preview_texts, privacy, unfinished_write,
-               write_outcome)
+               write_outcome, year_check)
 from .erp import FORM_CONTENT_TYPE, reply_problems
 from .money import total as money_total
 
@@ -559,6 +559,7 @@ ITEM_FIELDS = "Code,Name,BarCode,AlternativeCode,EUCodex,ItemType,Terminated"
 # The reference demo answers the trimmed item list in 0.10 s for 121 items / 27 kB. A real
 # catalogue is bigger; past this the resolver stops being the cheap thing it is here and the
 # caller is told to give Books item codes instead of guessing from a spreadsheet.
+SHORT_READS = 10          # a short read takes about 0.1 s, the whole list seconds
 MAX_ITEMS = 20000
 # Every register read carries one, for the reason the read path already documents: a `sort` on
 # a field a register carries but is not indexed on does not fail, it hangs.
@@ -602,6 +603,29 @@ def _items_by_code(session, codes):
         items.extend(row for row in _records(response, "INVc", "The item code")
                      if _clean(row.get("Code")).casefold() == folded)
     return items
+
+
+def _exact(session, register, fields, code) -> list:
+    """The one record with exactly this code, or nothing."""
+    if not code or ":" in code:
+        return []
+    check_register(register)
+    response = session.rest_get("/" + register, timeout=TIMEOUT, sort="Code", fields=fields, range=f"{code}:{code}")
+    if response.status == 422:      # Books cannot use some codes as a range, such as A%10
+        return []
+    rows = [r for r in _records(response, register, "The code") if _clean(r.get("Code")) == code]
+    return rows if len(rows) == 1 else []
+
+
+def _items_for(session, codes) -> list | None:
+    """A few exact codes are read one by one. Anything else reads the item list, as before."""
+    found, distinct = [], list(dict.fromkeys(codes))
+    for code in distinct[:SHORT_READS + 1]:
+        rows = _exact(session, "INVc", ITEM_FIELDS, code) if len(distinct) <= SHORT_READS else []
+        if not rows:
+            return fetch_items(session)
+        found += rows
+    return found
 
 
 def fetch_stock(session, codes, timeout: float = TIMEOUT) -> dict:
@@ -1135,7 +1159,7 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
     stored_comment = comment if supplier_invoice_nr else (mark + " " + comment).strip()
     _check_text_limits(comment, stored_comment, supplier_invoice_nr)
 
-    known = fetch_vendors(session)
+    known = _exact(session, "CUVc", VENDOR_FIELDS, _clean(vendor)) or fetch_vendors(session)
     try:
         vendor_match = resolve_vendor(known, vendor)
     except NoMatch:
@@ -1172,7 +1196,7 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
         if line.get("quantity") is None or not str(line["quantity"]).strip():
             raise PlanError(f"Line {index + 1} has no quantity.")
         tokens.append(_clean(line.get("item")) or _clean(line.get("code")))
-    items = fetch_items(session)
+    items = _items_for(session, tokens)
     code_only = items is None
     if code_only:
         items = _items_by_code(session, tokens)
@@ -1276,6 +1300,7 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
             warnings.append(preview_texts.message("receipt_seen", invoice=supplier_invoice_nr,
                                                  receipts=already))
 
+    warnings += year_check.plan_warnings(session, "PUVc", trans_date, True, receipt=True)
     preview = {
         "status": "ready_to_post",
         "vendor": vendor_match["code"],
@@ -1445,8 +1470,8 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
     expected = dict(planned["expected"])
     try:
         check_register("PUVc")
-        vendors = fetch_vendors(session)
-        items = None if planned.get("code_only") else fetch_items(session)
+        vendors = _exact(session, "CUVc", VENDOR_FIELDS, planned["vendor"]) or fetch_vendors(session)
+        items = None if planned.get("code_only") else _items_for(session, expected)
         if items is None:
             items = _items_by_code(session, expected)
         current = _reference_fingerprint(vendors, items, planned["vendor"], expected)
@@ -1620,6 +1645,7 @@ def execute_receipt(session, approved: approval.Approved, plan: approval.Plan) -
                 result["erp_said"] = said
         if posted is not True:
             explanations = write_outcome.refusal_explanations(said)
+            write_outcome.add_refusal_facts(explanations, session, "PUVc", {"TransDate": planned["trans_date"]}, said)
             if explanations or nothing_saved:
                 result.update(erp_said=said, **explanations)
     if not_saved:

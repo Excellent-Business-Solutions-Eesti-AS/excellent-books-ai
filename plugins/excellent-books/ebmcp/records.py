@@ -35,6 +35,7 @@ import datetime
 import re
 import time
 from collections import Counter, defaultdict
+from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Optional
@@ -48,6 +49,7 @@ from .erp import (CompanyAccessError, HTTPException, IncompleteRead, MyStandardU
                   records_with_lines)
 
 READ_CAP = 5000
+FOUND = 20      # at most this many found records are read one by one (0.06 s each)
 EXCEL_ROWS = 100_000
 # Totals, groups, count rules and filtered lists resume at the last key reached
 # within this time budget (ESTSTD-2042). Measured on pkorea 2026-12-11: one
@@ -1101,6 +1103,12 @@ def _read_keys(reader, register, params, timeout, keys):
     return replies
 
 
+def _joined(replies, sort):
+    """Exact replies as the one list the rest of the read expects."""
+    rows = b"".join(r.body.strip()[_ROOT_DATA.match(r.body.strip()).end(1):-len(b"</data>")] for r in replies)
+    return replace(replies[0], body=b'<data sort="%s">' % sort.encode() + rows + b"</data>")
+
+
 def _comparison_note(register):
     from . import comparisons, report_search
 
@@ -1172,7 +1180,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
          match: Optional[dict] = None, where: Optional[dict] = None,
          sums: Optional[list] = None, max_rows: Optional[int] = None,
          root: Optional[Path] = None, timeout: Optional[float] = None,
-         group_by: Optional[str] = None, *, _retry=True, full_table=False, _added_currency=None) -> dict:
+         group_by: Optional[str] = None, *, _retry=True, full_table=False, _added_currency=None,
+         _found=None) -> dict:
     """One register, one key, one span — filtered, totalled, grouped and truncated here.
 
     `group_by` exists because of the first speed baseline (2026-09-30): "group those by
@@ -1600,6 +1609,31 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     reads_on = bool((rule and not first_page) or sums or group_by or count_orders or
                     (full_table and not privacy.is_secret_field(sort, register=register)) or
                     (where and not ranged and not privacy.is_secret_field(sort, register=register)))
+    if (register in ("CUVc", "INVc") and where and listing_page and sort == "Code" not in where and _found is None
+            and not (span or match or by_line or (fields and set(fields) <= {sort, *where}))):
+        # Finding a contact by name read eleven fields of all 7,299 contacts: 6.7 s. Find the codes
+        # with the searched fields only (1.7 s), then read just those records.
+        found = find(session, register, sort, "", [sort, *where], None, where, None, FOUND + 1, root, timeout)
+        hits = found.get("rows") or []
+        if found.get("row_count_total") == 0:
+            if fields:
+                found["fields"] = list(fields)
+            found["notes"] = list(dict.fromkeys([*notes, *found["notes"]]))
+            return found
+        # A blank searched field needs the whole list to be told from a wrong field name.
+        if (found.get("row_count_total") == len(hits) == len({row.get(sort) for row in hits}) <= FOUND
+                and all(row.get(f) for row in hits for f in (sort, *where))):
+            exact = {"codes": [row[sort] for row in hits], "partial": found.get("partial")}
+            result = find(session, register, *requested, full_table=full_table, _found=exact)
+            if result is None:      # no time left to read the whole list again: keep what was found
+                return found
+            if exact.get("read") and found.get("partial") and "rows" in result:
+                stopped = {k: found[k] for k in ("partial", "stopped_at", "after_key_range", "continue_range",
+                                                 "row_count_total", "reads", "truncated") if k in found}
+                if "continue_range" in result:      # the full records filled the answer sooner
+                    return {**stopped, **result, "stopped_at": result["continue_range"].rstrip(":")}
+                result = {**result, **stopped, "notes": list(dict.fromkeys([*result["notes"], *found["notes"]]))}
+            return result
     key_added = deferred_key = False
     params = {"sort": sort, "limit": cap + 1}
     if span:
@@ -1660,7 +1694,14 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if listing_page and len(points) > limit:
         points = []  # Let Books order the page and supply the first unseen key.
     reader = session
-    response = _whole(session.rest_get("/%s" % register, timeout=timeout or TIMEOUT, **params))
+    replies = _found and _read_keys(_PageReads(session, started), register, params, timeout, _found["codes"])
+    if replies:
+        _found["read"] = True
+        response = _joined(replies, sort)
+    elif _found and _found["partial"]:
+        return None
+    else:
+        response = _whole(session.rest_get("/%s" % register, timeout=timeout or TIMEOUT, **params))
     if deferred_key and getattr(response, "status", 200) < 400:
         projected = list_lines(response.body, register)
         if len(projected) > min(cap, limit) or reports.fit_budget({"rows": projected}).get("truncated"):
@@ -2092,6 +2133,9 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if check_vat and not group_by and any(_inclusive(r) for r in rows[:len(shaped["rows"])]):
         notes.append("In the rows shown, Sum1 includes VAT on documents with VAT-inclusive prices.")
         file_note("rows")
+    if register == "ItemStatusVc" and {"OrddOut", "POQty", "RsrvQty"}.intersection(fields or ()):
+        notes.append("OrddOut, POQty and RsrvQty are Books' own counters and can be out of date. For what is free to "
+                     "sell, what holds it and where stock went, use run_report MCP/item-stock with the item code.")
     for note in (entry or {}).get("always_say") or []:
         if register == "IVVc" and currency and "totals_by_currency" not in currency:
             note = note.removeprefix("Amounts are in each invoice's own currency.").lstrip()

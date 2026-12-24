@@ -1867,7 +1867,7 @@ def data_attrs(body) -> dict:
     """
     text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body)
     found = _DATA.search(text[:2000])
-    return _attrs(found.group(1)) if found else {}
+    return {k: html.unescape(v) for k, v in _attrs(found.group(1)).items()} if found else {}
 
 
 _PROBLEM = re.compile(r"<(message|error)\b([^>]*)>")
