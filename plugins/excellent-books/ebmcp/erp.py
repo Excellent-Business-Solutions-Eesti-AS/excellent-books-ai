@@ -1299,6 +1299,10 @@ class Session:
         register read CAN hang — sorting on a field a register carries but is not indexed on
         did not answer in 120 s on the demo database.
         """
+        if "%" in str(params.get("range") or ""):
+            # Books decodes `range` twice and `filter.` once: "SOODUS 10%" came back as another code
+            # (pkorea 1381, both sign-ins, 2026-12-25).
+            params["range"] = str(params["range"]).replace("%", "%25")
         query = ("?" + urllib.parse.urlencode(params)) if params else ""
         for name, value in urllib.parse.parse_qsl(urllib.parse.urlsplit(path + query).query):
             if name.strip().casefold() == "sort" and value.strip().casefold() == "uuid":

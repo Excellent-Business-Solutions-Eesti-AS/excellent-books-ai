@@ -1185,7 +1185,7 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
         parts.append(f'<table class="pairs"><tr><th scope="row">{_text(copy["record_type"])}</th>'
                      f'<td>{_value(record_type)}</td></tr></table>')
     for key, value in data.items():
-        if (key in ("status", "contact_name", "item_name", "item_names", "correlation")
+        if (key in ("status", "contact_name", "payer_name", "item_name", "item_names", "correlation")
                 or key in _WARNINGS or key in _NOTES
                 or (key == "register" and has_register)):
             continue

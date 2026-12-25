@@ -10,12 +10,16 @@ from itertools import islice
 from . import (control, dates, erp, ledger_check, page_texts, privacy, records, register_fields, remote_catalog,
                reports, year_check)
 from .comparison_texts import plural, say
-from . import (accruals, incoming_einvoices, late_entries, month_overview, order_status, stock_answers,
-               unconfirmed_payments)
+from . import (accruals, card_gaps, contracts_due, incoming_einvoices, invoice_change, late_entries, month_overview,
+               order_status, quotations, stock_answers, unconfirmed_payments)
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
-_CLOSE = {LATE: late_entries, ACCRUALS: accruals}
+CARD_GAPS = "MCP/card-gaps"
+INVOICE_CHANGE = "MCP/invoice-change-check"
+_CLOSE = {LATE: late_entries, ACCRUALS: accruals, CARD_GAPS: card_gaps, INVOICE_CHANGE: invoice_change,
+          contracts_due.ID: contracts_due}
+_QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
 _WAITING = {PAYMENTS: unconfirmed_payments, EINVOICES: incoming_einvoices}
@@ -60,6 +64,7 @@ def _monthly_spec(groupings):
 
 ENTRIES = {
     **{rid: module.entry(_entry, rid) for rid, module in _CLOSE.items()},
+    **{rid: quotations.entry(_entry, rid) for rid in _QUOTATIONS},
     **{rid: _entry(rid, mod.MODULE, say("en", mod.PREFIX + "title"), say("et", mod.PREFIX + "title"),
                    say("en", mod.PREFIX + "question"), say("et", mod.PREFIX + "question"), mod.KEYWORDS,
                    {k: {"type": "date" if k == "since" else "string",
@@ -221,6 +226,8 @@ def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
     if rid in _CLOSE:
         return _CLOSE[rid].matches(question, keywords)
+    if rid in _QUOTATIONS:
+        return quotations.matches(rid, question, keywords)
     if rid == YEAR and year_check.rate_question(question, keywords):
         return True
     if rid in _WAITING:
@@ -315,7 +322,7 @@ def _sources(rid, spec):
         return
     if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
         return  # Check each register at its read so the others can still answer.
-    if rid == YEAR or rid in _CLOSE:
+    if rid == YEAR or rid in _CLOSE or rid in _QUOTATIONS:
         return  # Each read is optional. Name unavailable registers in the answer.
     if rid == LEDGER:
         yield from ledger_check.sources(spec)
@@ -393,8 +400,12 @@ def _listing(session, reg, fields, *, unchecked=None):
 def check_spec(doc, spec, language="en"):
     prefix = "cmp.purchases.spec." if doc["id"] == PURCHASES else "cmp.spec."
     reports.check_given(doc, spec)
+    if doc["id"] in (CARD_GAPS, contracts_due.ID):
+        return _CLOSE[doc["id"]].check_spec(spec, language)
     if doc["id"] in _CLOSE:
         return _CLOSE[doc["id"]].check_spec(spec, language, date.today())
+    if doc["id"] in _QUOTATIONS:
+        return quotations.check_spec(doc["id"], spec, language, date.today())
     if doc["id"] in _WAITING:
         return _WAITING[doc["id"]].check_spec(spec, language)
     if doc["id"] == ORDER_STATUS:
@@ -653,6 +664,8 @@ _COLUMNS = {
 def _headings(rid, language, *, split=False, monthly=True, previous=False, months=()):
     if rid in _CLOSE:
         return _CLOSE[rid].headings(language, split)
+    if rid in _QUOTATIONS:
+        return quotations.headings(rid, language)
     if rid in _WAITING:
         return _WAITING[rid].headings(language, split)
     if rid == ORDER_STATUS:
@@ -689,7 +702,7 @@ def _month_rows(rid, spec):
 
 def resolve_columns(rid, spec, language, select, where, sums, group_by):
     """Resolve English aliases once for both the answer and its workbook. Month codes are literal."""
-    if language == "en" or not (select or where or sums or group_by):
+    if not (select or where or sums or group_by) or (language == "en" and "," not in (group_by or "")):
         return select, where, sums, group_by
     split = "order" in spec if rid == ORDER_STATUS else rid == ORDERS and _per_warehouse(spec)
     options = dict(split=split, monthly=_month_rows(rid, spec), previous=rid in _MONTHLY_BY and _previous(spec))
@@ -707,13 +720,15 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
 
     return (select and [column(name) for name in select],
             where and {column(name): value for name, value in where.items()},
-            sums and [column(name) for name in sums], column(group_by))
+            sums and [column(name) for name in sums], reports.group_columns(group_by, printed, aliases))
 
 
 def excel_spec(rid, field, value, language):
     """Localise comparison options in the workbook. Keep codes and the AI's run card intact."""
     if rid in _CLOSE:
         return _CLOSE[rid].excel_spec(field, value, language)
+    if rid in _QUOTATIONS:
+        return quotations.excel_spec(field, value, language)
     if rid in _WAITING:
         if field == "side":
             value = say(language, "cmp.wait." + value)
@@ -785,12 +800,26 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
     reader = _Reader(session, records._now(), seconds=SECONDS)
     token = erp.desktop_read_remaining.set(reader.remaining)
     try:
-        if rid in _CLOSE:
-            module = _CLOSE[rid]
-            header = module.headings(language, spec)
-            title, values, notes = module.run(reader, spec, language, hr_gate, date.today())
+        if rid in _CLOSE or rid in _QUOTATIONS:
+            if rid in _QUOTATIONS:
+                header = quotations.headings(rid, language)
+                if rid == quotations.RESULTS and header[3] in (sums or []):
+                    raise reports.SpecError(say(language, "cmp.gp.no_sum"))
+                title, values, notes = quotations.run(reader, rid, spec, language, hr_gate, date.today())
+            else:
+                module = _CLOSE[rid]
+                header = module.headings(language, spec)
+                if rid == contracts_due.ID:
+                    contracts_due.check_sums(sums, language)
+                title, values, notes = module.run(reader, spec, language, hr_gate, date.today())
             rows = [dict(zip(header, row)) for row in values]
-            answer = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows)
+            match = _exact(rows, where, code_fields=(header[1],)) if rid == CARD_GAPS else None
+            if rid == quotations.FOLLOW and header[5] in (sums or []):
+                match = reports._prepare_where(where)
+                if len({row[header[6]] for row in rows if match(row)}) > 1:
+                    raise reports.SpecError(say(language, "cmp.wait.no_sum"))
+            answer = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows,
+                                         prepared_where=match)
             if not full_table and "budget_note" in reports.fit_budget(answer):
                 notes.append(answer.pop("budget_note"))
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
@@ -903,8 +932,9 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
         matches = _exact(rows, where, code_fields=code_fields)
         shaped = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows,
                                      prepared_where=matches)
+        group_amounts = None
         if monthly:
-            _sales_totals(shaped, rows, exact, matches, group_by, margin=margin)
+            group_amounts = _sales_totals(shaped, rows, exact, matches, group_by, margin=margin)
             if profit:
                 selected = (row[headings[0]] for row in rows if matches(row))
                 if spec.get("by") in ("item", "item_group"):
@@ -941,13 +971,14 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
                                advice=_in_time(rid, spec, language))
         shaped.update(id=rid, spec=spec, title=say(language, _TITLES[rid]),
                       header=headings, notes=notes, empty=not shaped["row_count_total"])
-        answer = reports.table_answer(shaped, max_rows, full_table=full_table, language=language)
+        answer = reports.table_answer(shaped, max_rows, full_table=full_table, language=language,
+                                      group_amounts=group_amounts)
         if profit and report_offered:
             if note := _fifo_note(report_offered, session, spec, language):
                 notes.append(note)
         return answer
     except reports.SpecError as exc:
-        return {"error": "bad_spec", "id": rid, "why": str(exc)}
+        return {"error": exc.code, "id": rid, "why": str(exc)}
     finally:
         erp.desktop_read_remaining.reset(token)
 
@@ -1046,6 +1077,7 @@ def _sales_totals(shaped, rows, exact, matches, group_by, *, margin=None):
     """Filter on printed cells, but add the unrounded amounts even for a short page or Excel."""
     totals = Counter()
     groups = defaultdict(Counter)
+    pair = shaped.get("group_fields")
     for row, amounts in zip(rows, exact):
         if not matches(row):
             continue
@@ -1054,7 +1086,8 @@ def _sales_totals(shaped, rows, exact, matches, group_by, *, margin=None):
             if isinstance(value, Decimal):
                 totals[key] += value
                 if group_by:
-                    groups[row[group_by]][key] += value
+                    group_key = reports.group_key(row, pair) if pair else row[group_by]
+                    groups[group_key][key] += value
 
     def update(target, amounts):
         target.update({k: _printed(v) for k, v in amounts.items()})
@@ -1064,7 +1097,9 @@ def _sales_totals(shaped, rows, exact, matches, group_by, *, margin=None):
 
     update(shaped["totals"], totals)
     for group in shaped["groups"]:
-        update(group["sums"], groups[group["key"]])
+        key = (group["key"], group["key2"]) if pair else group["key"]
+        update(group["sums"], groups[key])
+    return groups
 
 
 def _line_net(row, rates):

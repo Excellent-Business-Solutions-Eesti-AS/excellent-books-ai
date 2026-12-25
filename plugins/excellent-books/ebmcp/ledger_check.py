@@ -659,14 +659,17 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
     matches = cmp._exact(rows, where, code_fields=(header[4],))
     answer = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows,
                                  prepared_where=matches)
+    pair = answer.get("group_fields")
     for amount in set(header[6:9]) & answer["totals"].keys():
         totals = defaultdict(Decimal)
         for row, original in zip(rows, exact):
             if matches(row):
-                totals[row.get(group_by)] += original[amount]
+                key = reports.group_key(row, pair) if pair else row.get(group_by)
+                totals[key] += original[amount]
         answer["totals"][amount] = _printed(sum(totals.values(), _ZERO))
         for group in answer["groups"]:
-            group["sums"][amount] = _printed(totals[group["key"]])
+            key = (group["key"], group["key2"]) if pair else group["key"]
+            group["sums"][amount] = _printed(totals[key])
     if not full_table and "budget_note" in reports.fit_budget(answer):
         notes.append(answer.pop("budget_note"))
     if reader.remaining() <= 0:

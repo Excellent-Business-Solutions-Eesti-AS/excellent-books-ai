@@ -548,6 +548,8 @@ def outcome_summary(outcome, register, language, *, record_id=None):
     summary = _record_summary(outcome, register, language, record_id)
     if found := outcome.get("conversion_found"):
         summary += "\n" + render(message("conversion_found", numbers=", ".join(found)), language)
+    elif contact := outcome.get("conversion_hold"):
+        summary += "\n" + render(message("conversion_hold", contact=contact), language)
     elif outcome.get("conversion_nothing"):
         key = "credit_nothing" if outcome.get("credit_note") else "conversion_nothing"
         summary += "\n" + render(message(key), language)
@@ -739,8 +741,73 @@ _PLAN_LINES = {
         "Confirming this receipt can change the quantities on more than 1,000 unconfirmed deliveries, also for other items.",
         "Selle laosissetuleku kinnitamine võib muuta koguseid enam kui 1000 kinnitamata lähetusel, ka teistel artiklitel."),
 }
+_RECEIPTS_PART = (" {receipts} of it is on receipts nobody confirmed.",
+                  " Sellest {receipts} on laekumistel, mida keegi ei ole kinnitanud.")
+_OVERDUE = {
+    "debt_overdue_one": ("Customer {customer}: 1 invoice overdue, {amount}, due {day}.",
+                         "Kliendil {customer} on üle tähtaja 1 arve, {amount}, tähtaeg oli {day}."),
+    "debt_overdue": ("Customer {customer}: {count} invoices overdue, {amount}, the oldest due {day}.",
+                     "Kliendil {customer} on üle tähtaja {count} arvet, {amount}, vanima tähtaeg oli {day}."),
+}
+_ON_HOLD = ("{contact} is on hold in Books. ", "Kontakt {contact} on Booksis ootel. ")
+_HOLD_LINES = {
+    "hold_order": ("Books saves the order, but makes no invoice from it until the hold is taken off.",
+                   "Books salvestab tellimuse, kuid ei tee sellest arvet enne, kui märge „Ootel“ on eemaldatud."),
+    "hold_quotation": ("Books saves the quotation, but makes no invoice from its order until the hold is taken off.",
+                       "Books salvestab pakkumise, kuid ei tee selle tellimusest arvet enne, kui märge „Ootel“ on eemaldatud."),
+    "hold_invoice": ("Books saves the invoice, but refuses to confirm it until the hold is taken off.",
+                     "Books salvestab arve, kuid ei luba seda kinnitada enne, kui märge „Ootel“ on eemaldatud."),
+    "hold_confirm": ("Books refuses to confirm the invoice until the hold is taken off.",
+                     "Books ei luba arvet kinnitada enne, kui märge „Ootel“ on eemaldatud."),
+    "hold_from_order": ("Books makes no invoice from an order until the hold is taken off, and gives no reason.",
+                        "Books ei tee tellimusest arvet enne, kui märge „Ootel“ on eemaldatud, ega ütle põhjust."),
+}
+_LIMIT = ("Customer {customer}: credit limit {limit}, ", "Kliendi {customer} krediidilimiit on {limit}, ")
+_CUSTOMER_LINES = {
+    "debt_closed": ("Customer {customer} is closed in Books. Books refuses this document.",
+                    "Klient {customer} on Booksis suletud. Books ei luba seda dokumenti salvestada."),
+    "payer_for": ("{payer} pays for {customer}.", "Kliendi {customer} eest maksab {payer}."),
+    "payer_direct": (
+        "{payer} pays for {customer}, but this invoice stays on {customer}. Books does not move it to the payer.",
+        "Kliendi {customer} eest maksab {payer}, aga see arve jääb kliendile {customer}. Books ei vii seda maksjale üle."),
+    "payer_invoice": ("The invoice goes to {payer}, who pays for {customer}.",
+                      "Arve saaja on {payer}, kes maksab kliendi {customer} eest."),
+    **{key: (_ON_HOLD[0] + en, _ON_HOLD[1] + et) for key, (en, et) in _HOLD_LINES.items()},
+    "hold_payer": ("{contact} pays for this customer and is on hold in Books. Check that before you confirm the invoice.",
+                   "Selle kliendi eest maksab {contact}, kes on Booksis ootel. Kontrollige seda enne arve kinnitamist."),
+    **_OVERDUE,
+    **{key + "_receipts": tuple(a + b for a, b in zip(pair, _RECEIPTS_PART)) for key, pair in _OVERDUE.items()},
+    "debt_credits": ("Unused credit notes of customer {customer}: {amount}.",
+                     "Kliendi {customer} kasutamata kreeditarved: {amount}."),
+    "debt_limit": (_LIMIT[0] + "balance {balance}.", _LIMIT[1] + "saldo {balance}."),
+    "debt_limit_with": (_LIMIT[0] + "balance {balance}, with this document {after}.",
+                        _LIMIT[1] + "saldo {balance}, koos selle dokumendiga {after}."),
+    "debt_limit_order": (_LIMIT[0] + "balance {balance}, with the whole order {after}.",
+                         _LIMIT[1] + "saldo {balance}, koos kogu tellimusega {after}."),
+    "debt_limit_overdue": (_LIMIT[0] + "overdue balance {balance}.", _LIMIT[1] + "üle tähtaja saldo {balance}."),
+    "debt_orders_in": ("The balance includes {amount} of orders not invoiced yet.",
+                       "Saldos on ka arveldamata tellimused summas {amount}."),
+    "debt_orders_out": ("The balance is without open orders.", "Saldos ei ole avatud tellimusi."),
+    "debt_orders_part": ("Partly invoiced orders left out of the balance: {n}.",
+                         "Osaliselt arveldatud tellimusi, mida saldos ei ole: {n}."),
+    "debt_limit_card": ("This limit is from the contact card. Dated limits were not checked.",
+                        "See limiit on kontaktikaardilt. Kuupäevaga limiidid jäid kontrollimata."),
+    "debt_limit_refuse": ("Your company's setting makes Books refuse a document over the credit limit.",
+                          "Teie ettevõtte seadistuse tõttu ei luba Books krediidilimiiti ületavat dokumenti salvestada."),
+    "debt_limit_warn": ("Your company's setting makes Books warn about a document over the credit limit.",
+                        "Teie ettevõtte seadistuse tõttu hoiatab Books krediidilimiiti ületava dokumendi eest."),
+    "debt_limit_any": ("Your company's rule stops the credit when any invoice is overdue.",
+                       "Teie ettevõtte reegli järgi peatab krediidi iga üle tähtaja arve."),
+    "debt_note": ("Sales note on the card of {customer}: \"{note}\"",
+                  "Kliendi {customer} kaardil on müügihoiatus: „{note}“"),
+    "conversion_hold": (
+        "Books made no invoice. {contact} is on hold, and Books makes no invoice from an order until the hold is taken off.",
+        "Books ei koostanud arvet. Kontakt {contact} on ootel ja Books ei tee tellimusest arvet enne, "
+        "kui märge „Ootel“ on eemaldatud."),
+}
 _MESSAGES = {
     **_PLAN_LINES,
+    **_CUSTOMER_LINES,
     "conversion": (
         "The customer, rows and total shown are from the source document. Excellent Books "
         "chooses the rows and quantities and creates an unconfirmed document. "

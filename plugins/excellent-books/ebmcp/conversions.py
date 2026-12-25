@@ -3,7 +3,7 @@
 import re
 from xml.etree import ElementTree
 
-from . import approval, audit, changes, control, documents, erp, unfinished_write, write_outcome
+from . import approval, audit, changes, control, customer_lines, documents, erp, unfinished_write, write_outcome
 from .preview_texts import message
 
 
@@ -14,6 +14,8 @@ _ROW = ("ArtCode", "Spec", "Quant", "UnitCode", "Ship", "Price", "vRebate", "Sum
 _DELIVERY_COMPLETE = "Nothing to deliver on this order."
 _NOTHING = ("Books made nothing and gave no reason. Usually everything on the order "
             "is already delivered or invoiced.")
+_HOLD = ("Books made no invoice and gave no reason. {contact} is on hold in Excellent Books, and Books "
+         "makes no invoice from an order until the hold is taken off.")
 _UNCERTAIN = ("The new document could not be verified. Check the linked documents in "
               "Excellent Books before planning another change.")
 
@@ -32,7 +34,7 @@ def _document(session, register, number):
     header, rows = records[0]
     # A repeated header field (or text that looks like one) is not evidence of identity.
     for field in (*_HEADER, "SerNr", "OrderNr", "QuoteNr", "Closed", "Invalid", "Rejected",
-                  "RejectedFlag", "OKFlag", "InvType", "CredInv"):
+                  "RejectedFlag", "OKFlag", "InvType", "CredInv", "InvoiceToCode", "OrgCust"):
         values = elements[0].findall(field)
         if len(values) > 1 or elements[0].findtext(field, "").strip() != header.get(field, ""):
             raise changes.ChangeError(f"Could not verify {field} on {register} {number}.")
@@ -123,6 +125,18 @@ def _fields(values, names):
     return [{"field": key, "value": values[key]} for key in names if key in values]
 
 
+def _customer_lines(session, source, number, register, header, preview):
+    """What the plan says about the customer. A delivery and a credit note add no debt."""
+    if (source, register) not in (("ORVc", "IVVc"), ("QTVc", "ORVc")):
+        return []
+    invoice = register == "IVVc"
+    # The header does not say how much of a partly invoiced order is left.
+    started = invoice and header.get("InvFlag", "0") != "0"
+    return customer_lines.lines(session, register, header["CustCode"], None, payer=header.get("InvoiceToCode", ""),
+                                record_id=number if invoice else "", from_order=invoice,
+                                total=None if started else customer_lines.document_total(header), preview=preview)
+
+
 def plan(session, store, register, from_record, language):
     source, _, number = from_record.partition(":")
     if (source, register) == ("QTVc", "IVVc"):
@@ -161,13 +175,15 @@ def plan(session, store, register, from_record, language):
         warnings.append(message("conversion_links", **{
             name: "?" if links[reg] is None else ", ".join(links[reg]) or "–"
             for name, reg in (("deliveries", "SHVc"), ("invoices", "IVVc"))}))
+    names = {}
+    warnings += _customer_lines(session, source, number, register, header, names)
     fields = [{"field": _LINK[source], "value": number}, *_fields(header, _HEADER)]
     if source == "IVVc":
         fields.append({"field": "InvType", "value": "3"})
     preview = {"status": "planned", "register": register, "action": "create",
                "fields": fields,
                "lines": [{"line": n, "fields": _fields(row, _ROW)} for n, row in rows.items()],
-               "warnings": warnings, "note": approval.APPLY_NOTE}
+               "warnings": warnings, "note": approval.APPLY_NOTE, **names}
     payload = {"register": register, "record_id": "", "from_record": from_record,
                "links": links, "preview_language": language, "system_version": build,
                **unfinished_write.plan_identity(session)}
@@ -202,6 +218,18 @@ def _links_now(session, source, number, target):
     return _linked(session, target, number)
 
 
+def _right_customer(session, source, target, original, header):
+    """An invoice from an order goes to the order's payer and names the order's customer in OrgCust.
+    Without a card for the payer Books invoices the order's customer."""
+    billed, customer, payer, ordered = (value.casefold() for value in (
+        header["CustCode"], original["CustCode"], original.get("InvoiceToCode", ""), header.get("OrgCust", "")))
+    if (source, target) != ("ORVc", "IVVc") or payer in ("", customer):
+        return billed == customer
+    if billed == customer:
+        return customer_lines.has_no_card(session, original["InvoiceToCode"])
+    return billed == payer and ordered == customer
+
+
 def _verify(session, source, number, target, original, before, sequence, response):
     """`created` needs the number in Books' own reply: a new link alone can be another user's document."""
     key, reason, measured = _reply(response)
@@ -214,14 +242,19 @@ def _verify(session, source, number, target, original, before, sequence, respons
         note = reason or _NOTHING
         if source == "IVVc":
             note = "Books made no credit note." if proven else reason or _UNCERTAIN
-        return {"status": "refused", "note": note,
+        held = ""
+        if (source, target) == ("ORVc", "IVVc") and not reason:
+            held = ", ".join(customer_lines.on_hold(session, dict.fromkeys(
+                filter(None, (original["CustCode"], original.get("InvoiceToCode"))))))
+        return {"status": "refused", "note": _HOLD.format(contact=held) if held else note,
+                **({"conversion_hold": held} if held else {}),
                 "proof": write_outcome.WRITE_SEQUENCE_PROOF if proven else write_outcome.MESSAGE_PROOF,
                 **({"conversion_nothing": True} if proven and source in ("ORVc", "IVVc") else {})}
     if not _NUMBER.fullmatch(key) or key in before:
         raise ValueError("No unique new number")
     header, rows, _ = _document(session, target, key)
     if (documents._number_key(header.get(_LINK[source], "")) != number
-            or header["CustCode"] != original["CustCode"]
+            or not _right_customer(session, source, target, original, header)
             or (header.get("OKFlag") or "0") != "0"):      # Books leaves a zero field out
         raise ValueError("Could not verify the new unconfirmed document")
     if source == "IVVc":

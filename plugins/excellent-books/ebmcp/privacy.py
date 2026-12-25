@@ -483,7 +483,7 @@ PEOPLE_REPORTS = frozenset({
 PEOPLE_FIELDS = frozenset(name.casefold() for name in (
     "Person", "ClientContact", "ContactPerson", "eMail", "Phone", "PhoneNo", "Mobile", "BirthDate",
     "Birthday", "BirthPlace", "BirthCountry", "Ethnicity", "IDCode", "FirstName", "LastName",
-    "Participant", "contact_name"))     # contact_name: the preview of a new document
+    "Participant", "contact_name", "payer_name"))     # the last two: the preview of a document
 _PEOPLE_REGISTERS = {name.casefold() for name in PEOPLE_REGISTERS}
 
 

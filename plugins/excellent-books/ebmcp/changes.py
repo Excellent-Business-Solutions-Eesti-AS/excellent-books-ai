@@ -64,8 +64,8 @@ from time import monotonic
 from typing import Optional
 from xml.etree import ElementTree
 
-from . import (approval, apps, attachments, audit, config, control, credentials, dates, erp, preview_texts, privacy,
-               register_fields, remote_catalog, report_html, unfinished_write, write_outcome, year_check)
+from . import (approval, apps, attachments, audit, config, control, credentials, customer_lines, dates, erp,
+               preview_texts, privacy, register_fields, remote_catalog, report_html, unfinished_write, write_outcome, year_check)
 from .attachments import AttachedFile
 from .money import pad as pad_money, total as money_total
 from .preview_texts import message
@@ -1560,7 +1560,9 @@ def _preview_name(record):
 
 
 def _check_contact(session, register: str, header: dict, current=None, *,
-                   read_currency=False, preview=None) -> Optional[str]:
+                   read_currency=False, preview=None, card=None, more=()) -> Optional[str]:
+    """`card`, a dict, gets the contact's fields. `more` are read in the same call. If that fails, the
+    needed fields are read alone."""
     side = CONTACT_SIDE.get(register.casefold())
     if not side:
         return
@@ -1572,12 +1574,22 @@ def _check_contact(session, register: str, header: dict, current=None, *,
     if not code:
         return
     # One key value is a range on the index, never a filter (CLAUDE.md, measured up to 100x).
-    fields = ",".join(part for part in ("Code", flag, "CurncyCode" if read_currency else None,
-                                       "Name" if preview is not None else None) if part)
-    response = _get(session, "/CUVc", fields=fields, sort="Code",
-                    range="%s:%s" % (code, code))
-    found = [r for r in erp.list_records(response.body if response else b"", "CUVc")
-             if r.get("Code") == code]
+    needed = [part for part in ("Code", flag, "CurncyCode" if read_currency else None,
+                                "Name" if preview is not None else None) if part]
+
+    def read(fields):
+        response = _get(session, "/CUVc", fields=",".join(fields), sort="Code", range="%s:%s" % (code, code))
+        return [r for r in erp.list_records(response.body if response else b"", "CUVc") if r.get("Code") == code]
+
+    found = []
+    if more:
+        try:
+            found = read([*needed, *more])
+        except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+            raise
+        except Exception:
+            pass
+    found = found or read(needed)
     if not found:
         if not flag:
             raise ChangeError("Excellent Books has no contact with the code %s. Use the code of an "
@@ -1591,6 +1603,8 @@ def _check_contact(session, register: str, header: dict, current=None, *,
                           f"plan_contacts with {entry} adds the Customer tick. Then plan the invoice again.")
     if preview is not None and (name := _preview_name(found[0])):
         preview["contact_name"] = name
+    if card is not None:
+        card.update(found[0])
     return found[0].get("CurncyCode") if read_currency else None
 
 
@@ -2142,7 +2156,9 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     setting_customer = not record_id or "custcode" in planned_fields
     use_default_currency = (_amount(effective.get("invtype")) == 3 and setting_customer
                             and "curncycode" not in planned_fields)
-    default_currency = _check_contact(session, register, header, current,
+    about_customer = customer_lines.applies(register, header, current, approving)
+    more, card = customer_lines.card_fields(session) if about_customer else (), {}
+    default_currency = _check_contact(session, register, header, current, card=card, more=more,
                                       read_currency=use_default_currency,
                                       preview=preview if (is_invoice or is_activity) and not record_id else None)
     warnings = payment_warnings(session, register, lines, current if record_id else None,
@@ -2172,12 +2188,22 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         raise VivcBuildUnverified(reason)
     contact = {"orvc": "custcode", "qtvc": "custcode", "povc": "vecode", "vivc": "vecode"}.get(register.casefold())
     code = next((v for k, v in header.items() if k.casefold() == contact), "")
-    if not record_id and code and (name := _preview_name(_read_card(session, "CUVc", code))):
-        preview["contact_name"] = name
+    if not record_id and code:
+        card = _read_card(session, "CUVc", code, ",".join(("Code", "Name", *more)))
+        if more and not card:
+            card = _read_card(session, "CUVc", code)
+        card = card or {}
+        if name := _preview_name(card):
+            preview["contact_name"] = name
     if not record_id and lines and register.casefold() in ("ivvc", "orvc", "qtvc", "povc"):
         _preview_rows(session, preview, lines, warnings)
     day = header.get("TransDate", (current or {}).get("TransDate") if approving else None)
     warnings += year_check.plan_warnings(session, register, day, approving, years=years)
+    if about_customer:
+        # First: a closed customer stops the document in Books.
+        warnings[:0] = customer_lines.plan_lines(
+            session, register, header, current, lines, card if is_invoice or not record_id else None,
+            record_id=record_id, approving=approving, current_lines=current_lines, preview=preview)
     if register in ("IPVc", "OPVc") or register == "VIVc" and not record_id:
         warnings += _waiting_warnings(session, register, header, lines, record_id, current_lines)
     if warnings:

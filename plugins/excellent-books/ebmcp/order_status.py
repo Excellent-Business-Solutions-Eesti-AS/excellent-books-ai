@@ -20,6 +20,8 @@ _STAGES = ("closed", "empty", "none", "pending", "partial", "full", "unknown")
 def source(spec):
     head = "SerNr OSFlag" if "order" in spec else "OSFlag SerNr"
     head += " Closed CustCode Addr0 OrdDate PlanShip PlanShipDate"
+    if "order" in spec:
+        head += " InvoiceToCode"
     return "ORVc", head.split(), "ArtCode Spec Quant Shipd1 Shipd2 Invd PlanShipRow PlanShipRowDate".split()
 
 
@@ -153,7 +155,11 @@ def _documents(o, rows, read, unread, update):
     if "IVVc" not in unread and (credited and not any(billed.values()) or
                                  any(r["inv"] and billed[r["i"]] < r["inv"] for r in o["items"])):
         if _valid(h.get("OrdDate")) and h.get("CustCode"):
-            collect("IVVc", "InvDate", h["OrdDate"] + ":", {"filter.CustCode": h["CustCode"]})
+            # The invoice's customer is the payer. The payer can have changed since, so ask for the other one too.
+            found = len(docs)
+            for customer in dict.fromkeys(filter(None, (h.get("InvoiceToCode"), h["CustCode"]))):
+                if len(docs) == found:          # an invalid invoice does not count as found
+                    collect("IVVc", "InvDate", h["OrdDate"] + ":", {"filter.CustCode": customer})
         else:
             unread.add("IVVc")
     sales = [d for d in docs if d["kind"] in ("invoice", "cash")]

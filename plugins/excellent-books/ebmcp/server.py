@@ -97,24 +97,23 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first, one answers: how a month went; sales/purchases/gross profit by month; ledger vs
-account; new year check, year-end rates; entries after filing; unbooked accruals; invoices on unconfirmed payments;
-e-invoices not entered; unsold stock; short orders, what to buy; prices below cost; customers not invoiced;
-order status; an item's free stock; unconfirmed stock documents.
+find_report first for: how a month went; sales/purchases/gross profit by month; ledger vs account; new year check,
+rates; entries after filing; unbooked accruals; invoices on unconfirmed payments; e-invoices not entered; unsold stock;
+what to buy; prices below cost; customers not invoiced; order status; free stock; unconfirmed stock documents;
+quotations to chase, win rate; why an invoice can't be changed; contracts to invoice; card gaps.
 Answer known record and document questions directly with find_records or show_documents.
 Unsure of a register or field: describe_register first.
 
 FINDING AND RUNNING:
 - find_report(question): add English keywords for other languages; never guess a report id.
   Use the matching `run` card with run_report.
-- run_report(id, spec): optional `language`. Use printed headings for `where`, `sum`, `group_by`.
-  `catalogue_unavailable`: tell the person, no retry. Use report filters for slow runs.
+- run_report(id, spec): optional `language`, `periods`. Use printed headings for `where`, `sum`, `group_by`.
+  `catalogue_unavailable`: tell the person, no retry.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): current balances and record details. Open receivables
   ARVc, payables APVc (by DueDate); RVal is OUTSTANDING, never turnover.
 - show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related: links=true.
   For a file: download="pdf" or the attached file name. Relay `printed`.
 For Excel: download="excel" in run_report/find_records; give the link/path.
-Translate headings by position.
 """
 
 # The Claude guide names Anthropic and Claude Desktop: the plugin points to none (its own skill
@@ -1658,7 +1657,9 @@ async def find_report(question: Annotated[str, Field(description=(
     or what to buy; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
     orders; how much of an item is free to sell; which stock documents are unconfirmed; what was entered into a
     month after its VAT return; accruals not booked; year-end exchange rates; unpaid invoices already on an
-    unconfirmed receipt or payment (before reminders); received e-invoices that are not purchase invoices yet.
+    unconfirmed receipt or payment (before reminders); received e-invoices that are not purchase invoices yet;
+    which quotations to chase and how many were won; why an invoice cannot be changed or un-confirmed;
+    contracts due for invoicing; what is missing or double on item and customer cards.
 
     Args:
         question: the report question, up to 300 characters.
@@ -1784,7 +1785,7 @@ def _unknown_download(download):
 
 def _excel_groups(groups):
     """Keep the original sum headings unless they would overwrite a group field."""
-    columns = [k for k in ("key", "name", "count", "records") if any(k in g for g in groups)]
+    columns = [k for k in ("key", "key2", "name", "name2", "count", "records") if any(k in g for g in groups)]
     currency = ["currency"] if any("currency" in g for g in groups) else []
     sums = {}
     for field in groups[0]["sums"]:
@@ -1829,7 +1830,16 @@ def _excel_table(result, columns, filters, doc, language):
         shown = {k: page_texts.translated(language, "group." + k, words)
                  for k, words in preview_texts.GROUP_HEADINGS.items()}
         say = (lambda c: preview_texts.label(register, c, language)) if register else (lambda c: c)
-        if by:
+        if group_fields := result.get("group_fields"):
+            for key, field in zip(("key", "key2"), group_fields):
+                heading = (result.get("headings") or {}).get(field) or say(field)
+                if register and ":" in field:
+                    base, period = field.split(":", 1)
+                    pattern = "YYYY-MM" if period == "month" else "YYYY"
+                    heading = f"{say(base)} ({pattern})"
+                shown[key] = heading
+            shown["name2"] = shown["name"]
+        elif by:
             shown["key"] = say(by)
         columns, _ = _excel_groups(groups)
         return title, columns, {c: shown.get(c) or say(c) for c in columns}
@@ -1948,13 +1958,14 @@ def _excel_info(cfg, title, now, count, result, filters, language, doc=None, col
 
 def _excel_download(live, result, columns, filters, doc, language):
     """Only a complete, privacy-checked answer can reach the workbook or the preview."""
+    group_fields = result.get("group_fields")
     if changes := result.get("field_cases"):
         columns = [changes.get(c, c) for c in columns] if columns else columns
         filters = dict(filters)
         for key in ("Match", "Where"):
             if filters.get(key):
                 filters[key] = {changes.get(k, k): v for k, v in filters[key].items()}
-        if filters.get("Group by"):
+        if filters.get("Group by") and not group_fields:
             name, sep, period = filters["Group by"].partition(":")
             filters["Group by"] = changes.get(name, name) + sep + period
     groups = result.get("groups")
@@ -1971,12 +1982,14 @@ def _excel_download(live, result, columns, filters, doc, language):
     elif not rows:
         return {"error": "no_rows", "why": "No rows matched. No Excel file was created.",
                 "notes": result.get("notes", [])}
-    if groups and result.get("register") and ":" in filters.get("Group by", ""):
+    if groups and not group_fields and result.get("register") and ":" in filters.get("Group by", ""):
         field, period = filters["Group by"].split(":", 1)
         label = preview_texts.label(result["register"], field, language)
         pattern = "YYYY-MM" if period == "month" else "YYYY"
         filters = {**filters, "Group by": f"{label} ({pattern})"}
     title, columns, headings = _excel_table(result, columns, filters, doc, language)
+    if group_fields and groups:
+        filters = {**filters, "Group by": " and ".join(headings[key] for key in ("key", "key2"))}
     rows = _excel_rows(_excel_groups(groups)[1] if groups else rows)
     if not columns:
         return {"error": "no_columns", "why": "No visible fields. No Excel file was created."}
@@ -1991,8 +2004,14 @@ def _excel_download(live, result, columns, filters, doc, language):
         types = result.get("field_types", {})
         marked = set(result.get("mark_fields", []))
         yes, no = (preview_texts.value(register, "", v, language) for v in (True, False))
-        fields = {"key": filters.get("Group by")} if groups else {c: c for c in columns}
+        if groups and group_fields:
+            fields = dict(zip(("key", "key2"), group_fields))
+        else:
+            fields = {"key": filters.get("Group by")} if groups else {c: c for c in columns}
         for column, field in fields.items():
+            if group_fields and ":" in field:
+                kinds[column] = "text"
+                continue
             kind = types.get(field)
             if kind and records.NUMBER_TYPE.fullmatch(kind):
                 kinds[column] = "number"
@@ -2058,6 +2077,47 @@ async def _table_read(read, download, columns, filters, *, register=None, doc=No
     return await _erp(work, lambda result: _catalogue_age(privacy.mask_private_keys(result)[0]), **options)
 
 
+def _read_report_periods(read, doc, language, specs, note, group_by, sums, max_rows):
+    """Keep the caller's Books turn and use its remaining time for every dispatch."""
+    remaining = erp_mod.desktop_read_remaining.get()
+    token = None
+    if remaining is None:
+        deadline = monotonic() + 60.0
+        remaining = lambda: deadline - monotonic()
+        token = erp_mod.desktop_read_remaining.set(remaining)
+    entries = []
+    missing_columns = []
+    timed_out = False
+    try:
+        for period, spec in specs.items():
+            if timed_out or remaining() <= 0:
+                entries.append({"period": period, "spec": spec, "error": "not_read"})
+                continue
+            try:
+                result = read(spec, max_rows, period_batch=True)
+            except Exception as exc:
+                if not erp_fields._is_timeout(exc):
+                    raise
+                result = {"error": "too_slow", "why": BOOKS_TIMEOUT}
+            result = _finish(result, doc=doc)
+            missing_column = result.pop("_missing_column", None)
+            if missing_column is not None:
+                missing_columns.append((missing_column, result))
+            elif "error" in result and result["error"] not in (
+                    "not_read", "too_slow", "access_denied", "report_error", "join_failed"):
+                return result
+            timed_out = result.get("error") == "too_slow"
+            entries.append({"period": period, "spec": spec, **result})
+    finally:
+        if token is not None:
+            erp_mod.desktop_read_remaining.reset(token)
+    if len(missing_columns) == len(entries):
+        column, refusal = missing_columns[0]
+        if all(other == column for other, _ in missing_columns):
+            return refusal
+    return reports.periods_answer(doc, language, entries, note, group_by, sums, max_rows)
+
+
 @_desktop_read
 async def run_report(id: Annotated[str, Field(description=(
                          "Report id from find_report, such as NL/trial-balance. Never guess it."))],
@@ -2070,7 +2130,8 @@ async def run_report(id: Annotated[str, Field(description=(
                      where: Optional[dict] = None, sum: Optional[list] = None,
                      group_by: str = "", max_rows: int = 200,
                      join: Optional[dict] = None, company: str | int | None = None,
-                     language: str = "", download: str = "") -> dict:
+                     language: str = "", download: str = "",
+                     periods: Optional[list] = None) -> dict:
     """Run a report and return a filtered, totalled table.
 
     For report questions, this runs a report from the Excellent Books report catalogue.
@@ -2084,7 +2145,8 @@ async def run_report(id: Annotated[str, Field(description=(
         where: {column: value}, or "contains:text", or a comparison like ">=1000"; a list of
             them matches ANY, e.g. {"Message": ["contains:error", "contains:fail"]}
         sum: numeric columns to total, over every matching row
-        group_by: one column to group and subtotal by
+        group_by: one or two printed headings, e.g. "Customer,Name"
+        periods: two to six months, years or date ranges, e.g. ["2026-11", "2026-12"]
         max_rows: rows to return (default 200); totals always cover them all
         join: filter by a field the report itself does not offer, by matching one of its
             columns against another register. Country lives on the customer record, not on any
@@ -2100,9 +2162,9 @@ async def run_report(id: Annotated[str, Field(description=(
             or path. Only the first three rows appear in the answer.
     """
     spec = spec or {}
-    if credentials.contains_config([id, spec, select, where, sum, group_by, join, company, language, download]):
+    if credentials.contains_config([id, spec, select, where, sum, group_by, join, company, language, download, periods]):
         return _config_refusal("run_report")
-    if download not in ("", "excel"):
+    if periods is None and download not in ("", "excel"):
         return _unknown_download(download)
     if id in comparisons.ENTRIES:
         language = page_texts.language_or_default(language)
@@ -2115,7 +2177,7 @@ async def run_report(id: Annotated[str, Field(description=(
     refusal, doc = await asyncio.to_thread(_report_entry, id, join)
     if refusal:                                  # before the lock and before any connection
         return refusal
-    if download and doc.get("reader") == "server_log":
+    if periods is None and download and doc.get("reader") == "server_log":
         return {"error": "no_file", "why": "The server log has no Excel file: a log read can start late. "
                                            "Run it without download."}
     if doc["id"] in ("TC/export-import-format", "TC/record-count"):
@@ -2123,17 +2185,25 @@ async def run_report(id: Annotated[str, Field(description=(
         if refusal:
             return refusal
     try:
+        if periods is not None:
+            if download:
+                raise reports.SpecError("Leave download out when using periods because one file holds one period.")
+            if id in comparisons.ENTRIES:
+                raise reports.SpecError("Ready answers take their own months, so leave periods out.")
+            if doc.get("reader") == "server_log":
+                raise reports.SpecError("Leave periods out when reading the server log.")
+            period_specs, period_note = reports.period_specs(doc, spec, periods)
         if id in comparisons.ENTRIES:
             if refusal := await asyncio.to_thread(comparisons.refusal, doc, spec, _hr_gate):
                 return refusal
             comparisons.check_spec(doc, spec, language)
+            select, where, sum, group_by = comparisons.resolve_columns(id, spec, language, select, where, sum, group_by)
         else:
             reports.check_given(doc, spec or {})
     except reports.SpecError as exc:
-        return {"error": "bad_spec", "id": doc.get("id"), "why": str(exc)}
+        return {"error": exc.code, "id": doc.get("id"), "why": str(exc)}
 
     if id in comparisons.ENTRIES:
-        select, where, sum, group_by = comparisons.resolve_columns(id, spec, language, select, where, sum, group_by)
         return await _table_read(
             lambda live, **table: comparisons.run(doc, live, spec, select, where, sum, group_by,
                                                   max_rows, language, _hr_gate, report_offered=_report_offered, **table),
@@ -2141,15 +2211,23 @@ async def run_report(id: Annotated[str, Field(description=(
             company=company, expected_connection=connection, discover=False, hosted_read_seconds=comparisons.SECONDS)
 
     options = {"language": language} if language else {}
-    return await _table_read(
-        lambda erp_, **table: reports.run(
-            doc, erp_, spec, select, where, sum, group_by or None, max_rows,
-            erp_mod.desktop_read_timeout(60.0), join, **options, **table),
-        download, select, {"Where": where, "Group by": group_by},
+
+    def read(live, given=spec, limit=max_rows, **table):
+        return reports.run(doc, live, given, select, where, sum, group_by or None, limit,
+                           erp_mod.desktop_read_timeout(60.0), join, **options, **table)
+
+    def read_periods(live):
+        page = max(20, max_rows // len(period_specs))
+        return _read_report_periods(partial(read, live), doc, language, period_specs, period_note,
+                                    group_by, sum, page)
+
+    answer = await _table_read(
+        read if periods is None else read_periods, download, select, {"Where": where, "Group by": group_by},
         doc=doc, register=_hr_join(join), report_language=language,
         company=company, expected_connection=connection,
         # With the caller's own session, apply the report gate before field discovery.
         preflight=lambda live: reports.gate(doc, live), hosted_read_seconds=150)
+    return reports.fit_periods_budget(answer) if periods is not None and "periods" in answer else answer
 
 
 def _report_entry(id, join) -> tuple:
@@ -2286,6 +2364,7 @@ async def find_records(register: Annotated[str, Field(description=(
         group_by: a field, e.g. "CustCode": groups come largest first by the first `sum` field. Or a date with
             :month or :year, e.g. "InvDate:month": groups come in date order. Each has its count and
             sums; the rows are left out. Never loop over customers with one call each.
+            For two fields, use a comma, e.g. "CustCode,InvDate:month".
         company: the configured Books company code or name (required when several are configured)
         download: "excel" for all matching rows or groups in one file. Give the person the link
             or path. Only the first three rows appear in the answer.

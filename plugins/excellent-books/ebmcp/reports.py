@@ -12,9 +12,12 @@ Two jobs, both done before any HTTP call is made:
 """
 from __future__ import annotations
 
+import json
 import re
 import types
+from calendar import monthrange
 from contextvars import ContextVar
+from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -30,6 +33,21 @@ propagate_stops = ContextVar("propagate_stops", default=False)
 
 class SpecError(ValueError):
     """The requested spec cannot be sent to the ERP as it stands."""
+
+    code = "bad_spec"
+
+
+class GroupByError(SpecError):
+    """The grouping needs one heading or a pair of different headings."""
+
+    code = "bad_group_by"
+
+
+class MissingColumnError(SpecError):
+    def __init__(self, option, name, columns):
+        self.column = (option, name)
+        super().__init__("%s names column %r, which this report does not have. Columns: %s"
+                         % (option, name, ", ".join(columns)))
 
 
 # Reports that closed the ERP's connection, by origin, Books build and run name. A marker on
@@ -491,6 +509,54 @@ def build_spec(doc: dict, given: dict, date_format=None, allowed=None) -> dict:
     return sent
 
 
+def _period_dates(period):
+    if isinstance(period, str):
+        if re.fullmatch(r"[0-9]{4}", period):
+            year = int(period)
+            return date(year, 1, 1), date(year, 12, 31)
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}", period):
+            year, month = map(int, period.split("-"))
+            return date(year, month, 1), date(year, month, monthrange(year, month)[1])
+        start, sep, end = period.partition(":")
+        if sep and dates.is_iso_day(start) and dates.is_iso_day(end):
+            return date.fromisoformat(start), date.fromisoformat(end)
+    raise ValueError
+
+
+def period_specs(doc, given, periods):
+    """Turn period labels into ordinary report specs before opening a Books session."""
+    if not isinstance(periods, list) or not 2 <= len(periods) <= 6:
+        raise SpecError("Give two to six periods.")
+    declared = doc.get("spec") or {}
+    date_fields = [name for name, field in declared.items() if field.get("type") == "date"]
+    pair = ("sStartDate", "sEndDate")
+    if all(name in declared for name in pair):
+        date_fields = pair
+    elif len(date_fields) != 1:
+        raise SpecError(f"{doc['id']} needs a start and end date pair or one date field to use periods.")
+    if given_dates := [name for name in date_fields if name in given]:
+        raise SpecError(f"Leave {', '.join(given_dates)} out of spec when using periods.")
+
+    specs = {}
+    seen = set()
+    for period in periods:
+        try:
+            start, end = _period_dates(period)
+        except ValueError:
+            raise SpecError("Give a valid month, year or date range for each period.") from None
+        if start > end:
+            raise SpecError("A period's end date must be on or after its start date.")
+        if (start, end) in seen:
+            raise SpecError("Give each period only once.")
+        seen.add((start, end))
+        values = (start, end) if len(date_fields) == 2 else (end,)
+        specs[period] = {**given, **{name: value.isoformat() for name, value in zip(date_fields, values)}}
+    note = ("This report has one date field. Each period was read with its last day in it. "
+            "The report decides what that means: the state on that day, or that day only."
+            if len(date_fields) == 1 else "")
+    return specs, note
+
+
 DEFAULTS_NOTE = ("Also sent, as the client sets them when this report's window opens: %s. Send a "
                  "field yourself to change it.")
 # Opus review 04.10 (M2): it ended "send them yourself", and the model did, sending exactly what
@@ -688,20 +754,52 @@ def check_where(where: Optional[dict]) -> None:
             raise SpecError(MANY_NEGATIONS % name)
 
 
+def group_columns(group_by, columns, aliases=None):
+    """Try the whole heading, then the shortest valid heading before a comma."""
+    aliases = aliases or {}
+    whole = aliases.get(group_by, group_by)
+    if not group_by or "," not in group_by or whole in columns:
+        return whole
+    text = group_by.strip()
+    columns = set(columns)
+    if aliases.get(text, text) in columns:
+        return aliases.get(text, text)
+    for heading in sorted(columns | aliases.keys(), key=len):
+        if heading and text.startswith(heading):
+            tail = text[len(heading):].lstrip()
+            if tail.startswith(","):
+                left, right = aliases.get(heading, heading), tail[1:].strip()
+                right = aliases.get(right, right)
+                if right and left != right and right in columns:
+                    return left, right
+    if text.count(",") == 1:
+        parts = tuple(aliases.get(part.strip(), part.strip()) for part in text.split(","))
+        if all(parts) and parts[0] != parts[1] and not any(
+                name.endswith((":month", ":year")) and name not in columns for name in parts):
+            return parts  # The ordinary column check can name the unknown heading.
+    raise GroupByError("Group by one or two printed headings, for example Customer,Name.")
+
+
 def postprocess(records: list, select: Optional[list] = None, where: Optional[dict] = None,
-                sums: Optional[list] = None, group_by: Optional[str] = None,
-                max_rows: int = 200, *, prepared_where=None) -> dict:
+                sums: Optional[list] = None, group_by: str | tuple[str, str] | None = None,
+                max_rows: int = 200, *, prepared_where=None, group_headings=(), source_columns=None) -> dict:
     """Filter, total, group and truncate parsed report rows.
 
     `totals` and `groups` cover every row that matched `where`, not only the page returned —
     a total that quietly covered the first `max_rows` would be wrong in a way the reader
     cannot see.
     """
-    columns = _columns(records)
+    columns = _columns(records) if source_columns is None else source_columns
     for name in list(where or {}):
         _require_column(name, columns, "where")
     check_where(where)
-    if group_by:
+    group_columns_read = [*columns, *group_headings] if group_headings else columns
+    if isinstance(group_by, str) and "," in group_by:
+        group_by = group_columns(group_by, group_columns_read)
+    if isinstance(group_by, tuple):
+        for column in group_by:
+            _require_column(column, group_columns_read, "group_by")
+    elif group_by:
         _require_column(group_by, columns, "group_by")
     for name in (sums or []):
         _require_column(name, columns, "sum")
@@ -724,6 +822,7 @@ def postprocess(records: list, select: Optional[list] = None, where: Optional[di
         "row_count_before_where": len(records),
         "truncated": len(matching) > len(rows),
         "totals": totals,
+        **({"group_fields": group_by} if isinstance(group_by, tuple) else {}),
         "groups": groups,
     }
 
@@ -738,8 +837,7 @@ def _columns(records: list) -> list:
 
 def _require_column(name: str, columns: list, where_used: str) -> None:
     if columns and name not in columns:
-        raise SpecError("%s names column %r, which this report does not have. Columns: %s"
-                        % (where_used, name, ", ".join(columns)))
+        raise MissingColumnError(where_used, name, columns)
 
 
 def _total(records: list, column: str) -> float:
@@ -748,19 +846,47 @@ def _total(records: list, column: str) -> float:
     return float(sum(Decimal(str(n)) for n in values if n is not None))
 
 
-def _grouped(records: list, column: str, sums: list) -> list:
-    order: list = []
+def _group_value(record, column):
+    cell = record.get(column)
+    return "" if cell is None else cell
+
+
+def group_key(record, column):
+    if isinstance(column, tuple):
+        return tuple(_group_value(record, name) for name in column)
+    return _group_value(record, column)
+
+
+def _grouped(records: list, column, sums: list) -> list:
     buckets: dict = {}
     for record in records:
-        key = record.get(column)
-        key = "" if key is None else key
-        if key not in buckets:
-            buckets[key] = []
-            order.append(key)
-        buckets[key].append(record)
-    return [{"key": key, "count": len(buckets[key]),
-             "sums": {name: _total(buckets[key], name) for name in sums}}
-            for key in order]
+        buckets.setdefault(group_key(record, column), []).append(record)
+    two = isinstance(column, tuple)
+    return [{**({"key": key[0], "key2": key[1]} if two else {"key": key}),
+             "count": len(rows), "sums": {name: _total(rows, name) for name in sums}}
+            for key, rows in buckets.items()]
+
+
+def _order_two(groups, first, periods, group_amounts):
+    from collections import defaultdict
+
+    def amount(group):
+        if not first:
+            return group["count"]
+        exact = group_amounts.get((group["key"], group["key2"])) if group_amounts else None
+        if exact and first in exact:
+            return exact[first]
+        return Decimal(str(group["sums"][first] or 0))
+
+    totals = defaultdict(dict)
+    for group in groups:
+        by_currency = totals[group["key"]]
+        currency = group.get("currency") if first else None
+        by_currency[currency] = by_currency.get(currency, 0) + amount(group)
+    first_keys = sorted(totals, key=lambda key: (0 if periods[0] else -max(totals[key].values()), str(key)))
+    rank = {key: index for index, key in enumerate(first_keys)}
+    return sorted(groups, key=lambda group: (
+        rank[group["key"]], 0 if periods[1] else -amount(group), str(group["key2"])))
 
 
 def _code_equality(cell, condition) -> Optional[bool]:
@@ -926,29 +1052,58 @@ def _prepare_comparison(text):
     return matches
 
 
-def table_answer(answer, max_rows, *, full_table=False, language="en"):
+def table_answer(answer, max_rows, *, full_table=False, language="en", group_amounts=None,
+                 all_groups=False):
     """Keep the summary visible even when the client cuts the end of the JSON."""
     groups = answer.get("groups")
+    if group_fields := answer.get("group_fields"):
+        first = next(iter(groups[0]["sums"] if groups else answer["totals"]), None)
+        register = answer.get("register")
+        periods = [register and field.endswith((":month", ":year")) for field in group_fields]
+        answer["groups"] = groups = _order_two(groups, first, periods, group_amounts)
+        if not register:
+            answer["notes"].append("Grouped by %s and %s, largest first by %s."
+                                   % (*group_fields, first or "count"))
+        if not full_table:
+            answer.pop("group_fields")
     if groups and not full_table:
         total = len(groups)
         answer["groups_total"] = total
-        shown = fit_budget({"rows": groups[:max_rows]})["rows"]
-        answer["groups"] = shown
-        if len(shown) < total:
-            answer["truncated"] = True
-            from .comparison_texts import plural
-            answer["notes"].append(plural(language, "cmp.groups", len(shown),
-                                          total=plural(language, "cmp.groups.total", total)))
+        if not all_groups:
+            _page_groups(answer, max_rows, language)
     for key in ("rows", "groups"):
         if key in answer:
             answer[key] = answer.pop(key)
     return answer
 
 
+def _page_groups(answer, max_rows, language="en"):
+    groups = answer["groups"]
+    shown = fit_budget({"rows": groups[:max_rows]})["rows"]
+    _keep_whole_first_key(groups, shown)
+    answer["groups"] = shown
+    if len(shown) < len(groups):
+        answer["truncated"] = True
+        answer["notes"].append(_group_page_note(len(shown), len(groups), language))
+
+
+def _keep_whole_first_key(groups, shown):
+    if not shown or len(shown) == len(groups) or "key2" not in shown[-1]:
+        return
+    last = shown[-1]["key"]
+    if shown[0]["key"] != last and groups[len(shown)]["key"] == last:
+        while shown[-1]["key"] == last:
+            shown.pop()
+
+
+def _group_page_note(shown, total, language="en"):
+    from .comparison_texts import plural
+    return plural(language, "cmp.groups", shown, total=plural(language, "cmp.groups.total", total))
+
+
 def fit_budget(shaped: dict, narrow: str = "where or select") -> dict:
     """Cut `rows` to RESULT_CHARS of JSON, keeping the first ones. Totals and groups are left
     alone — they already cover every matching row — and `budget_note` says what happened."""
-    import json
     rows = shaped.get("rows") or []
     if len(json.dumps(rows, ensure_ascii=False)) <= RESULT_CHARS:
         return shaped
@@ -967,6 +1122,147 @@ def fit_budget(shaped: dict, narrow: str = "where or select") -> dict:
                              % (len(kept), shaped.get("row_count_total", len(rows)), RESULT_CHARS,
                                 narrow))
     return shaped
+
+
+def _group_currencies(entry):
+    return (set(entry.pop("_currency_codes", ())) | set(entry.get("totals_by_currency", {}))
+            | {group["currency"] for group in entry["groups"] if "currency" in group})
+
+
+def _period_comparison(entries, sums, first_period):
+    by_period = {
+        entry["period"]: {(group["key"], group.get("key2")): group for group in entry["groups"]}
+        for entry in entries
+    }
+    keys = dict.fromkeys(key for groups in by_period.values() for key in groups)
+    first = by_period.get(first_period, {})
+
+    def amount(key):
+        group = first.get(key)
+        if group is None:
+            return 0
+        return group["sums"][sums[0]] if sums else group["count"]
+
+    comparison = []
+    for key in sorted(keys, key=amount, reverse=True):
+        row = {"key": key[0]}
+        if key[1] is not None:
+            row["key2"] = key[1]
+        if sums:
+            row["sums"] = {field: {period: groups[key]["sums"][field] if key in groups else 0
+                                   for period, groups in by_period.items()} for field in sums}
+        else:
+            row["counts"] = {period: groups[key]["count"] if key in groups else 0
+                             for period, groups in by_period.items()}
+        comparison.append(row)
+    return comparison
+
+
+_ROW_PREVIEW_NOTE = re.compile(r"^(?:Showing \d+ of \d+ rows;|returned \d+ of \d+ matching rows:)")
+_GROUP_PREVIEW_NOTE = re.compile(r"^Showing \d+ of \d+ groups\.")
+
+
+def _remove_preview_notes(entry, *patterns):
+    if "notes" in entry:
+        entry["notes"] = [note for note in entry["notes"]
+                          if not any(pattern.match(note) for pattern in patterns)]
+
+
+def periods_answer(doc, language, entries, note, group_by, sums, max_rows):
+    titles = doc.get("title") or {}
+    answer = {"id": doc["id"], "title": titles.get(language) or titles.get("en") or doc["id"],
+              "periods": entries, "notes": [note] if note else []}
+    read = [entry for entry in entries if "error" not in entry]
+    if group_by:
+        currencies = [_group_currencies(entry) for entry in read]
+        if len(set().union(*currencies)) > 1:
+            reason = ("at least one period contains several currencies" if any(len(codes) > 1 for codes in currencies)
+                      else "the periods use different currencies")
+            answer["notes"].append(f"Use the period groups because {reason}.")
+            for entry in read:
+                _page_groups(entry, max_rows)
+        else:
+            answer["comparison"] = _period_comparison(read, sums or [], entries[0]["period"])
+            for entry in read:
+                _remove_preview_notes(entry, _ROW_PREVIEW_NOTE)
+                del entry["groups"], entry["rows"]
+                entry.pop("truncated", None)
+    for entry in entries:
+        entry.pop("id", None)
+        for name in ("notice", "hr_warning", "update"):
+            if name in entry:
+                answer.setdefault(name, entry.pop(name))
+    # A failure without notes gives no evidence that the note applies to its period.
+    common = [note for note in dict.fromkeys(entries[0].get("notes", []))
+              if all(note in entry.get("notes", []) for entry in entries[1:])]
+    answer["notes"].extend(common)
+    for entry in entries:
+        if "notes" in entry:
+            local = [note for note in entry.pop("notes") if note not in common]
+            if local:
+                entry["notes"] = local
+    unread = [entry["period"] for entry in entries if entry.get("error") == "not_read"]
+    if unread:
+        if any(entry.get("error") == "too_slow" for entry in entries):
+            answer["notes"].append(f"Books may still be running the timed-out report. "
+                                   f"Ask again for {', '.join(unread)} after it finishes.")
+        else:
+            answer["notes"].append(f"Ask again for {', '.join(unread)} because the time limit was reached.")
+    return answer
+
+
+def fit_periods_budget(answer):
+    """Fit the entire reply. Keep dates, errors, totals and counts ahead of previews."""
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False))
+
+    if size(answer) <= RESULT_CHARS:
+        return answer
+    answer["notes"].append("Some rows or groups were left out to fit the answer size limit.")
+    tables = []
+    truncation = []
+    for entry in [answer, *answer["periods"]]:
+        _remove_preview_notes(entry, _ROW_PREVIEW_NOTE, _GROUP_PREVIEW_NOTE)
+        if "period" in entry and (entry.get("rows") or entry.get("groups")):
+            truncation.append((entry, entry.get("truncated", False),
+                               len(entry.get("rows", [])), len(entry.get("groups", []))))
+            entry["truncated"] = True
+        for field in ("rows", "groups", "comparison"):
+            if entry.get(field):
+                rows = entry[field]
+                two_fields = field == "groups" and "key2" in rows[0]
+                if two_fields:
+                    total = entry["groups_total"]
+                    entry.setdefault("notes", []).append(_group_page_note(total, total))
+                tables.append((entry, field, rows, two_fields))
+                entry[field] = []
+    available = RESULT_CHARS - size(answer)
+    for index, (entry, field, rows, two_fields) in enumerate(tables):
+        share = available // (len(tables) - index)
+        page = entry[field]
+        for row in rows:
+            cost = size(row) + (2 if page else 0)
+            if cost > share:
+                break
+            page.append(row)
+            share -= cost
+            available -= cost
+        if two_fields:
+            before = size(page) + size(entry["notes"])
+            _keep_whole_first_key(rows, page)
+            total = entry["groups_total"]
+            if len(page) < total:
+                entry["notes"][-1] = _group_page_note(len(page), total)
+            else:
+                entry["notes"].pop()
+            available += before - size(page) - size(entry["notes"])
+    for entry, was_truncated, rows, groups in truncation:
+        if len(entry.get("rows", [])) == rows and len(entry.get("groups", [])) == groups:
+            entry["truncated"] = was_truncated
+    if size(answer) > RESULT_CHARS:
+        return {"error": "result_too_large", "id": answer["id"],
+                "why": "The period summaries exceed the answer size limit. Narrow the report and ask again."}
+    return answer
 
 
 def _iso_pair(cell, wanted: str) -> Optional[tuple]:
@@ -1013,7 +1309,7 @@ def run(doc: dict, session, spec: dict, select: Optional[list] = None,
         where: Optional[dict] = None, sums: Optional[list] = None,
         group_by: Optional[str] = None, max_rows: int = 200,
         timeout: float = 60.0, join: Optional[dict] = None, raw: bool = False,
-        language: str = "", *, full_table=False) -> dict:
+        language: str = "", *, full_table=False, period_batch=False) -> dict:
     """`_run`, and a failure after sending names the client's defaults that went with it: a
     timeout with the Detailed mode ticked by default is narrowed by that box, not the period."""
     if COMPANY_UNPROVEN and _company(session) != "1":   # P6 fallback, before any HTTP
@@ -1022,7 +1318,7 @@ def run(doc: dict, session, spec: dict, select: Optional[list] = None,
         return refused
     seen: dict = {}
     result = _run(doc, session, spec, select, where, sums, group_by, max_rows, timeout, join, raw,
-                  seen, language=language, full_table=full_table)
+                  seen, language=language, full_table=full_table, period_batch=period_batch)
     if result.get("error") and seen.get("sending"):
         added = client_defaults(doc, spec or {}, seen.get("allowed"))
         if added:
@@ -1135,12 +1431,32 @@ def dispatch_refusal(doc, session):
     return control.report_dispatch(doc) or log_refusal(doc, session) or crash_refusal(doc, session)
 
 
+def _report_currency_codes(report, records, matches):
+    # Printed currency-code columns can disappear from the preview after select or paging.
+    headings = {"currency", "currency code", "curncy", "curncycode", "valuuta", "valuutta",
+                "valuutakood", "valuta", "valūta", "valiuta", "валюта"}
+    fields = report.keys()
+    columns = [field for field in fields if field.casefold().strip().rstrip(".") in headings]
+    # The ledger also prints currencies in unlabelled cells, next to an amount.
+    unnamed = [field for field in fields if field.strip().casefold() == "c"
+               or (report.layout == "ledger" and re.fullmatch(r"c[0-9]+", field))]
+    if not (columns or unnamed):
+        return []
+    matching = [row for row in records if matches(row)]
+    codes = {str(row[field]).strip().upper() for row in matching for field in columns if row.get(field)}
+    for field in unnamed:
+        values = {str(row[field]).strip() for row in matching if row.get(field)}
+        if values and all(re.fullmatch(r"[A-Z]{3}", value) for value in values):
+            codes.update(values)
+    return sorted(codes - {""})
+
+
 def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
          where: Optional[dict] = None, sums: Optional[list] = None,
          group_by: Optional[str] = None, max_rows: int = 200,
          timeout: float = 60.0, join: Optional[dict] = None, raw: bool = False,
          seen: Optional[dict] = None, *, probe_field: Optional[str] = None, language: str = "",
-         full_table=False) -> dict:
+         full_table=False, period_batch=False) -> dict:
     """Gate, build, call, parse, shape. Every failure comes back as a payload the model can
     act on, never as an exception and never as the ERP's own wording.
 
@@ -1149,7 +1465,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     row budget. The gate, the crash memory and the error handling are the same."""
     from . import report_html
     from .erp import (VERSION_CHANGED, CompanyAccessError, ErpError, HTTPException,
-                      RestApiNotAllowed, SignInAgain, VersionChanged, books_unreachable,
+                      RestApiNotAllowed, SignInAgain, VersionChanged, books_unreachable, desktop_read_timeout,
                       supports_1381, version_text)
 
     refusal = gate(doc, session)
@@ -1192,6 +1508,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         if probe_field is not None:
             error = "probe_build_mismatch" if isinstance(exc, VersionChanged) else "probe_date_lookup_failed"
             return {"error": error}
+        if period_batch and erp_fields._is_timeout(exc):
+            raise
         if isinstance(exc, HTTPException) or (
                 _hosted() and (books_unreachable(exc) or erp_fields._is_timeout(exc))):
             raise
@@ -1245,6 +1563,11 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         return stopped
     if probe_field is not None and getattr(session, "usercode_resolved", False) is not True:
         return {"error": "probe_usercode_unresolved"}
+    if period_batch:
+        try:
+            timeout = desktop_read_timeout(timeout)
+        except TimeoutError:
+            return {"error": "not_read"}
     if seen is not None:
         seen["sending"] = True
     lang = LANGUAGES[language] if language and supports_1381(now_on) else ""
@@ -1336,12 +1659,13 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
             if seen is not None:
                 seen["sending"] = False
             return {"error": "unreachable", "id": doc.get("id"), "why": str(exc)}
-        if isinstance(exc, TimeoutError) or _hosted() and erp_fields._is_timeout(exc):
+        if isinstance(exc, TimeoutError) or (period_batch or _hosted()) and erp_fields._is_timeout(exc):
+            retry_when = " after Books finishes" if period_batch else ""
             return {"error": "too_slow", "id": doc.get("id"),
                     "why": ("The report did not finish in %g s. A shorter period rarely helps. "
                             "Narrow it with its own filters (an item, item group or customer in the run card's "
-                            "other_fields) and run it once more. If it is already narrow, tell the person "
-                            "to run it in Excellent Books." % timeout),
+                            "other_fields) and run it once more%s. If it is already narrow, tell the person "
+                            "to run it in Excellent Books." % (timeout, retry_when)),
                     "advice": _how_to_narrow(doc)}
         if _looks_like_a_crash(exc):
             if probe_field is None or _hosted():
@@ -1405,8 +1729,10 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     try:
         matches = _prepare_where(where)
         shaped = postprocess(records, select=select, where=where, sums=sums, group_by=group_by,
-                             prepared_where=matches,
+                             prepared_where=matches, group_headings=report.keys() if group_by and "," in group_by else (),
                              max_rows=(len(records) or 1) if page_from_bound else max_rows)
+        if period_batch and group_by:
+            shaped["_currency_codes"] = _report_currency_codes(report, records, matches)
         if (sums or group_by) and report.layout == "sectioned" and len(report.keys()) >= 2:
             account, label = report.keys()[:2]
             if any(r.get(account) in ("", None) and r.get(label) and matches(r) for r in records):
@@ -1433,7 +1759,10 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     except SpecError as exc:
         # The guard already names every valid column; raised through the MCP tool it would
         # reach the model as a stack trace instead.
-        return {"error": "bad_spec", "id": doc.get("id"), "why": str(exc)}
+        result = {"error": exc.code, "id": doc.get("id"), "why": str(exc)}
+        if period_batch and isinstance(exc, MissingColumnError):
+            result["_missing_column"] = list(exc.column)
+        return result
     if full_table:
         shaped["chat_notes"] = chat_notes
     shaped.update({
@@ -1474,7 +1803,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         labels = report.names or report.header
         if labels:
             shaped["headings"] = dict(zip(shaped["header"][-len(labels):], labels))
-    return table_answer(shaped, max_rows, full_table=full_table)
+    return table_answer(shaped, max_rows, full_table=full_table, all_groups=period_batch)
 
 
 # -- joining to a register the report cannot filter on ---------------------------------------
