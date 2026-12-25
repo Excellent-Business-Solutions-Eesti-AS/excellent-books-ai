@@ -4,6 +4,7 @@ import re
 from decimal import Decimal
 
 from . import page_texts
+from .comparison_texts import decimal_sign, document_name
 from .page_texts import translated
 
 from .money import FIELD_KEYS as _MONEY_FIELDS, pad as _money
@@ -854,12 +855,69 @@ _MESSAGES = {
     "items_note": _ITEMS_NOT_WRITTEN,
     "hosted_apply_note": _NOT_WRITTEN,
     "hosted_items_note": _ITEMS_NOT_WRITTEN,
+    "receipt_later": (
+        "Excellent Books will refuse this receipt. There is a later stock record: {document}, {day} ({where}). Use {day} or a later date.",
+        "Excellent Books ei kinnita seda laosissetulekut. On olemas hilisem laokanne: {document}, {day} ({where}). Pange kuupäevaks {day} või hilisem."),
+    "receipt_later_many": (
+        "Excellent Books will refuse this receipt. There are later stock records, for example {document}, {day} ({where}). Use a later date.",
+        "Excellent Books ei kinnita seda laosissetulekut. On olemas hilisemaid laokandeid, näiteks {document}, {day} ({where}). Pange hilisem kuupäev."),
+    "receipt_later_future": (
+        "Excellent Books will refuse this receipt. A stock record has a date in the future: {document}, {day}. It blocks {where} until that day. Correct that document first.",
+        "Excellent Books ei kinnita seda laosissetulekut. Ühe laokande kuupäev on tulevikus: {document}, {day}. Kuni selle päevani ei saa kinnitada: {where}. Parandage enne see dokument."),
+    "receipt_later_unchecked": (
+        "I could not check the date order fully: there are more than 1,000 later stock records.",
+        "Kuupäevade järjekorda ei õnnestunud täielikult kontrollida, sest hilisemaid laokandeid on üle 1000."),
+    "receipt_before_order": (
+        "Excellent Books will refuse this receipt. Its date {day} is before the date of purchase order {number}, {order_day}.",
+        "Excellent Books ei salvesta seda laosissetulekut. Selle kuupäev {day} on varasem kui ostutellimuse {number} kuupäev {order_day}."),
     "receipt_closed": (
-        "Closed in Books: {codes}. These items are marked Closed on their item card and this "
-        "receipt would still take stock in against them. Check that is intended before confirming.",
-        "Booksis suletud artiklid: {codes}. Laosissetulek suurendab ka nende artiklite laoseisu. "
-        "Kontrollige enne kinnitamist, kas see on õige.",
-    ),
+        "Excellent Books will refuse this receipt. Closed items: {codes}. Take the tick “Closed” off the item card first, or remove the row.",
+        "Excellent Books ei kinnita seda laosissetulekut. Suletud artiklid: {codes}. Võtke enne artiklikaardilt märge „Suletud“ ära või eemaldage rida."),
+    "receipt_structured": (
+        "Excellent Books will refuse this receipt. Structured items cannot be received: {codes}. Receive their parts.",
+        "Excellent Books ei kinnita seda laosissetulekut. Struktuurartiklit ei saa lattu võtta: {codes}. Võtke lattu selle osad."),
+    "receipt_not_stocked": (
+        "Not stocked items: {codes}. Excellent Books may refuse this receipt because of them. If it does not, their stock does not change.",
+        "Need ei ole laoartiklid: {codes}. Excellent Books võib seetõttu jätta laosissetuleku kinnitamata. Kui ta selle kinnitab, siis nende laoseis ei muutu."),
+    "receipt_supplier": (
+        "Excellent Books will refuse this receipt. Supplier {supplier} is closed or on hold.",
+        "Excellent Books ei kinnita seda laosissetulekut. Tarnija {supplier} on suletud või ootel."),
+    "receipt_serial": (
+        "Excellent Books may refuse this receipt. A serial or batch number is needed for: {codes}. Enter this receipt in Excellent Books.",
+        "Excellent Books võib jätta selle laosissetuleku kinnitamata. Seeria- või partiinumbrit vajavad: {codes}. Sisestage see laosissetulek Excellent Booksis."),
+    "receipt_over": (
+        "This receipt takes in more than is left on purchase order {number}: {items}.",
+        "Selle laosissetulekuga võetakse lattu rohkem, kui ostutellimusel {number} on veel saada: {items}."),
+    "receipt_over_item": (
+        "{code} ({left} left, {now} here)",
+        "{code} (saada {left}, siin {now})"),
+    "receipt_same": (
+        "Goods receipt {number} of {day} from this supplier has the same items and quantities. Is this the same delivery?",
+        "Selle tarnija laosissetulekul {number} ({day}) on samad artiklid ja kogused. Kas see on sama tarne?"),
+    "receipt_price_card": (
+        "Check the price. It is far from the cost price on the item card: {items}.",
+        "Kontrollige hinda. See erineb palju artiklikaardi ostuhinnast: {items}."),
+    "receipt_price_card_item": (
+        "{code} ({price} here, {cost} on the card)",
+        "{code} (siin {price}, kaardil {cost})"),
+    "receipt_price_order": (
+        "The price is not the same as on purchase order {number}: {items}.",
+        "Hind erineb ostutellimuse {number} hinnast: {items}."),
+    "receipt_price_order_item": (
+        "{code} ({price} here, {cost} on the order)",
+        "{code} (siin {price}, tellimusel {cost})"),
+    "receipt_price_zero": (
+        "The price is 0: {codes}. The goods come into stock without a value, and the cost price on the item card can become 0.",
+        "Hind on 0: {codes}. Kaup tuleb lattu ilma väärtuseta ja ostuhind artiklikaardil võib muutuda nulliks."),
+    "receipt_price_none": (
+        "No price is given, and the item card has no cost price: {codes}. Excellent Books may take the goods in at 0.",
+        "Hinda ei ole antud ja artiklikaardil ei ole ostuhinda: {codes}. Excellent Books võib võtta kauba lattu hinnaga 0."),
+    "receipt_future": (
+        "The receipt date {day} is in the future.",
+        "Laosissetuleku kuupäev {day} on tulevikus."),
+    "receipt_future_order": (
+        "The receipt date {day} is in the future. After this receipt, Excellent Books can refuse earlier stock documents for these items until that day.",
+        "Laosissetuleku kuupäev {day} on tulevikus. Pärast seda laosissetulekut ei pruugi Excellent Books kuni selle päevani kinnitada nende artiklite varasema kuupäevaga laodokumente."),
     "receipt_lookup_failed": (
         "This connector could not check Excellent Books for an earlier goods receipt with supplier "
         "invoice number {invoice} from this vendor. Check in Books that this delivery has not been "
@@ -1039,6 +1097,9 @@ _MESSAGES = {
     ),
     "credit_history_limited_empty": (_CREDIT_OPEN + " " + _CREDIT_UNAVAILABLE + _CREDIT_LIMIT,
                                      _CREDIT_OPEN_ET + " " + _CREDIT_UNAVAILABLE_ET + _CREDIT_LIMIT_ET),
+    "credit_stock": (
+        "Invoice {invoice} took goods out of stock: {codes}. They come back only if “Update Stock” is ticked on the credit note. If the goods were returned, tick it in Excellent Books before the credit note is confirmed.",
+        "Arve {invoice} vähendas laoseisu: {codes}. Kaup tuleb lattu tagasi ainult siis, kui kreeditarvel on märge „Muuda ladu“. Kui kaup tagastati, pange see märge Excellent Booksis enne kreeditarve kinnitamist."),
     "credit_quantity": (
         "Item {item} has a credit quantity {quantity} above the {remaining} remaining on invoice {invoice}.",
         "Artikli {item} kogus kreeditarvel on {quantity}. Arvel {invoice} saab veel krediteerida "
@@ -1174,6 +1235,26 @@ def _item_lengths(entries, language):
     return "; ".join(template.format_map(entry) for entry in entries)
 
 
+def _receipt_args(args, language, tool):
+    """At most three items are named. Numbers and document names follow the language of the text."""
+    args = dict(args)
+    for name in ("codes", "items"):
+        if name in args:
+            shown = [_render(entry, language, tool=tool) for entry in args[name][:3]]
+            more = len(args[name]) - len(shown)
+            args[name] = ", ".join(shown) + (translated(language, "preview.more").format(more=more) if more else "")
+    if "document" in args:
+        args["document"] = document_name(language, **args["document"])
+        args["where"] = f"{args['codes']}, {args['location']}" if args["location"] else args["codes"]
+    for name in ("price", "cost"):
+        if name in args:
+            args[name] = decimal_sign(language, _money(args[name]))
+    for name in ("left", "now"):
+        if name in args:
+            args[name] = decimal_sign(language, args[name])
+    return args
+
+
 def _render(value, language, *, tool=False):
     if not _is_message(value):
         return value
@@ -1201,8 +1282,8 @@ def _render(value, language, *, tool=False):
     elif key == "series_end":
         name = page_texts.TRANSLATIONS.get(language, {}).get("series." + args["prefix"]) if localized else None
         args = dict(args, name=name or _SERIES_NAMES[args["prefix"]][int(language == "et")])
-    elif key == "receipt_closed":
-        args = dict(args, codes=", ".join(args["codes"]))
+    elif key == "credit_stock" or key.startswith("receipt_") and key != "receipt_seen":
+        args = _receipt_args(args, language, tool)
     elif key == "receipt_seen":
         args = dict(args, receipts=", ".join(f"{r['document']} ({r['date']})" for r in args["receipts"]))
     elif key == "item_duplicate_code":

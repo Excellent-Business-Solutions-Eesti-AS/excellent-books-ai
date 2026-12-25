@@ -9,7 +9,7 @@ from datetime import timedelta
 from functools import partial
 
 from . import records, reports, stock_answers
-from .comparison_texts import TEXTS, decimal_sign, say
+from .comparison_texts import decimal_sign, document_name, say
 from .ledger_check import _value
 from .year_check import _read, _show, _valid
 
@@ -73,9 +73,24 @@ def _on(row, field):
     return row.get(field) == "1"
 
 
-def _document(language, register, number):
-    key = "cmp.goods." + register
-    return f"{say(language, key if key in TEXTS else 'cmp.goods.document')} {number}"
+def later_records(rule, spots, day, history, location, own=None):
+    """The date rule of Books, also for a planned goods receipt: (item, location, last later record) for each spot
+    that stops the confirmation on this day. history(item) and location(code) read; None = could not be read."""
+    if rule.get("Chronology") not in ("1", "2"):
+        return
+    everywhere, locations = rule["Chronology"] == "2", {}
+    for code, wh in dict.fromkeys(spots if _on(rule, "ChronologyPerItem") else [("", wh) for _, wh in spots]):
+        late = [r for r in history(code) or [] if r.get("TransDate", "") > day
+                and _on(r, "StockAffectf") and not _on(r, "Invalid") and not r.get("FileName", "").startswith("Fut")
+                and (r.get("FileName"), r.get("TransNr")) != own
+                and (everywhere or r.get("Location", "") == wh)]
+        if not late:
+            continue
+        if wh and wh not in locations:
+            locations[wh] = location(wh)
+        if wh and (locations[wh] is None or _on(locations[wh], "IgnoreChronology")):
+            continue
+        yield code, wh, max(late, key=lambda r: r["TransDate"])
 
 
 def run(reader, spec, language, hr_gate, today):
@@ -83,7 +98,7 @@ def run(reader, spec, language, hr_gate, today):
     kind, number = spec["document"], str(spec["number"]).strip()
     reg, date_field, contact, order_field, order_reg, amount = _DOCS[kind]
     unread, found, dates, kinds = [], [], [], set()
-    document = _document(language, reg, number)
+    document = document_name(language, reg, number)
     title = text("title", document=document)
 
     def fetch(register, fields, period=None, lines="", filters={}):      # {}: a closed order and one location count too
@@ -186,33 +201,27 @@ def run(reader, spec, language, hr_gate, today):
     if in_date_order:
         day = head.get(date_field) if not dated and _valid(head.get(date_field)) else today.isoformat()
         after = (today.fromisoformat(day) + timedelta(days=1)).isoformat()
-        everywhere, history, locations = rule["Chronology"] == "2", {}, {}
+        everywhere, histories = rule["Chronology"] == "2", {}
         spots = [(r["ArtCode"], wh) for r in goods for wh in (
             (start, head.get("ToLocation", "")) if kind == "movement" else (place(r),))]
-        for code, wh in dict.fromkeys(spots if _on(rule, "ChronologyPerItem") else [("", wh) for _, wh in spots]):
-            if code not in history:
+
+        def history(code):
+            if code not in histories:
                 if code:            # Books answers a filter with an open end with nothing
-                    history[code] = read("history", "ItemHistVc", _HISTORY, code,
-                                         filters={"filter.TransDate": after + ":9999-12-31"})
+                    histories[code] = read("history", "ItemHistVc", _HISTORY, code,
+                                           filters={"filter.TransDate": after + ":9999-12-31"})
                 else:
-                    history[code] = fetch("ItemHistVc", "TransDate " + _HISTORY.replace("TransDate ", ""), after + ":")
-                    if history[code] is None:
+                    histories[code] = fetch("ItemHistVc", "TransDate " + _HISTORY.replace("TransDate ", ""), after + ":")
+                    if histories[code] is None:
                         unread.append("history")
-            late = [r for r in history[code] or [] if r.get("TransDate", "") > day
-                    and _on(r, "StockAffectf") and not _on(r, "Invalid") and not r.get("FileName", "").startswith("Fut")
-                    and (r.get("FileName"), r.get("TransNr")) != (reg, number)
-                    and (everywhere or r.get("Location", "") == wh)]
-            if not late:
-                continue
-            if wh and wh not in locations:
-                locations[wh] = card("location", "LocationVc", "IgnoreChronology", wh)
-            if wh and (locations[wh] is None or _on(locations[wh], "IgnoreChronology")):
-                continue
-            last = max(late, key=lambda r: r["TransDate"])
+            return histories[code]
+
+        for code, wh, last in later_records(rule, spots, day, history,
+                                            partial(card, "location", "LocationVc", "IgnoreChronology"), (reg, number)):
             where = ", ".join(filter(None, (code, "" if everywhere else wh))) or text("all_items")
             future = last["TransDate"] > today.isoformat()
             add("future" if future else "later", where, "future_do" if future else "date_do", day=_show(last["TransDate"]),
-                document=_document(language, last.get("FileName", ""), last.get("TransNr", "")))
+                document=document_name(language, last.get("FileName", ""), last.get("TransNr", "")))
             dates.append(last["TransDate"])
     if kind == "movement" and head.get("ThrouLocation") and not _on(head, "SentOKFlag"):
         add("unsent", head["ThrouLocation"])

@@ -10,16 +10,21 @@ from itertools import islice
 from . import (control, dates, erp, ledger_check, page_texts, privacy, records, register_fields, remote_catalog,
                reports, year_check)
 from .comparison_texts import amount_text, plural, say
-from . import (accruals, card_gaps, confirm_check, contracts_due, incoming_einvoices, invoice_change, late_entries,
-               month_overview, order_status, quotations, stock_answers, unconfirmed_payments)
+from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today, incoming_einvoices, invoice_change,
+               late_entries, month_overview, order_status, quotations, stock_answers, stock_settings, stock_twice,
+               unconfirmed_payments)
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
 CARD_GAPS = "MCP/card-gaps"
 INVOICE_CHANGE = "MCP/invoice-change-check"
 CONFIRM = "MCP/confirm-check"
+DELIVER = "MCP/deliver-today"
+STOCK_TWICE = "MCP/stock-twice"
+SETTINGS = "MCP/stock-settings"
 _CLOSE = {LATE: late_entries, ACCRUALS: accruals, CARD_GAPS: card_gaps, INVOICE_CHANGE: invoice_change,
-          CONFIRM: confirm_check, contracts_due.ID: contracts_due}
+          CONFIRM: confirm_check, contracts_due.ID: contracts_due, DELIVER: deliver_today,
+          STOCK_TWICE: stock_twice, SETTINGS: stock_settings}
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -234,7 +239,7 @@ def matches(rid, question, keywords):
     if rid in _WAITING:
         return _WAITING[rid].matches(question, keywords)
     if rid == ORDER_STATUS:
-        if any(_CLOSE[other].matches(question, keywords) for other in (CONFIRM, INVOICE_CHANGE)):
+        if any(_CLOSE[other].matches(question, keywords) for other in (CONFIRM, INVOICE_CHANGE, DELIVER)):
             return False
         text = f"{question or ''} {keywords or ''}".casefold()
         if matches(ORDERS, question, keywords) or re.search(

@@ -46,6 +46,7 @@ def _readable(reg, rows, names):
     if not reg.endswith("Block"):
         return True
     dates = [k for k in names if k.endswith(("Date", "Lock")) or k in ("ValidFrom", "ValidUntil")]
+    dates = [k for k in dates if k != "DisallowFutureDate"]      # a tick
     return all(not r.get(k) or _valid(r[k]) for k in dates for r in rows)
 
 
@@ -91,7 +92,7 @@ def _active(rows, day, start="StartDate", end="EndDate"):
 
 
 def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, optional=False, existing=None,
-          lines="", record_cap=None, filters=None):
+          lines="", record_cap=None, filters=None, first=None, known_only=False):
     from . import comparisons as cmp
 
     names = fields.split() + lines.split()
@@ -101,6 +102,11 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
     if optional:
         # A plan or refusal must never trigger field discovery or refresh the listing.
         declared = register_fields.declared(reader.session, reg, fetch=False)
+        if declared and known_only:
+            names = [n for n in names if n in register_fields.names(declared)]
+            fields = " ".join(names)
+            if not names:
+                return
         if declared and records._not_declared(reg, declared, names):
             return
     elif cmp._listing(reader.session, reg, names):
@@ -112,6 +118,9 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
         if reader.remaining() > 0 and all(r.get("OKFlag", "0") == "0" for r in rows):
             return rows
         return
+    if first:       # one page is enough: the caller sees by the count that there is more
+        reply = reader.rest_get("/" + reg, sort=names[0], range=period, fields=",".join(names), limit=first, timeout=1)
+        return records.list_records(reply.body, reg) if reader.remaining() > 0 else None
     rows = existing if existing is not None else cmp._read(
         reader, cmp.YEAR, reg, fields.split(), lines.split(), spec, language, period=period, record_cap=record_cap,
         filters=filters)
@@ -135,21 +144,30 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
             return rows
 
 
-def _optional(session, reg, fields, existing=None):
-    """One second for one line: a slow server loses the line, never the plan. At most three per plan."""
+def _optional(session, reg, fields, existing=None, **more):
+    """One second for one line: a slow server loses the line, never the plan. At most three per plan, and up to four
+    more for a goods receipt."""
     from . import comparisons as cmp
 
     reader = cmp._Reader(session, records._now(), seconds=1)
     token = records.desktop_read_remaining.set(reader.remaining)
     try:
-        return _read(reader, reg, fields, {}, "en", optional=True, existing=existing)
+        return _read(reader, reg, fields, {}, "en", optional=True, existing=existing, **more)
     except Exception:
         return None
     finally:
         records.desktop_read_remaining.reset(token)
 
 
-def plan_warnings(session, register, day, confirming, *, receipt=False, years=None):
+def stock_settings(session):
+    """The stock settings that a goods receipt preview needs, or None. One read, whatever this Books declares."""
+    rows = _optional(session, "MainStockBlock", "BKSHUpdOnPU Chronology ChronologyPerItem NoSerOnPU dontAllowOverreceive",
+                     known_only=True)
+    return None if rows is None else (rows or [{}])[0]
+
+
+def plan_warnings(session, register, day, confirming, *, receipt=None, years=None):
+    """receipt: for a goods receipt, a function that gives its stock settings."""
     if not _valid(day) or not (receipt or register in ("IVVc", "VIVc", "TRVc", "ExpVc", "IPVc", "OPVc")):
         return []
     warnings = []
@@ -168,7 +186,7 @@ def plan_warnings(session, register, day, confirming, *, receipt=False, years=No
         for row in _optional(session, "DBLockBlock", field) or []:
             if day <= row.get(field, ""):
                 warnings.append(message("date_locked", day=_show(row[field])))
-    if receipt and any(r.get("BKSHUpdOnPU") == "1" for r in _optional(session, "MainStockBlock", "BKSHUpdOnPU") or []):
+    if receipt and (receipt() or {}).get("BKSHUpdOnPU") == "1":
         count = len(_optional(session, "SHVc", "OKFlag") or [])
         if count == 1 or count > 1000:
             warnings.append(message("receipt_delivery" if count == 1 else "receipt_many"))

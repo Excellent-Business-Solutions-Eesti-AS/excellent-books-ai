@@ -1302,7 +1302,7 @@ def credit_note_warnings(session, header, lines, current=None, current_lines=Non
     try:
         originals, echo = _credit_read(
             session, "IVVc", "/IVVc/" + number, lines=True, missing_ok=True,
-            fields="SerNr,CustCode,OKFlag,CurncyCode,ArtCode,Quant,Price")
+            fields="SerNr,CustCode,OKFlag,CurncyCode,TransDate,ArtCode,Quant,Price")
     except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
         raise
     except Exception:
@@ -1327,7 +1327,30 @@ def credit_note_warnings(session, header, lines, current=None, current_lines=Non
     if invoice_customer != effective.get("custcode", "").casefold():
         raise ChangeError(f"Invoice {number} belongs to another customer. Use the invoice's own "
                           "customer on the credit note. Nothing was planned.")
+    planned = _merged_lines(lines, current_lines)
+    stock = [] if (current or {}).get("UpdStockFlag") == "1" else credit_stock_warning(
+        session, number, invoice.get("TransDate", ""), {line.get("ArtCode", "").upper() for line in planned})
+    return _compare_credit(session, number, invoice, invoice_lines, effective, planned, current) + stock
 
+
+def credit_stock_warning(session, number, day, items=None) -> list:
+    """Goods that the invoice took out of stock come back only with the credit note's own tick (measured 2026-12-25).
+    The item history is the proof: Books decides for each invoice row, whatever the invoice's tick says."""
+    if not day:
+        return []
+    moved = year_check._optional(
+        session, "ItemHistVc", "TransDate FileName TransNr ArtCode Qty StockAffectf Invalid", period=f"{day}:{day}",
+        filters={"filter.FileName": "IVVc", "filter.TransNr": number}) or []
+    codes = {r.get("ArtCode", "") for r in moved
+             if r.get("FileName") == "IVVc" and r.get("TransNr") == number and r.get("StockAffectf") == "1"
+             and r.get("Invalid") != "1" and r.get("Qty", "").startswith("-")}
+    codes = sorted(c for c in codes if c and (items is None or c.upper() in items))
+    return [message("credit_stock", invoice=number, codes=codes)] if codes else []
+
+
+def _compare_credit(session, number, invoice, invoice_lines, effective, planned, current) -> list:
+    """The invoice's open amount and earlier credits against the planned rows."""
+    span = f"{number}:{number}"
     unavailable = message("credit_unavailable", invoice=number)
     currency = invoice.get("CurncyCode", "").casefold()
     planned_currency = effective.get("curncycode", "").casefold()
@@ -1378,7 +1401,7 @@ def credit_note_warnings(session, header, lines, current=None, current_lines=Non
                       for line in rows.values()]
     try:
         return warnings + _credit_line_warnings(
-            number, _merged_lines(lines, current_lines), invoice_lines.values(),
+            number, planned, invoice_lines.values(),
             approved_lines, still_open)
     except ArithmeticError:
         return warnings + [unavailable]

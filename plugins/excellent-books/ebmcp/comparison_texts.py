@@ -99,6 +99,140 @@ TEXTS = {
     "cmp.accrual.menu": ("To book them: Nominal Ledger > Registers > Simulations > Create > Create Transaction, or Nominal Ledger > Functions > Maintenance > Generate N/L Accrual Transactions.",
         "Kandmiseks vali Finants > Registrid > Simulatsioonid > Koosta > Finantskanne või Finants > Funktsioonid > Hooldus > Koosta perioodilised kanded."),
 
+    "cmp.deliver.name": ("What can be delivered today", "Mida saab täna välja saata"),
+    "cmp.deliver.question": (
+        "What can I deliver today? Which orders can we ship now?",
+        "Mida saan täna välja saata? Millised tellimused saab kohe lähetada?"),
+    "cmp.deliver.spec.item": (
+        "Item code: show only the orders that need this item",
+        "Artiklikood: näita ainult tellimusi, millel see artikkel on"),
+    "cmp.deliver.spec.customer": (
+        "Customer code: show only the orders of this customer",
+        "Kliendi kood: näita ainult selle kliendi tellimusi"),
+    "cmp.deliver.answer": ("Can it go today", "Kas saab täna saata"),
+    "cmp.deliver.missing": ("What is missing", "Mis on puudu"),
+    "cmp.deliver.full": ("in full", "täies mahus"),
+    "cmp.deliver.part": ("in part", "osaliselt"),
+    "cmp.deliver.none": ("not at all", "üldse mitte"),
+    "cmp.deliver.confirm": ("only confirm the delivery", "ainult lähetus kinnitada"),
+    "cmp.deliver.stopped": ("stopped", "seisab"),
+    "cmp.deliver.unchecked": ("not checked", "kontrollimata"),
+    "cmp.deliver.sum": (
+        "Orders today: {full} can go in full, {part} in part, {none} not at all.",
+        "Tellimused täna: täies mahus saab välja saata {full}, osaliselt {part}, üldse mitte {none}."),
+    "cmp.deliver.sum_confirm": (
+        "Only the delivery needs to be confirmed: {n}.",
+        "Lähetus on olemas ja vajab ainult kinnitamist: {n}."),
+    "cmp.deliver.sum_stopped": (
+        "Stopped, because the customer is on hold or closed: {n}.",
+        "Seisab, sest klient on ootel või suletud: {n}."),
+    "cmp.deliver.sum_unchecked": (
+        "Not checked, because of a structured item, a variety or a missing item card: {n}.",
+        "Kontrollimata, sest real on struktuurartikkel või teisend või puudub artiklikaart: {n}."),
+    "cmp.deliver.shared": (
+        "The Books report “Deliverable List” can show more orders, because it promises the same stock to every order. Here each piece goes to one order only.",
+        "Booksi aruanne „Lähetatavad tellimused“ võib näidata rohkem tellimusi, sest see lubab sama kauba igale tellimusele. Siin on iga ühik arvestatud ainult ühele tellimusele."),
+    "cmp.deliver.scarce": ("{item}: wanted {wanted}, free {free}", "{item}: soovitud {wanted}, vaba {free}"),
+    "cmp.deliver.order": (
+        "Several orders want the same goods: {items}. An order marked as reserved comes first, then the earliest planned date. An order without that date counts by its order date.",
+        "Sama kaupa tahab mitu tellimust: {items}. Esimesena saab kauba reserveeritud tellimus, seejärel varaseima planeeritud kuupäevaga tellimus. Kui seda kuupäeva pole, loeb tellimuse kuupäev."),
+    "cmp.deliver.elsewhere": ("other warehouses have {q}", "teistes ladudes on {q}"),
+    "cmp.deliver.wait": ("delivery {n} is not confirmed", "lähetus {n} on kinnitamata"),
+    "cmp.deliver.day": (
+        "Books refuses today's date: later stock record {day}",
+        "Books ei luba kasutada tänast kuupäeva: hilisem laokanne {day}"),
+    "cmp.deliver.later": (
+        "Books refuses today's date for these goods, because a later stock record exists: {items}.",
+        "Tänase kuupäevaga Books neid kaupu lähetada ei lase, sest on olemas hilisem laokanne: {items}."),
+    "cmp.deliver.serial": (
+        "Enter the serial or batch number before you confirm the delivery. Orders: {orders}.",
+        "Sisesta enne lähetuse kinnitamist seeria- või partiinumber. Tellimusi: {orders}."),
+    "cmp.deliver.main": (
+        "Orders without a warehouse: {n}. I used the main warehouse {main}.",
+        "Laota tellimusi: {n}. Nende puhul arvestasin pealaoga {main}."),
+    "cmp.deliver.basis": (
+        "This covers the stocked goods on the orders that Books marks as open. Unconfirmed orders are included.",
+        "Arvesse lähevad laoartiklid tellimustel, mille Books on märkinud avatuks. Ka kinnitamata tellimused on sees."),
+    "cmp.deliver.no_orders": (
+        "I found no open order with goods left to deliver.",
+        "Ma ei leidnud ühtegi avatud tellimust, millel on kaupa lähetada."),
+    "cmp.deliver.unreadable": (
+        "I cannot say what can be delivered, because I could not read: {names}.",
+        "Ma ei saa öelda, mida saab välja saata, sest lugeda ei õnnestunud: {names}."),
+    "cmp.deliver.unread": (
+        "I could not check: {names}. This can change the answer.",
+        "Kontrollida ei õnnestunud: {names}. See võib vastust muuta."),
+    "cmp.deliver.read_orders": ("open sales orders", "avatud müügitellimused"),
+    "cmp.deliver.read_deliveries": ("unconfirmed deliveries", "kinnitamata lähetused"),
+    "cmp.deliver.read_plans": ("the setting for planned dates", "planeeritud kuupäevade seadistus"),
+    "cmp.deliver.read_reservations": ("stock reservations", "kauba reserveeringud"),
+
+    "cmp.twice.name": ("Did goods leave stock twice or not at all", "Kas kaup läks laost kaks korda või üldse mitte"),
+    "cmp.twice.question": (
+        "Did any goods leave stock twice? Which invoiced goods have not left stock?",
+        "Kas mõni kaup arvestati laost maha kaks korda? Milline arvel olev kaup on veel laost maha arvestamata?"),
+    "cmp.twice.spec.sStartDate": (
+        "First invoice date (default three months ago)",
+        "Arve kuupäev alates (vaikimisi kolm kuud tagasi)"),
+    "cmp.twice.spec.sEndDate": ("Last invoice date (default today)", "Arve kuupäev kuni (vaikimisi täna)"),
+    "cmp.twice.bad": (
+        "Give the dates as YYYY-MM-DD. The first date must not be after today or after the last date.",
+        "Sisesta kuupäevad kujul AAAA-KK-PP. Algus ei tohi olla tänasest ega lõpust hilisem."),
+    "cmp.twice.title": (
+        "Goods that left stock twice or not at all, invoices {start} – {end}",
+        "Laost kaks korda või üldse mitte läinud kaup, arved {start} – {end}"),
+    "cmp.twice.quantity": ("Quantity", "Kogus"),
+    "cmp.twice.pair": ("invoice {invoice} and delivery {delivery}", "arve {invoice} ja lähetus {delivery}"),
+    "cmp.twice.sum_twice": (
+        "The same item left stock twice: {items}.",
+        "Sama artikkel arvestati laost maha kaks korda: {items}."),
+    "cmp.twice.sum_none": ("I found no goods that left stock twice.", "Ma ei leidnud kaupa, mis oleks laost kaks korda maha arvestatud."),
+    "cmp.twice.sum_unsure": (
+        "I cannot say if goods left stock twice, because I could not check everything.",
+        "Ma ei saa öelda, kas mõni kaup arvestati laost maha kaks korda, sest kõike ei õnnestunud kontrollida."),
+    "cmp.twice.sum_check": ("Possibly twice, please check: {items}.", "Võib-olla kaks korda, kontrolli üle: {items}."),
+    "cmp.twice.sum_ahead": ("Invoiced, but still in stock: {items}.", "Arve on tehtud, aga kaup on veel laos: {items}."),
+    "cmp.twice.no_delivery": ("no delivery", "lähetust pole"),
+    "cmp.twice.twice": (
+        "Twice: the delivery and the invoice both took it from stock",
+        "Kaks korda: kaup arvestati laost maha nii lähetuse kui ka arve alusel"),
+    "cmp.twice.twice_do": (
+        "Check the row that was added to the invoice by hand. If the goods went out once, stock is too low.",
+        "Kontrolli arvele käsitsi lisatud rida. Kui kaup läks välja ühe korra, on laoseis liiga väike."),
+    "cmp.twice.check": (
+        "Check: a delivery without an order took the same quantity for the same customer",
+        "Kontrolli: sama kliendi tellimuseta lähetus võttis laost sama koguse"),
+    "cmp.twice.check_do": (
+        "Check if this is one sale. If it is, stock is too low.",
+        "Kontrolli, kas see on üks müük. Kui on, siis on laoseis liiga väike."),
+    "cmp.twice.wait": ("Not out of stock yet: the delivery is not confirmed", "Veel laos: lähetus on kinnitamata"),
+    "cmp.twice.wait_do": ("Confirm the delivery when the goods go out.", "Kinnita lähetus, kui kaup välja läheb."),
+    "cmp.twice.none": (
+        "Not out of stock yet: the order has no delivery for these goods",
+        "Veel laos: tellimusel pole selle kauba lähetust"),
+    "cmp.twice.none_do": (
+        "Make a delivery from the order when the goods go out.",
+        "Tee tellimusest lähetus, kui kaup välja läheb."),
+    "cmp.twice.still": (
+        "Invoices without an order that moved no stock: {n}. This is right if your goods leave with a delivery. If they should leave with the invoice, the tick “Update Stock” was missing.",
+        "Tellimuseta arveid, mis laoseisu ei muutnud: {n}. See on õige, kui kaup läheb välja lähetusega. Kui kaup peab välja minema arvega, oli märge „Muuda ladu“ panemata."),
+    "cmp.twice.old": (
+        "Invoices that I did not judge, because the item history does not have them: {n}, the newest from {day}.",
+        "Arveid, mida ma ei hinnanud, sest artikli ajaloos neid pole: {n}, uusim {day}."),
+    "cmp.twice.rule": (
+        "I used the item history as proof, not the tick “Update Stock” on the invoice. With the tick, a row made from an order still takes nothing from stock, but a row added by hand does.",
+        "Tõendiks võtsin artikli ajaloo, mitte arve märke „Muuda ladu“. Ka märkega ei võta tellimusest tehtud rida laost midagi, aga käsitsi lisatud rida võtab."),
+    "cmp.twice.unreadable": (
+        "I cannot answer, because I could not read: {names}. Try a shorter period.",
+        "Ma ei saa vastata, sest lugeda ei õnnestunud: {names}. Proovi lühemat perioodi."),
+    "cmp.twice.unread": (
+        "I could not check: {names}. More cases can exist.",
+        "Kontrollida ei õnnestunud: {names}. Juhtumeid võib olla rohkem."),
+    "cmp.twice.read_invoices": ("sales invoices", "müügiarved"),
+    "cmp.twice.read_deliveries": ("deliveries", "lähetused"),
+    "cmp.twice.read_returns": ("returns from customers", "tagastused klientidelt"),
+    "cmp.twice.read_orders": ("open sales orders", "avatud müügitellimused"),
+
     "cmp.confirm.name": ("Why can't this stock document be confirmed", "Miks seda laodokumenti ei saa kinnitada"),
     "cmp.confirm.question": ("Why can't I confirm delivery 176? What date can I use to confirm it?",
                              "Miks ma ei saa lähetust 176 kinnitada? Mis kuupäevaga saab seda kinnitada?"),
@@ -781,6 +915,270 @@ TEXTS = {
     "cmp.order.text.many": (
         "{count} planned as text.",
         "Planeeritud lähetus on tekstina {count} tellimusel."),
+    "cmp.settings.name": (
+        "What do our stock settings do",
+        "Mida meie laoseadistused teevad"),
+    "cmp.settings.question": (
+        "What do our stock settings do? Which cost model do we use? Can our stock go below zero?",
+        "Mida meie laoseadistused teevad? Milline kulumudel meil on? Kas meie ladu võib miinusesse minna?"),
+    "cmp.settings.title": (
+        "Stock settings",
+        "Laoseadistused"),
+    "cmp.settings.spec.setting": (
+        "A word from the name of one setting (optional)",
+        "Sõna ühe seadistuse nimest (valikuline)"),
+    "cmp.settings.bad": (
+        "Give one word or a part of the name of the setting, at least 2 characters.",
+        "Anna üks sõna või osa seadistuse nimest, vähemalt 2 tähemärki."),
+    "cmp.settings.setting": (
+        "Setting",
+        "Seadistus"),
+    "cmp.settings.now": (
+        "Now",
+        "Praegu"),
+    "cmp.settings.means": (
+        "What it means",
+        "Mida see tähendab"),
+    "cmp.settings.on": (
+        "On",
+        "Sees"),
+    "cmp.settings.off": (
+        "Off",
+        "Väljas"),
+    "cmp.settings.when_on": (
+        "Off now. When it is on: {meaning}",
+        "Praegu väljas. Kui see on sees: {meaning}"),
+    "cmp.settings.empty": (
+        "Not set",
+        "Määramata"),
+    "cmp.settings.unknown": (
+        "I do not know this value. See the setting in Excellent Books.",
+        "Seda väärtust ma ei tunne. Vaata seadistust Excellent Booksis."),
+    "cmp.settings.below_zero": (
+        "Your cost model is {model}, and stock can go below zero. When stock is below zero, the cost of the goods is wrong. The setting “{setting}” should be “{value}”.",
+        "Kasutusel on kulumudel {model} ja laoseis võib minna miinusesse. Kui laoseis on miinuses, on kauba kulu vale. Seadistus „{setting}“ peaks olema „{value}“."),
+    "cmp.settings.no_order": (
+        "Your cost model is {model}, but Books does not check the order of the dates. A document with an older date can make the cost of the goods wrong. See “{setting}”.",
+        "Kasutusel on kulumudel {model}, aga Books ei kontrolli kuupäevade järjekorda. Vanema kuupäevaga dokument võib kauba kulu valeks muuta. Vaata seadistust „{setting}“."),
+    "cmp.settings.queue": (
+        "“{queue}” and “{setting}” do not fit together. The cost queue and the order of the dates should both be per location, or both for all locations.",
+        "„{queue}“ ja „{setting}“ ei sobi kokku. Kulujärjekord ja kuupäevade järjekord peaksid mõlemad olema lao kohta või mõlemad üle ladude."),
+    "cmp.settings.future": (
+        "One document with a wrong date in the future blocks an item until that day. The setting “{setting}” prevents this, and it is off. You find it under “{card}”.",
+        "Üks vale tuleviku kuupäevaga dokument blokeerib artikli kuni selle päevani. Seda hoiab ära seadistus „{setting}“, mis on praegu väljas. Selle leiad kohast „{card}“."),
+    "cmp.settings.consultant": (
+        "Do not change the cost model or the cost queue yourself when stock is in use. Ask your Excellent consultant first.",
+        "Ära muuda kulumudelit ega kulujärjekorda ise, kui ladu on kasutusel. Küsi enne oma Excellenti konsultandilt."),
+    "cmp.settings.fits": (
+        "I found no settings that work against each other.",
+        "Omavahel vastuolus seadistusi ma ei leidnud."),
+    "cmp.settings.more": (
+        "These are the {n} most important settings. Ask about another one by a word from its name.",
+        "Need on {n} kõige olulisemat seadistust. Teise kohta küsi selle nime mõne sõnaga."),
+    "cmp.settings.none": (
+        "I cannot explain a setting with “{word}” in its name. Look for it in Excellent Books under “{stock}” and “{cost}”.",
+        "Ma ei oska selgitada seadistust, mille nimes on „{word}“. Otsi seda Excellent Booksist kohtadest „{stock}“ ja „{cost}“."),
+    "cmp.settings.unread": (
+        "I could not read these settings: {names}. The answer does not include them.",
+        "Neid seadistusi ei õnnestunud lugeda: {names}. Vastuses neid ei ole."),
+    "cmp.settings.own_model": (
+        "An item or an item group can have its own cost model.",
+        "Artiklil või artikliklassil võib olla oma kulumudel."),
+    "cmp.settings.MainStockBlock": (
+        "Stock Settings",
+        "Laoseadistused"),
+    "cmp.settings.CostAccBlock": (
+        "Cost Accounting",
+        "Kuluarvestus"),
+    "cmp.settings.DBLockBlock": (
+        "Locking",
+        "Kuu lukustamine"),
+    "cmp.settings.m.Chronology.0": (
+        "Books does not check the order of the dates.",
+        "Books kuupäevade järjekorda ei kontrolli."),
+    "cmp.settings.m.Chronology.1": (
+        "Books confirms a stock document only if no later one is confirmed in the same location.",
+        "Books kinnitab laodokumendi ainult siis, kui samas laos pole kinnitatud ühtegi hilisema kuupäevaga laodokumenti."),
+    "cmp.settings.m.Chronology.2": (
+        "Books confirms a stock document only if no later one is confirmed in any location.",
+        "Books kinnitab laodokumendi ainult siis, kui üheski laos pole kinnitatud ühtegi hilisema kuupäevaga laodokumenti."),
+    "cmp.settings.m.ChronologyPerItem": (
+        "The order of the dates is checked for each item on its own. A later document for another item does not stop you.",
+        "Kuupäevade järjekorda kontrollitakse iga artikli kohta eraldi. Teise artikli hilisem dokument kinnitamist ei takista."),
+    "cmp.settings.m.ChronologyOkOnly": (
+        "Older documents that nobody has confirmed do not stop a newer one.",
+        "Vanemad kinnitamata dokumendid ei takista uuema kinnitamist."),
+    "cmp.settings.m.dontAllowOvership.0": (
+        "Stock can go below zero. A delivery from an order suggests only what is in stock.",
+        "Laoseis võib minna miinusesse. Tellimusest tehtud lähetus pakub ainult seda kogust, mis on laos."),
+    "cmp.settings.m.dontAllowOvership.1": (
+        "Books refuses to deliver more than is in stock.",
+        "Books ei luba lähetada rohkem, kui on laos."),
+    "cmp.settings.m.dontAllowOvership.2": (
+        "Stock can go below zero. A delivery from an order suggests the whole ordered quantity.",
+        "Laoseis võib minna miinusesse. Tellimusest tehtud lähetus pakub kogu tellitud kogust."),
+    "cmp.settings.m.AllowInvBeforeShip": (
+        "An order can be invoiced before the goods are delivered.",
+        "Tellimusest saab teha arve enne, kui kaup on lähetatud."),
+    "cmp.settings.m.DelivPlainItems": (
+        "Plain and service items count as delivered when the order is saved. They are not on deliveries.",
+        "Tavalised ja teenusartiklid loetakse lähetatuks kohe, kui tellimus salvestatakse. Lähetustel neid ei ole."),
+    "cmp.settings.m.requireLocation": (
+        "Every stock document needs a location.",
+        "Igal laodokumendil peab olema ladu."),
+    "cmp.settings.m.MainStock": (
+        "The location that Books uses when a document names none.",
+        "Ladu, mida Books kasutab, kui dokumendil ladu ei ole."),
+    "cmp.settings.m.PrimaryCostModel.0": (
+        "Books makes no cost entries when goods leave stock.",
+        "Books ei tee kauba väljaminekul kulukandeid."),
+    "cmp.settings.m.PrimaryCostModel.1": (
+        "Goods leave stock at the cost price on the item card.",
+        "Kaup läheb laost välja artiklikaardi ostuhinnaga."),
+    "cmp.settings.m.PrimaryCostModel.2": (
+        "Goods leave stock at a percentage of the base price.",
+        "Kaup läheb laost välja protsendina baashinnast."),
+    "cmp.settings.m.PrimaryCostModel.3": (
+        "Goods leave stock at the average price of the receipts.",
+        "Kaup läheb laost välja laosissetulekute keskmise hinnaga."),
+    "cmp.settings.m.PrimaryCostModel.4": (
+        "Goods leave stock at the prices of the receipts, in a queue: FIFO takes the oldest first, LIFO the newest.",
+        "Kaup läheb laost välja laosissetulekute hindadega järjekorras: FIFO võtab enne vanima, LIFO uusima."),
+    "cmp.settings.m.NoSerOnPU": (
+        "Goods can be received without the serial or batch number. A delivery still needs it.",
+        "Kaupa saab lattu võtta ilma seeria- või partiinumbrita. Lähetusel on number ikka vaja."),
+    "cmp.settings.m.SetDelDateToCurrent": (
+        "A delivery or stock movement gets the date of the day when it is confirmed. A goods receipt keeps its own date.",
+        "Lähetus või laoliikumine saab kinnitamise päeva kuupäeva. Laosissetuleku kuupäev jääb samaks."),
+    "cmp.settings.m.BKSHUpdOnPU": (
+        "When you confirm a goods receipt, Books recalculates the quantities on all unconfirmed deliveries.",
+        "Laosissetuleku kinnitamisel arvutab Books kõigi kinnitamata lähetuste kogused uuesti."),
+    "cmp.settings.m.DelOrdQty": (
+        "A delivery may have more than the customer ordered.",
+        "Lähetusel võib olla rohkem, kui klient tellis."),
+    "cmp.settings.m.dontAllowOverreceive.0": (
+        "A goods receipt may have more than is left on the purchase order.",
+        "Laosissetulekul võib olla rohkem, kui ostutellimusel on veel saada."),
+    "cmp.settings.m.dontAllowOverreceive.1": (
+        "Books refuses a goods receipt with more than is left on the purchase order.",
+        "Books ei luba laosissetulekut, millel on rohkem, kui ostutellimusel on veel saada."),
+    "cmp.settings.m.NoNLCostOnShip.0": (
+        "The delivery posts the cost of the goods to the ledger, not the invoice.",
+        "Kauba kulu läheb pearaamatusse lähetuselt, mitte arvelt."),
+    "cmp.settings.m.NoNLCostOnShip.1": (
+        "The invoice posts the cost of the goods to the ledger. The delivery posts nothing.",
+        "Kauba kulu läheb pearaamatusse arvelt. Lähetus kannet ei tee."),
+    "cmp.settings.m.NoNLCostOnShip.2": (
+        "The invoice posts the cost of the goods. Until then, the delivery keeps it on an accrual account.",
+        "Kauba kulu läheb kuluks arvelt. Seni hoiab lähetus seda vahekontol."),
+    "cmp.settings.m.QueuedCostModel": (
+        "Which goods leave the cost queue first: the oldest (FIFO) or the newest (LIFO).",
+        "Milline kaup läheb kulujärjekorrast enne välja: vanim (FIFO) või uusim (LIFO)."),
+    "cmp.settings.m.FIFOPerLocation": (
+        "Each location has its own cost queue. Do not change this after stock is in use.",
+        "Igal laol on oma kulujärjekord. Ära muuda seda, kui ladu on juba kasutusel."),
+    "cmp.settings.m.WAPerLocation": (
+        "The average cost is kept for each location.",
+        "Keskmist ostuhinda peetakse iga lao kohta eraldi."),
+    "cmp.settings.m.FIFOPerSerialNr": (
+        "An item with a serial or batch number leaves stock at the price paid for that number.",
+        "Seeria- või partiinumbriga artikkel läheb laost välja selle numbri enda ostuhinnaga."),
+    "cmp.settings.m.ItemGroupCostModel": (
+        "An item group can have its own cost model.",
+        "Artikliklassil võib olla oma kulumudel."),
+    "cmp.settings.m.ItemGroupAccounts": (
+        "Stock and cost accounts come from the item group.",
+        "Lao- ja kulukontod võetakse artikliklassilt."),
+    "cmp.settings.m.RetCostPriceFromSH": (
+        "Goods that a customer returns come back at the cost they left with.",
+        "Kliendi tagastatud kaup tuleb lattu tagasi sama ostuhinnaga, millega see välja läks."),
+    "cmp.settings.m.RetFIFOQue": (
+        "Where returned goods stand in the cost queue: as a new entry or in their old place.",
+        "Kuhu tagastatud kaup kulujärjekorras läheb: uue kirjena lõppu või oma vanale kohale."),
+    "cmp.settings.m.UpdateInv": (
+        "Which cost price an invoice from an order gets for its gross profit. It does not change the ledger.",
+        "Millise ostuhinna saab tellimusest tehtud arve müügikatte jaoks. Pearaamatut see ei muuda."),
+    "cmp.settings.m.CostAccForNonStocked": (
+        "Books makes cost entries also for plain and service items.",
+        "Books teeb kulukanded ka tavalistele ja teenusartiklitele."),
+    "cmp.settings.m.CompCostAccounts": (
+        "An invoice also posts the cost of the parts of a structured item.",
+        "Arve kannab kuluks ka struktuurartikli osade ostuhinna."),
+    "cmp.settings.m.CorespondingAccounts": (
+        "The ledger transaction has separate rows for each item, not one total.",
+        "Finantskandel on iga artikli kohta eraldi read, mitte üks kogusumma."),
+    "cmp.settings.m.ObjOnStock": (
+        "The object is also put on the stock account row.",
+        "Objekt läheb ka laokonto reale."),
+    "cmp.settings.m.UpdWeightAvFromRet": (
+        "Returns from customers change the average cost.",
+        "Klientide tagastused muudavad keskmist ostuhinda."),
+    "cmp.settings.m.UpdWeightAvFromRetPU": (
+        "Returns to suppliers change the average cost.",
+        "Tagastused tarnijale muudavad keskmist ostuhinda."),
+    "cmp.settings.m.BookInPriceVariance": (
+        "The difference between the price on the receipt and on the item card goes to the ledger. It works only with the model “Cost Price”.",
+        "Laosissetuleku hinna ja artiklikaardi ostuhinna vahe läheb pearaamatusse. See töötab ainult mudeliga „Ostuhind“."),
+    "cmp.settings.m.CostPerc": (
+        "The percentage for the cost model “% of Base Price”.",
+        "Protsent kulumudeli „% baashinnast“ jaoks."),
+    "cmp.settings.m.WABase2": (
+        "The average cost is also kept in the second base currency.",
+        "Keskmist ostuhinda peetakse ka teises baasvaluutas."),
+    "cmp.settings.m.AllowInvBeforePU": (
+        "You can make a purchase invoice from a purchase order before the goods arrive.",
+        "Ostutellimusest saab teha ostuarve enne, kui kaup kohale jõuab."),
+    "cmp.settings.m.RecevPlainItems": (
+        "How plain and service items on a purchase order are received: with a goods receipt, automatically, or typed on the order.",
+        "Kuidas ostutellimuse tavalised ja teenusartiklid vastu võetakse: laosissetulekuga, automaatselt või kogus tellimusele sisestades."),
+    "cmp.settings.m.UpdateAvailable": (
+        "When a delivery takes goods out of the free quantity: when it is confirmed, or already when it is made. The stock itself changes only at confirmation.",
+        "Millal lähetus vaba kogust vähendab: kinnitamisel või juba tegemisel. Laoseis ise muutub alles kinnitamisel."),
+    "cmp.settings.m.DelivSetBatch": (
+        "Books fills in the batch numbers on a new delivery. Serial numbers are always typed.",
+        "Books paneb uuele lähetusele partiinumbrid ise. Seerianumbrid tuleb alati sisestada."),
+    "cmp.settings.m.SortBatchOnBestBefore": (
+        "The batch that expires first is used first when Books fills in batch numbers.",
+        "Kui Books paneb partiinumbrid ise, võtab ta enne selle partii, mis aegub esimesena."),
+    "cmp.settings.m.ExtraCostsCalculation": (
+        "How freight and other extra costs of a receipt are shared between its rows: by value or by weight.",
+        "Kuidas transport ja muud lisakulud laosissetuleku ridade vahel jagatakse: väärtuse või kaalu järgi."),
+    "cmp.settings.m.BKUnderShipWarn": (
+        "Books shows a message when a delivery has less than was ordered. It does not stop you.",
+        "Books näitab teadet, kui lähetusel on vähem, kui telliti. Tööd see ei takista."),
+    "cmp.settings.m.BKSerialAlert": (
+        "Books shows a message when you type a serial number for an item that needs none.",
+        "Books näitab teadet, kui sisestad seerianumbri artiklile, mis seda ei vaja."),
+    "cmp.settings.m.NoSerOnNoneItems": (
+        "Books refuses a serial number on an item without serial number tracking.",
+        "Books ei luba seerianumbrit artiklile, mille seerianumbreid ei jälgita."),
+    "cmp.settings.m.NoBBOnNoneItems": (
+        "Books refuses a best-before date on an item without serial number tracking.",
+        "Books ei luba parim enne kuupäeva artiklile, mille seerianumbreid ei jälgita."),
+    "cmp.settings.m.ForceReason": (
+        "Returns and write-offs need a reason.",
+        "Tagastustele ja mahakandmistele tuleb märkida põhjus."),
+    "cmp.settings.m.PONoOnPURowsOnly": (
+        "A receipt from a purchase order has the order number on its rows, not at the top.",
+        "Ostutellimusest tehtud laosissetulekul on tellimuse number ridadel, mitte päises."),
+    "cmp.settings.m.UnitConvCalc": (
+        "How reports calculate the quantity in the second unit: multiply or divide by the coefficient.",
+        "Kuidas aruanded arvutavad koguse teises ühikus: koefitsiendiga korrutades või jagades."),
+    "cmp.settings.m.DefServiceLoc": (
+        "The location for goods that come in for repair.",
+        "Ladu, kuhu tuleb remonti toodud kaup."),
+    "cmp.settings.m.updateSVGM": (
+        "Books keeps the serial numbers of sold goods for warranty checks.",
+        "Books hoiab müüdud kauba seerianumbrid alles garantii kontrollimiseks."),
+    "cmp.settings.m.MoreRowsOnStockTake": (
+        "A stocktaking can have up to 10,000 rows.",
+        "Inventuuril võib olla kuni 10 000 rida."),
+    "cmp.settings.m.NoWarnOnBarcodeScan": (
+        "Books shows no warnings while you scan barcodes.",
+        "Books ei näita vöötkoodide skannimisel hoiatusi."),
+    "cmp.settings.m.NoShowSerNrOnATile": (
+        "The serial number column is not on the first tab of a delivery.",
+        "Seerianumbri veerg ei ole lähetuse esimesel vahelehel."),
     "cmp.goods.title": ("Stock of one item", "Ühe artikli laoseis"),
     "cmp.goods.question": ("How much of this item is in stock, free and on order? Where did my stock go?",
                            "Kui palju artiklit on laos, vaba ja tellitud? Kuhu mu laoseis kadus?"),
@@ -2187,6 +2585,11 @@ def order_overview(language, orders, counts, steps, total, no_late):
     if steps.intersection(("none", "pending")):
         notes.append(text("check_returns"))
     return table, notes
+
+
+def document_name(language, register, number):
+    key = "cmp.goods." + register
+    return f"{say(language, key if key in TEXTS else 'cmp.goods.document')} {number}"
 
 
 def decimal_sign(language, number):

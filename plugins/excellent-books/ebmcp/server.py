@@ -97,10 +97,10 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: how a month went; sales/purchases/gross profit by month; ledger vs account; new year check,
-rates; entries after filing; accruals; invoices on draft payments; e-invoices to enter; unsold stock;
-what to buy; prices below cost; customers not invoiced; order status, why not invoiced; free stock;
-draft stock documents; quotations to chase, win rate; why a document can't be confirmed/changed;
+find_report first for: how a month went; sales/purchases/gross profit by month; ledger vs account; new year check;
+entries after filing; invoices on draft payments; e-invoices to enter; prices below cost;
+customers not invoiced; orders: status, why not invoiced, what can go out today; stock: free, unsold, to buy,
+drafts, left twice, settings; quotations to chase, won; why a document can't be confirmed/changed;
 contracts to invoice; card gaps.
 Answer known record and document questions directly with find_records or show_documents.
 Unsure of a register/field: describe_register first.
@@ -1656,7 +1656,8 @@ async def find_report(question: Annotated[str, Field(description=(
     owner; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
     match its account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
-    orders; how much of an item is free to sell; which stock documents are unconfirmed; why a delivery, goods
+    orders; which orders can be delivered today; how much of an item is free to sell; goods that left stock twice
+    or not at all; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods
     receipt or stock movement cannot be confirmed; what was entered into a month after its VAT return;
     accruals not booked; year-end exchange rates; unpaid invoices already on an unconfirmed receipt or payment
     (before reminders); received e-invoices that are not purchase invoices yet;

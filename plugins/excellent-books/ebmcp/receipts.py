@@ -38,6 +38,7 @@ calculation runs when `InvDate` is applied, and whenever it succeeds the process
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
 import json
 import re
@@ -50,8 +51,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Callable, Optional
 
-from . import (approval, audit, changes, contacts, control, dates, documents, erp, preview_texts, privacy, unfinished_write,
-               write_outcome, year_check)
+from . import (approval, audit, changes, contacts, control, dates, documents, erp, preview_texts, privacy, receipt_warnings,
+               unfinished_write, write_outcome, year_check)
 from .erp import FORM_CONTENT_TYPE, reply_problems
 from .money import total as money_total
 
@@ -245,6 +246,7 @@ class _PurchaseOrder:
     includes_vat: bool
     rows: tuple[_OrderRow, ...]
     digest: str
+    date: str = ""
 
 
 def _order_amount(value, field):
@@ -322,7 +324,7 @@ def _read_order(session, number):
         raise PlanError(f"Cannot verify purchase order {number}.")
     return _PurchaseOrder(number, header["VECode"], header["CurncyCode"],
                           _decimal(header["InclVAT"] or "0") != 0, tuple(rows),
-                          changes.fingerprint(header, {}, fragments[0]))
+                          changes.fingerprint(header, {}, fragments[0]), _clean(record.findtext("TransDate")))
 
 
 def _check_currency(session, currency):
@@ -367,9 +369,12 @@ def _cents(amount):
     return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _match_order(order, resolved, automatic):
-    """Count repeated requests against the same balance. Never trust a caller's row index."""
-    taken = {}
+def _match_order(order, resolved, automatic, may_exceed):
+    """Count repeated requests against the same balance. Never trust a caller's row index.
+
+    More than is left is refused unless the company's own setting lets Books accept it (may_exceed()).
+    Returns for the preview: the rows with more than is left, and the prices the person gave."""
+    taken, over, given = {}, {}, []
     for i, line in enumerate(resolved):
         code, price = line["code"], line["unit_price"]
         if automatic is not None:
@@ -399,14 +404,17 @@ def _match_order(order, resolved, automatic):
             raise PlanError("A delivery quantity must be positive.")
         taken[row.index] = taken.get(row.index, Decimal(0)) + quantity
         if taken[row.index] > row.left:
-            raise PlanError(f"Item {code}: ordered {row.ordered:f}, received {row.received:f}, "
-                            f"left {max(0, row.left):f}. Requested {taken[row.index]:f}.")
+            if not may_exceed():
+                raise PlanError(f"Item {code}: ordered {row.ordered:f}, received {row.received:f}, "
+                                f"left {max(0, row.left):f}. Requested {taken[row.index]:f}.")
+            over[row.index] = (code, row.left, taken[row.index])
         line["order"] = dict(order_row=row.index, ordered=format(row.ordered, "f"),
                              received=format(row.received, "f"), order_price=format(row.price, "f"),
-                             left_after=format(row.left - taken[row.index], "f"))
+                             left_after=format(max(row.left - taken[row.index], Decimal(0)), "f"))
         discounted = _decimal(row.discount)
         if price is not None:
-            _order_amount(price, "unit price")
+            net = row.price if row.total is None or not row.ordered else row.total / row.ordered
+            given.append((code, _order_amount(price, "unit price"), net.quantize(Decimal("0.0001"))))
         elif row.ordered and row.total is not None and (
                 _cents(row.total) != _cents(row.ordered * row.price) or (discounted and not row.total)):
             # Sum covers the whole order row, even when only part of it arrives today.
@@ -421,6 +429,7 @@ def _match_order(order, resolved, automatic):
                 line["order"]["order_discount"] = f"{row.discount} %"
         else:
             line["unit_price"] = format(row.price, "f")
+    return list(over.values()), given
 
 
 def build_body(vendor: str, location: str, trans_date: str, lines: list,
@@ -555,6 +564,8 @@ def stock_delta(before: dict, after: dict, expected: Optional[dict] = None) -> d
     return result
 
 
+# The approval check compares exactly these fields. The preview's warnings read more (receipt_warnings): the card's cost
+# price changes with every receipt of the item, so another receipt must not cancel this approval.
 ITEM_FIELDS = "Code,Name,BarCode,AlternativeCode,EUCodex,ItemType,Terminated"
 # The reference demo answers the trimmed item list in 0.10 s for 121 items / 27 kB. A real
 # catalogue is bigger; past this the resolver stops being the cheap thing it is here and the
@@ -566,7 +577,7 @@ MAX_ITEMS = 20000
 TIMEOUT = 60.0
 
 
-def fetch_items(session, timeout: float = TIMEOUT) -> list | None:
+def fetch_items(session, timeout: float = TIMEOUT, fields: str = ITEM_FIELDS) -> list | None:
     """The item list, or None if the extra row shows we need indexed reads.
 
     **No `range`, deliberately, and this is not a style choice.** Measured 2026-09-16 over three
@@ -583,13 +594,13 @@ def fetch_items(session, timeout: float = TIMEOUT) -> list | None:
     `sort` without `range` is fine; it is `range` without `sort` that fails.
     """
     check_register("INVc")
-    response = session.rest_get("/INVc", timeout=timeout, sort="Code", fields=ITEM_FIELDS,
+    response = session.rest_get("/INVc", timeout=timeout, sort="Code", fields=fields,
                                 limit=MAX_ITEMS + 1)
     items = _records(response, "INVc", "The item list")
     return items if len(items) <= MAX_ITEMS else None
 
 
-def _items_by_code(session, codes):
+def _items_by_code(session, codes, fields=ITEM_FIELDS):
     """At most one read per distinct code in the 200 receipt lines or 50 item proposals."""
     check_register("INVc")
     items, seen = [], set()
@@ -598,7 +609,7 @@ def _items_by_code(session, codes):
         if not code or folded in seen:
             continue
         seen.add(folded)
-        response = session.rest_get("/INVc", timeout=TIMEOUT, sort="Code", fields=ITEM_FIELDS,
+        response = session.rest_get("/INVc", timeout=TIMEOUT, sort="Code", fields=fields,
                                     range=f"{code}:{code}")
         items.extend(row for row in _records(response, "INVc", "The item code")
                      if _clean(row.get("Code")).casefold() == folded)
@@ -617,13 +628,13 @@ def _exact(session, register, fields, code) -> list:
     return rows if len(rows) == 1 else []
 
 
-def _items_for(session, codes) -> list | None:
+def _items_for(session, codes, fields=ITEM_FIELDS) -> list | None:
     """A few exact codes are read one by one. Anything else reads the item list, as before."""
     found, distinct = [], list(dict.fromkeys(codes))
     for code in distinct[:SHORT_READS + 1]:
-        rows = _exact(session, "INVc", ITEM_FIELDS, code) if len(distinct) <= SHORT_READS else []
+        rows = _exact(session, "INVc", fields, code) if len(distinct) <= SHORT_READS else []
         if not rows:
-            return fetch_items(session)
+            return fetch_items(session, fields=fields)
         found += rows
     return found
 
@@ -649,10 +660,10 @@ VENDOR_KEYS = (("Code", "code"), ("VATNr", "vat_number"),
                ("RegNr1", "registration_number"), ("RegNr2", "registration_number"))
 
 
-def fetch_vendors(session, timeout: float = TIMEOUT) -> list:
+def fetch_vendors(session, timeout: float = TIMEOUT, fields: str = VENDOR_FIELDS) -> list:
     """The contact list, trimmed. No `range`, for the reason `fetch_items` documents."""
     check_register("CUVc")
-    response = session.rest_get("/CUVc", timeout=timeout, sort="Code", fields=VENDOR_FIELDS)
+    response = session.rest_get("/CUVc", timeout=timeout, sort="Code", fields=fields)
     return _records(response, "CUVc", "The contact list")
 
 
@@ -1022,10 +1033,14 @@ def _exists(session, register: str, key: str, value: str, timeout: float = 20.0)
 
 
 def _reference_fingerprint(vendors, items, vendor_code, item_codes) -> str:
-    """Fingerprint all fetched fields of the selected vendor and items, including Closed."""
+    """Fingerprint the VENDOR_FIELDS and ITEM_FIELDS of the selected vendor and items, including Closed."""
     codes = set(item_codes)
-    selected = ([v for v in vendors if _clean(v.get("Code")) == vendor_code],
-                [i for i in items if _clean(i.get("Code")) in codes])
+
+    def compared(row, fields):
+        return {name: row[name] for name in fields.split(",") if name in row}
+
+    selected = ([compared(v, VENDOR_FIELDS) for v in vendors if _clean(v.get("Code")) == vendor_code],
+                [compared(i, ITEM_FIELDS) for i in items if _clean(i.get("Code")) in codes])
     canonical = json.dumps([sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
                             for rows in selected], sort_keys=True, ensure_ascii=False,
                            separators=(",", ":"))
@@ -1159,7 +1174,9 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
     stored_comment = comment if supplier_invoice_nr else (mark + " " + comment).strip()
     _check_text_limits(comment, stored_comment, supplier_invoice_nr)
 
-    known = _exact(session, "CUVc", VENDOR_FIELDS, _clean(vendor)) or fetch_vendors(session)
+    vendor_fields = VENDOR_FIELDS + receipt_warnings.extra_fields(session, "CUVc", receipt_warnings.SUPPLIER_FIELDS)
+    item_fields = ITEM_FIELDS + receipt_warnings.extra_fields(session, "INVc", receipt_warnings.CARD_FIELDS)
+    known = _exact(session, "CUVc", vendor_fields, _clean(vendor)) or fetch_vendors(session, fields=vendor_fields)
     try:
         vendor_match = resolve_vendor(known, vendor)
     except NoMatch:
@@ -1196,10 +1213,10 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
         if line.get("quantity") is None or not str(line["quantity"]).strip():
             raise PlanError(f"Line {index + 1} has no quantity.")
         tokens.append(_clean(line.get("item")) or _clean(line.get("code")))
-    items = _items_for(session, tokens)
+    items = _items_for(session, tokens, item_fields)
     code_only = items is None
     if code_only:
-        items = _items_by_code(session, tokens)
+        items = _items_by_code(session, tokens, item_fields)
     resolved, ambiguous, unmatched = [], [], []
     for index, (line, token) in enumerate(zip(lines, tokens)):
         description = _clean(line.get("name")) or _clean(line.get("description"))
@@ -1268,8 +1285,11 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
 
     # build_body is the validator for quantities, prices, the line cap and the required header
     # fields; calling it here means `post` cannot meet a problem `plan` did not already show.
+    settings = functools.cache(lambda: year_check.stock_settings(session))
+    over, given = [], []
     if order:
-        _match_order(order, resolved, automatic)
+        over, given = _match_order(order, resolved, automatic,
+                                   lambda: (settings() or {}).get("dontAllowOverreceive") == "0")
     body = build_body(vendor=vendor_match["code"], location=location, trans_date=trans_date,
                       lines=resolved, comment=stored_comment, ok=True,
                       supplier_invoice_nr=supplier_invoice_nr, order=order)
@@ -1280,10 +1300,13 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
             line["quantity"] = format(_decimal(line["quantity"]), "f")
         expected[line["code"]] = expected.get(line["code"], 0.0) + _number(line["quantity"])
 
-    warnings = []
-    closed_codes = [line["code"] for line in resolved if line.get("closed")]
-    if closed_codes:
-        warnings.append(preview_texts.message("receipt_closed", codes=closed_codes))
+    # First what Books will refuse, then a double delivery, the prices and the future date.
+    supplier = next(v for v in known if _clean(v.get("Code")) == vendor_match["code"])
+    cards = {_clean(i.get("Code")): i for i in items}
+    dated = year_check.plan_warnings(session, "PUVc", trans_date, True, receipt=settings)
+    warnings = receipt_warnings.refusals(session, settings(), supplier, cards, resolved, _clean(location), trans_date, order)
+    warnings += [w for w in dated if w["msg"].startswith("year_")]
+    warnings += receipt_warnings.over_order(order, over)
     already = None
     if supplier_invoice_nr:
         # Review 2026-11-17 M1: the same supplier invoice received before is a double receipt,
@@ -1300,7 +1323,12 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
             warnings.append(preview_texts.message("receipt_seen", invoice=supplier_invoice_nr,
                                                  receipts=already))
 
-    warnings += year_check.plan_warnings(session, "PUVc", trans_date, True, receipt=True)
+    if not order and not supplier_invoice_nr:
+        warnings += receipt_warnings.same_delivery(session, vendor_match["code"], _clean(location), trans_date, resolved)
+    warnings += receipt_warnings.prices(session, supplier, cards, resolved, order, given,
+                                        cost_read="InPrice" in item_fields)
+    warnings += receipt_warnings.future(settings(), trans_date, warnings)
+    warnings += [w for w in dated if not w["msg"].startswith("year_")]
     preview = {
         "status": "ready_to_post",
         "vendor": vendor_match["code"],

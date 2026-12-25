@@ -171,6 +171,8 @@ def plan(session, store, register, from_record, language):
         raise changes.ChangeError("The Books build changed. Plan the document again.")
 
     warnings = [message("conversion_credit" if source == "IVVc" else "conversion")]
+    if source == "IVVc":
+        warnings += changes.credit_stock_warning(session, number, header.get("TransDate", ""))
     if source == "ORVc":
         warnings.append(message("conversion_links", **{
             name: "?" if links[reg] is None else ", ".join(links[reg]) or "–"
