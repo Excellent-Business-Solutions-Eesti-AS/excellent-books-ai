@@ -161,6 +161,7 @@ def run(reader, spec, language, hr_gate, today):
     codes = {y.get("IntYc", "") for y in years or []}
     audit = "year" in spec
     if not codes or any(not c.isdecimal() or c in _DOCUMENTS for c in codes):
+        reader.cut = True
         return title, [], [text("unread", name=text("years")), text("transactions")]
     if audit:
         year = str(spec["year"])
@@ -177,6 +178,7 @@ def run(reader, spec, language, hr_gate, today):
     if rows is None or any(not (r.get("Number") and r.get("IntYc", "").isdecimal() and _valid(r.get("RegDate"))
                                  and _valid(r.get("TransDate")) and (audit or _valid(r.get("LastChangeDate"))))
                            for r in rows):
+        reader.cut = True
         return title, [], [text("transactions")]
     if audit:
         return title, *_audit(rows, language)
@@ -206,6 +208,7 @@ def run(reader, spec, language, hr_gate, today):
                                   _show(r["LastChangeDate"]), float(_value(r, "DSum"))))
     if "kind" in spec and not table:
         notes.insert(0, text("no_kind", kind=_kind(language, spec["kind"])))
-    notes.extend(_unconfirmed(read, start, end, language))
+    if not reader.brief:
+        notes.extend(_unconfirmed(read, start, end, language))
     notes.extend([text("filing", day=_show(filed)), text("limits")])
     return title, table, notes

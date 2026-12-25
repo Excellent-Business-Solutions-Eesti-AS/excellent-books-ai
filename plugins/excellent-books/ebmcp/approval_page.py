@@ -491,7 +491,7 @@ _STYLE = (
     "details{margin:.6rem 0}summary{cursor:pointer;font-weight:bold;padding:.3rem 0}"
     ".scroll{overflow-x:auto;max-width:100%}"
     "table.grid{width:auto;table-layout:auto}"
-    "table.grid th{white-space:nowrap}"
+    "table.grid th{white-space:nowrap}table.prices th{white-space:normal;overflow-wrap:normal}"
     "table.grid td{overflow-wrap:break-word;min-width:3rem;max-width:20rem}"
     "section{padding:.6rem .8rem;margin:1rem 0}section h2{margin:0 0 .4rem}"
     "section.warning{border:2px solid #a40000;background:#fff3f3}"
@@ -592,6 +592,7 @@ th {background:var(--lb)}
 .scroll {overflow-x:auto; max-width:100%}
 table.grid {width:auto; table-layout:auto}
 table.grid th {white-space:nowrap}
+table.prices th {white-space:normal; overflow-wrap:normal}
 table.grid td {overflow-wrap:break-word; min-width:3rem; max-width:20rem}
 section.warning,section.confirm {border:1px solid var(--err); border-radius:12px;
                                 padding:.6rem .8rem; margin:1rem 0}
@@ -1106,6 +1107,20 @@ def _lines(lines, copy, register, language, item_names, prices, *, blanks=False)
     return parts
 
 
+def _row_table(lines, copy, register, language):
+    """The rows as ONE table with a column per field."""
+    columns = list(dict.fromkeys(key for line in lines.values() for key in line))
+    labels = preview_texts.labels(register, columns, language)
+    head = f'<th>{_text(copy["line"])}</th>' + "".join(
+        f"<th>{_text(caption)}</th>" for _, caption in labels)
+    rows = "".join(
+        f"<tr><td>{_text(number)}</td>"
+        + "".join(f"<td>{_value(_shown(register, c, line.get(c, ''), language))}</td>"
+                  for c in columns) + "</tr>"
+        for number, line in lines.items())
+    return f'<div class="scroll"><table class="grid"><tr>{head}</tr>{rows}</table></div>'
+
+
 def _document_now(document, copy, register, language):
     """The whole record as it is now (the plan's fingerprint covers all of it), folded: the header
     one field per row, the lines ONE table with a column per field (Task 33 run, 2026-11-23:
@@ -1120,16 +1135,7 @@ def _document_now(document, copy, register, language):
     if header:
         parts.append(_preview_pairs(header, register, language))
     if lines:
-        columns = list(dict.fromkeys(key for line in lines.values() for key in line))
-        labels = preview_texts.labels(register, columns, language)
-        head = f'<th>{_text(copy["line"])}</th>' + "".join(
-            f"<th>{_text(caption)}</th>" for _, caption in labels)
-        rows = "".join(
-            f"<tr><td>{_text(number)}</td>"
-            + "".join(f"<td>{_value(_shown(register, c, line.get(c, ''), language))}</td>"
-                      for c in columns) + "</tr>"
-            for number, line in lines.items())
-        parts.append(f'<div class="scroll"><table class="grid"><tr>{head}</tr>{rows}</table></div>')
+        parts.append(_row_table(lines, copy, register, language))
     parts.append("</details>")
     return "".join(parts)
 
@@ -1251,12 +1257,17 @@ def _records_drawn(data, copy, register, language, hide_secrets, pending):
     """Every record in full under its number, drawn as the preview of one record is."""
     shown = preview_texts.project(dict(data, records=None), language)
     parts = [f'<p class="records"><strong>{_text(shown["title"])}</strong></p>']
-    for heading, record in _record_headings(data, register, language):
+    prices = _only_prices(data["records"])
+    if prices:
+        parts += _price_table(data["records"], copy, register, language)
+    for heading, record in () if prices else _record_headings(data, register, language):
         parts.append(f'<h2 class="record">{_text(heading)}</h2>')
-        record, identity = _identity(record)
-        if identity:                            # a price: what it belongs to, before and after
-            parts.append(_preview_pairs(identity, register, language))
-            parts.append(_field_table(record["fields"], copy, register, language))
+        if "document_now" in record:            # an invoice to confirm: the title says what is done to all of them
+            shown_now = preview_texts.invoice_digest(record["document_now"])
+            parts.append(_preview_pairs(shown_now["header"], register, language))
+            if shown_now["lines"]:
+                parts.append(_row_table(shown_now["lines"], copy, register, language))
+            parts.append(_document_now(record["document_now"], copy, register, language))
             parts.extend(_warning_section(preview_texts.project(record, language), copy, register, language))
             continue
         parts.extend(_preview_drawn(json.dumps(record), copy, register=register, language=language,
@@ -1269,6 +1280,38 @@ def _records_drawn(data, copy, register, language, hide_secrets, pending):
     return parts
 
 
+def _only_prices(records):
+    return bool(records) and all(_identity(record)[1] and set(record) <= {"register", "record_id", "identity", "fields", "warnings"} for record in records)
+
+
+def _alike(identities):
+    """What all the prices belong to: said once."""
+    return {k: v for k, v in identities[0].items() if k not in _ITEM and all(i.get(k) == v for i in identities)}
+
+
+def _price_table(records, copy, register, language):
+    """One row for one price, as the chat has one line for it. The name is last: on a phone the prices must be in sight."""
+    identities = [_identity(record)[1] for record in records]
+    same = _alike(identities)
+    columns = [k for k in dict.fromkeys(k for i in identities for k in i) if k not in same]
+    first = [c for c in columns if c in _ITEM[:2]]
+    last = sorted((c for c in columns if c not in first), key=lambda c: c in _ITEM)
+    captions = dict(preview_texts.labels(register, [*first, *last], language))
+    heads = ["", *(captions[c] for c in first), copy["col_before"], copy["col_after"], *(captions[c] for c in last)]
+    rows, warned = [], []
+    for number, (record, identity) in enumerate(zip(records, identities), 1):
+        change, = record["fields"]
+        cells = [str(number), *(_value(_shown(register, c, identity.get(c, ""), language)) for c in first),
+                 *(_value(_shown(register, change["field"], change.get(when, ""), language)) for when in ("before", "after")),
+                 *(_value(_shown(register, c, identity.get(c, ""), language)) for c in last)]
+        rows.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
+        own = preview_texts.project(record, language)
+        warned += [f"{number}. {next(iter(identity.values()))}: {warning}" for warning in _person_warnings(own)]
+    return [*([_preview_pairs(same, register, language)] if same else ()),
+            f'<div class="scroll"><table class="grid prices"><tr>{"".join(f"<th>{_text(h)}</th>" for h in heads)}</tr>{"".join(rows)}</table></div>',
+            *_warning_section({"warnings": warned}, copy, register, language)]
+
+
 def _identity(record):
     """What an existing record is known by (its list, code and name), apart from the rest of its preview."""
     identity = record.get("identity", {})
@@ -1279,7 +1322,11 @@ def _identity(record):
 def _record_headings(data, register, language):
     name = preview_texts.record_type(register, {}, language)
     for number, record in enumerate(data["records"], 1):
-        yield f"{name} {preview_texts.record_place(number, len(data['records']))}", record
+        place = preview_texts.record_place(number, len(data["records"]))
+        if "document_now" in record:            # an existing document is known by its number
+            yield f"{preview_texts.record_type(register, record, language)} {record['record_id']} ({place})", record
+        else:
+            yield f"{name} {place}", record
 
 
 _CHAT_ESCAPES = {
@@ -1442,7 +1489,7 @@ _ITEM = ("Code", "ArtCode", "Name", "item_name")
 def _price_lines(records, register, language, copy):
     """One line for one price, so a person can read many of them. What is the same for all of them is said once, above."""
     identities = [_identity(record)[1] for record in records]
-    same = {k: v for k, v in identities[0].items() if k not in _ITEM and all(i.get(k) == v for i in identities)}
+    same = _alike(identities)
     yield from _chat_pairs({k: v for k, v in same.items() if k != "PLCode"}, register, language)       # the title names the one price list
     yield ""
     for number, (record, identity) in enumerate(zip(records, identities), 1):
@@ -1453,22 +1500,63 @@ def _price_lines(records, register, language, copy):
         yield from (f"   {copy['warning']}: {_chat_value(warning)}" for warning in _person_warnings(preview_texts.project(record, language)))
 
 
+_NO_LINKS = preview_texts.message("conversion_links", deliveries="–", invoices="–")
+
+
+def _fields_of(part):
+    return {field["field"]: field["value"] for field in part["fields"]}
+
+
+def _short_lines(envelope, data, register, language, copy, *, for_approval, item_names):
+    """Each invoice to confirm or delivery to make: one line with what it is and for whom, and one line for each row, so
+    that ten fit in the chat. None = one of the invoices does not say enough for a yes in the chat, by the same rule as for one."""
+    parts = []
+    for heading, record in _record_headings(data, register, language):
+        if "document_now" not in record:
+            head, rows = _fields_of(record), [_fields_of(line) for line in record["lines"]]
+        elif for_approval and not (_pure_approval(envelope, record)
+                                   and _chat_document_now(record["document_now"], register, copy, language)):
+            return None
+        else:
+            shown = preview_texts.invoice_digest(record["document_now"])
+            head, rows = shown["header"], shown["lines"].values()
+        parts += ["", heading, "; ".join(_chat_pairs(head, register, language))]
+        for row in rows:
+            value = {k: _chat_preview_value(register, k, v, language) for k, v in row.items()}
+            amounts = value.get("Quant", "") + (f" × {value['Price']}" if "Price" in value else "") + (
+                f" − {value['vRebate']} %" if "vRebate" in value else "") + (f" = {value['Sum']}" if "Sum" in value else "")
+            names = [value[k] for k in ("ArtCode", "Spec") if k in value and (item_names or k == "ArtCode" or "ArtCode" not in value)]
+            parts.append("- " + ": ".join(filter(None, (amounts, ", ".join(names)))))           # the name last: Books' own text
+        said = [w for w in record.get("warnings", ()) if w != _NO_LINKS]
+        parts += [f"{copy['warning']}: {_chat_value(warning)}"
+                  for warning in _person_warnings(preview_texts.project(dict(record, warnings=said), language))]
+    return parts
+
+
 def _chat_records(envelope, data, register, language, *, for_approval, item_names):
     """Every record in full under its number, as the text of one record is."""
     copy = page_texts.page_copy(language)
     shown = preview_texts.project(dict(data, records=None), language)
     parts = [_chat_value(shown["title"])]
-    prices = all(_identity(record)[1] and set(record) <= {"register", "record_id", "identity", "fields", "warnings"} for record in data["records"])
+    prices = _only_prices(data["records"])
     if prices:
         parts += _price_lines(data["records"], register, language, copy)
-    for heading, record in () if prices else _record_headings(data, register, language):
+    confirming = envelope.needs_ack
+    short = confirming or register == "SHVc"
+    if short:
+        lines = _short_lines(envelope, data, register, language, copy, for_approval=for_approval, item_names=item_names)
+        if lines is None:
+            return None
+        parts += lines
+    for heading, record in () if prices or short else _record_headings(data, register, language):
         record, identity = _identity(record)
         single = replace(envelope, kind="record_change", operation="create", preview=json.dumps(record))
         parts += ["", heading, *_chat_pairs(identity, register, language), _chat_confirmation_text(single, register, language, company="", for_approval=for_approval,
                                                        item_names=item_names, headed=True)]
     parts += ["", *([copy["race_gap"]] if _changes_existing_record(envelope) else ()),
               *(_chat_value(shown[key]) for key in ("price_note", "note") if key in shown),
-              *(f"{copy['warning']}: {_chat_value(warning)}" for warning in _person_warnings(shown))]
+              *(f"{copy['warning']}: {_chat_value(warning)}" for warning in _person_warnings(shown)),
+              *([copy["chat_warning" + _ack_kind(envelope)]] if confirming else ())]
     return "\n".join(parts)
 
 
@@ -1491,8 +1579,8 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
     if company:
         parts.append(f"{copy['company']}: {_chat_value(company)}")
     if envelope.kind == "records":
-        return "\n".join([*parts, _chat_records(envelope, data, register, language,
-                                                for_approval=for_approval, item_names=item_names)])
+        text = _chat_records(envelope, data, register, language, for_approval=for_approval, item_names=item_names)
+        return None if text is None else "\n".join([*parts, text])
     if not headed:                              # one of several records has its own heading
         record_type = preview_texts.record_type(register, data, language)
         parts.append(f"{copy['record_type']}: {_chat_value(record_type)}")

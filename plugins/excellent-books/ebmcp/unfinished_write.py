@@ -213,5 +213,5 @@ def verified(plan, outcome: dict) -> bool:
         # A refusal clears the marker only with the same proof as for one record.
         return (sum(len(outcome.get(b, ())) for b in (
                     "created", "updated", "changed_after_preview", "not_as_planned", "refused", "not_attempted")) == len(plan.payload["records"])
-                and all(row.get("proof") == write_outcome.WRITE_SEQUENCE_PROOF for row in outcome["refused"]))
+                and all(row.get("proof") in write_outcome.PROVEN for row in outcome["refused"]))
     return False

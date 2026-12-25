@@ -10,7 +10,7 @@ from decimal import Decimal
 from functools import partial
 
 from . import (contracts_due, control, deliver_today, erp, goods_way, money_ahead, orders_to_invoice, payment_reminders, quotations,
-               records, reports, stock_answers, stock_lasts)
+               records, register_fields, reports, stock_answers, stock_lasts)
 from .comparison_texts import amount_text, say
 from .year_check import _read, _show, _valid
 
@@ -19,6 +19,16 @@ SECONDS = 60            # for the whole answer
 SOON = 7                # days: purchase invoices due, and how long a stock document may wait
 KEPT_BYTES = 30_000_000        # replies that the topics share: three of them read the same open orders
 _TOP = 3
+# (register, sort): the fields of the topics that read the same records.
+_SHARED = {key: [*dict.fromkeys(fields.split())] for key, fields in {
+    ("INVc", "Code"): "Code ItemType SerNrf Name MinLevel Terminated",
+    ("CUVc", "Code"): orders_to_invoice._CARD + " RemndrFlag eMail LangCode Person",
+    ("ORVc", "OSFlag"): " ".join((deliver_today._ORDER, orders_to_invoice._HEAD, deliver_today._ORDER_ROWS, orders_to_invoice._ROWS)),
+    ("SHVc", "OKFlag"): "OKFlag SerNr ShipDate Location Invalid OrderNr ArtCode Ship OrdRow",
+    ("PUVc", "OKFlag"): "OKFlag SerNr TransDate Location Invalid PONr ArtCode Quant",
+    ("OPVc", "DoneFlag"): "DoneFlag SerNr TransDate Invalid RejectedFlag OrderedFlag VISerNr VECode PrepayNr PInvCurncy PInvVal BankCurncy BankVal RecVal ovst",
+    ("ARVc", "InvoiceNr"): "InvoiceNr CustCode CustName DueDate BookRVal RVal ARCurncyCode OfficialSerNr",
+    ("MainStockBlock", ""): "MainStock Chronology ChronologyPerItem"}.items()}
 _AREAS = ("sales", "purchases", "stock", "money")
 _ZERO = Decimal(0)
 
@@ -47,6 +57,14 @@ _Found = namedtuple("_Found", "count total urgent")
 def matches(question, keywords):
     text, own = (part.casefold().replace("’", "'") for part in (f"{question or ''} {keywords or ''}", question or keywords or ""))
     return bool(re.search(_ASKED, text)) and not re.search(_OTHER, own)
+
+
+def shared_fields(session, register, sort, fields):
+    """The fields to ask for, in one order. A field that this Books does not name is asked only when the topic itself asks for it."""
+    names = fields.split(",")
+    if (wide := _SHARED.get((register, sort))) and (declared := register_fields.declared(session, register, fetch=False)):
+        names = [n for n in wide if n in names or n in register_fields.names(declared)] + [n for n in names if n not in wide]
+    return ",".join(names)
 
 
 def _text(language, key, **values):

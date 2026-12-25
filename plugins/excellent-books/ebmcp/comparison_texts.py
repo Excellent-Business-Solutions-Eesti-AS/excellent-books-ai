@@ -99,6 +99,141 @@ TEXTS = {
     "cmp.accrual.menu": ("To book them: Nominal Ledger > Registers > Simulations > Create > Create Transaction, or Nominal Ledger > Functions > Maintenance > Generate N/L Accrual Transactions.",
         "Kandmiseks vali Finants > Registrid > Simulatsioonid > Koosta > Finantskanne või Finants > Funktsioonid > Hooldus > Koosta perioodilised kanded."),
 
+    "cmp.close.name": (
+        "Check before closing the month",
+        "Kontroll enne kuu sulgemist"),
+    "cmp.close.question": (
+        "Can I close the month? What must I check before closing the month?",
+        "Kas kuu võib sulgeda? Mida kontrollida enne kuu sulgemist?"),
+    "cmp.close.examples": (
+        "Month close check\nIs November ready to close?\nWhat is missing before I close November?",
+        "Kuu sulgemise kontroll\nKas november on sulgemiseks valmis?\nMis on enne novembri sulgemist veel tegemata?"),
+    "cmp.close.result": (
+        "Result",
+        "Tulemus"),
+    "cmp.close.sum": (
+        "Sum or difference",
+        "Summa või vahe"),
+    "cmp.close.important": (
+        "Most important",
+        "Kõige olulisem"),
+    "cmp.close.look": (
+        "look at this",
+        "vaata üle"),
+    "cmp.close.unchecked": (
+        "could not check",
+        "kontrollimata"),
+    "cmp.close.topic.sales": (
+        "Unconfirmed sales invoices",
+        "Kinnitamata müügiarved"),
+    "cmp.close.topic.purchases": (
+        "Unconfirmed purchase invoices",
+        "Kinnitamata ostuarved"),
+    "cmp.close.topic.receipts": (
+        "Unconfirmed customer receipts",
+        "Kinnitamata laekumised"),
+    "cmp.close.topic.payments": (
+        "Unconfirmed supplier payments",
+        "Kinnitamata tasumised"),
+    "cmp.close.topic.customers": (
+        "Sales ledger against its account",
+        "Müügireskontro ja konto võrdlus"),
+    "cmp.close.topic.suppliers": (
+        "Purchase ledger against its account",
+        "Ostureskontro ja konto võrdlus"),
+    "cmp.close.topic.late": (
+        "Entries made later into {month}",
+        "Hiljem sisestatud kanded kuus {month}"),
+    "cmp.close.ask.sales": (
+        "Which sales invoices dated in {month} are not confirmed?",
+        "Näita kuu {month} kinnitamata müügiarveid."),
+    "cmp.close.ask.purchases": (
+        "Which purchase invoices dated in {month} are not confirmed?",
+        "Millised ostuarved kuupäevaga {month} on kinnitamata?"),
+    "cmp.close.ask.receipts": (
+        "Which customer receipts dated in {month} are not confirmed?",
+        "Millised laekumised kuupäevaga {month} on kinnitamata?"),
+    "cmp.close.ask.payments": (
+        "Which supplier payments dated in {month} are not confirmed?",
+        "Millised tasumised kuupäevaga {month} on kinnitamata?"),
+    "cmp.close.ask.einvoices": (
+        "Which received e-invoices dated up to {end} are not purchase invoices yet?",
+        "Millistest kuni {end} saabunud e-arvetest pole veel ostuarvet tehtud?"),
+    "cmp.close.ask.orders": (
+        "Which orders delivered by {end} are not invoiced?",
+        "Millised kuni {end} lähetatud tellimused on arveldamata?"),
+    "cmp.close.ask.contracts": (
+        "Which contracts are due for an invoice by {end}?",
+        "Millised lepingud on seisuga {end} arveldamata?"),
+    "cmp.close.ask.documents": (
+        "Which stock documents dated in {month} are not confirmed?",
+        "Millised laodokumendid kuupäevaga {month} on kinnitamata?"),
+    "cmp.close.ask.accruals": (
+        "Which accruals are due by {end} and not booked?",
+        "Millised periodiseerimised on seisuga {end} tähtajaks kandmata?"),
+    "cmp.close.ask.late": (
+        "What was entered in {before} after we filed the VAT return?",
+        "Mida sisestati kuusse {before} pärast käibedeklaratsiooni esitamist?"),
+    "cmp.close.ask.vat": (
+        "Is the VAT of {month} ready to file?",
+        "Kas kuu {month} käibemaksuga on kõik korras?"),
+    "cmp.close.ask.customers": (
+        "Why does the sales ledger not match its account on {day}?",
+        "Miks müügireskontro ei klapi konto saldoga seisuga {day}?"),
+    "cmp.close.ask.suppliers": (
+        "Why does the purchase ledger not match its account on {day}?",
+        "Miks ostureskontro ei klapi konto saldoga seisuga {day}?"),
+    "cmp.close.ask.stock": (
+        "Why does the stock value not match the stock account on {day}?",
+        "Miks laoseisu väärtus ei klapi laokontoga seisuga {day}?"),
+    "cmp.close.ask.year": (
+        "Are we ready for the new year {year}?",
+        "Kas oleme uueks aastaks {year} valmis?"),
+    "cmp.close.draft": (
+        "Bookings in simulations without an invoice",
+        "Kanded arveta simulatsioonides"),
+    "cmp.close.stage_rows": (
+        "Year-end adjustments",
+        "Aastalõpu korrigeerimiskanded"),
+    "cmp.close.rows": (
+        "Look at these before you close {month}. Topics to look at: {look}, in order: {ok}, could not check: {left}.",
+        "Vaata need enne kuu {month} sulgemist üle. Üle vaadata: {look}, korras: {ok}, kontrollimata: {left}."),
+    "cmp.close.none": (
+        "All {n} topics that I check are in order for {month}. I found nothing that must be fixed first.",
+        "Kõik {n} teemat, mida kontrollin, on kuus {month} korras. Ma ei leidnud midagi, mida enne sulgemist parandada."),
+    "cmp.close.none_read": (
+        "I found nothing to fix in {month}, but I could not check everything. Not checked: {left}.",
+        "Ma ei leidnud kuus {month} midagi parandada, aga kõike ma kontrollida ei saanud. Kontrollimata teemasid: {left}."),
+    "cmp.close.unread": (
+        "I could not read all the data for: {names}. The figures there can be incomplete.",
+        "Kõiki andmeid ei õnnestunud lugeda: {names}. Sealsed arvud võivad olla poolikud."),
+    "cmp.close.denied": (
+        "Books gave no access to all the data for: {names}. The figures there can be incomplete.",
+        "Booksis puudub õigus kõiki andmeid näha: {names}. Sealsed arvud võivad olla poolikud."),
+    "cmp.close.look_partly": (
+        "look at this, not everything was checked",
+        "vaata üle, kõike ei kontrollitud"),
+    "cmp.close.unsure": (
+        "I read the data for these, but could not compare everything: {names}. The full answer says what is left out.",
+        "Andmed on loetud, aga kõike ei saanud võrrelda: {names}. Mis välja jäi, näed täisvastusest."),
+    "cmp.close.unvalued": (
+        "For some documents I could not work out the amount in the base currency, so I could not compare them.",
+        "Osal dokumentidel ei saanud summat baasvaluutas arvutada, seepärast jäid need võrdlemata."),
+    "cmp.close.open": (
+        "{month} is not over yet. Run this check again after the month ends.",
+        "Kuu {month} ei ole veel läbi. Tee see kontroll pärast kuu lõppu uuesti."),
+    "cmp.close.as_of": (
+        "The balances are compared as of {day}.",
+        "Saldod on võrreldud seisuga {day}."),
+    "cmp.close.now": (
+        "Documents, orders and contracts are as they are in Books now.",
+        "Dokumendid, tellimused ja lepingud on nii, nagu need praegu Booksis on."),
+    "cmp.close.closes": (
+        "I closed nothing. You close the month in Books yourself, in the setting “{setting}”.",
+        "Ma ei sulgenud midagi. Kuu sulged Booksis sina ise, seadistuses „{setting}“."),
+    "cmp.close.not_here": (
+        "Not checked here: salaries, fixed assets and the bank reconciliation. Check them yourself before you close.",
+        "Siin ei ole kontrollitud palku, põhivara ega seda, kas pangakontod klapivad väljavõttega. Kontrolli need enne sulgemist ise üle."),
     "cmp.today.name": (
         "What needs me today",
         "Mis vajab täna tähelepanu"),

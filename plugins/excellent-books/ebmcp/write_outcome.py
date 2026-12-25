@@ -34,6 +34,8 @@ ABSENT = "absent"
 REFUSED = "refused"
 WRITE_SEQUENCE_PROOF = "write_sequence"
 MESSAGE_PROOF = "message"
+READ_BACK_PROOF = "read_back"          # an existing record, read back exactly as it was before the write
+PROVEN = (WRITE_SEQUENCE_PROOF, READ_BACK_PROOF)
 
 NOT_SENT = "The approval did not cover this write, so nothing was sent. Plan it again."
 NOT_LOGGED_IN = ("Excellent Books could not be logged in to before this write, so nothing was "
@@ -417,6 +419,20 @@ def is_refusal_shape(body) -> bool:
     # Only Books' own plain <error> counts; a namespaced one is someone else's.
     return any(element.tag == "error" and (element.get("code") or "").strip()
                for element in root)
+
+
+def is_update_refusal(body) -> bool:
+    """The same for a change of a record that exists: Books can wrap its messages and errors in a bare <data>
+    (invoice 866, 2026-12-26). A <data> with an attribute or a record in it is no refusal."""
+    if is_refusal_shape(body):
+        return True
+    text = _evidence_text(body)
+    try:
+        root = ElementTree.fromstring(text or "")
+    except (ElementTree.ParseError, LookupError, ValueError):
+        return False
+    return (root.tag == "data" and not root.attrib and all(element.tag in ("message", "error") for element in root)
+            and any(element.tag == "error" and (element.get("code") or "").strip() for element in root))
 
 
 def _evidence_text(body) -> Optional[str]:

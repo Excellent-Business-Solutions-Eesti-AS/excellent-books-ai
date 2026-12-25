@@ -351,6 +351,8 @@ def run(reader, spec, language, hr_gate, today):
         cost_rows = costs["rows"]
         del entries, earlier
 
+    reader.unread, reader.found = left_out, Counter(h.check for h in hits)      # for the month close check
+    reader.unsure = text("skipped", n=skipped) if skipped else ""
     groups = _grouped(hits)
     names = {r.get("AccNumber"): r.get("Comment", "") for r in read("AccVc", "AccNumber Comment") or []} if any(
         h.check in ("ledger", "vat_account") for h in hits) else {}
@@ -368,8 +370,7 @@ def run(reader, spec, language, hr_gate, today):
     elif looked:
         notes.append(text("looked", month=_show(first.isoformat()[:7]), what=looked))
     if hits:
-        found = Counter(h.check for h in hits)
-        notes.append(text("found", what="; ".join(f"{text('check.' + check)}: {found[check]}" for check in CHECKS if found[check])))
+        notes.append(text("found", what="; ".join(f"{text('check.' + check)}: {reader.found[check]}" for check in CHECKS if reader.found[check])))
     elif not empty:
         notes.append(text("nothing_read" if not counted else "nothing_partly" if left_out else "nothing"))
     if left_out:

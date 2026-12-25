@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import base64
 import html
+import http.client
 import json
 import os
 import re
+import select
 import sys
 import time
 import urllib.error
@@ -488,7 +490,73 @@ class _SendCheck(urllib.request.BaseHandler):
     https_request = http_request
 
 
-_OPENER = urllib.request.build_opener(_SameOriginRedirects, _SendCheck)
+class _Kept:
+    """The connection of one call, and the last reply on it."""
+    con = last = None
+    host = ""
+
+    def close(self):
+        if self.con is not None:
+            self.con.close()
+        self.con = self.last = None
+
+    def ready(self, host) -> bool:
+        """The last reply was read to its end, and Books has not hung up since."""
+        if self.con is None or self.con.sock is None or self.host != host or self.last.length != 0:
+            return False
+        self.last.close()
+        try:
+            return not select.select([self.con.sock], [], [], 0)[0]
+        except (OSError, ValueError):
+            return False
+
+
+_kept: ContextVar[_Kept | None] = ContextVar("kept_connection", default=None)
+
+
+@contextmanager
+def one_connection():
+    """The register reads inside share one connection: opening one takes longer than most reads (45 of 100 ms, 2026-12-25).
+    For one read or plan of one person, in one thread (`server._with_session`). Nothing of it is left afterwards."""
+    box = _Kept()
+    token = _kept.set(box)
+    try:
+        yield
+    finally:
+        _kept.reset(token)
+        box.close()
+
+
+class _OneConnection(urllib.request.HTTPSHandler):
+    """A write, a conversion, a report and every read outside `one_connection` get a connection of their own, as before.
+    Nothing is sent twice: a connection that breaks is an error, as it is on a new one."""
+
+    def https_open(self, req):
+        box = _kept.get()
+        # _tunnel_host: a proxy stands between, and only urllib knows how to go through it.
+        if (box is None or req.get_method() != "GET" or req.has_proxy() or req._tunnel_host
+                or not _rest_company_path(urllib.parse.urlsplit(req.full_url).path, urllib.parse.urlsplit(getattr(req, _ROOT, "")).path)):
+            return super().https_open(req)
+        if not box.ready(req.host):
+            box.close()
+            box.con, box.host = http.client.HTTPSConnection(req.host, timeout=req.timeout), req.host
+        elif req.timeout is not None:
+            box.con.sock.settimeout(req.timeout)
+        headers = {name.title(): value for name, value in {**req.headers, **req.unredirected_hdrs}.items()}
+        try:
+            try:
+                box.con.request("GET", req.selector, headers=headers)
+            except OSError as exc:              # what urllib makes of it
+                raise urllib.error.URLError(exc) from exc
+            reply = box.last = box.con.getresponse()
+        except BaseException:
+            box.close()
+            raise
+        reply.url, reply.msg = req.full_url, reply.reason
+        return reply
+
+
+_OPENER = urllib.request.build_opener(_SameOriginRedirects, _SendCheck, _OneConnection)
 
 
 @dataclass

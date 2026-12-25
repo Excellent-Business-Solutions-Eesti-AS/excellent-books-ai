@@ -205,7 +205,8 @@ def run(reader, spec, language, hr_gate, today):
     if not contracts:
         return title, [], [text("no_contracts_customer", code=code) if code else text("no_contracts")]
     if any(not head.get("SerNr") for head, _ in contracts):
-        return title, [], [text("unread", register="COVc")]
+        warnings["COVc"] = text("unread", register="COVc")
+        return title, [], list(warnings.values())
 
     codes = {head["CustCode"] for head, _ in contracts if head.get("CustCode") and not _skip(head)}
     customers = {}

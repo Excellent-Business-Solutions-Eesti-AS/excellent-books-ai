@@ -2,6 +2,7 @@
 import re
 from calendar import monthrange
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from functools import partial
@@ -22,6 +23,7 @@ from . import purchase_rises
 from . import new_sales_prices
 from . import vat_check
 from . import today
+from . import month_close
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -50,6 +52,7 @@ _CLOSE[new_sales_prices.ID] = new_sales_prices
 _CLOSE[vat_check.ID] = vat_check
 _CLOSE[orders_to_invoice.ID] = orders_to_invoice
 _CLOSE[today.ID] = today
+_CLOSE[month_close.ID] = month_close
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -270,6 +273,8 @@ def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
     if rid != today.ID and question and today.matches(question, ""):
         return False            # the AI's keywords name one topic, the person asked for all of them
+    if rid != month_close.ID and question and month_close.matches(question, ""):
+        return False            # the same: the check before closing a month names the VAT, the ledgers and the late entries
     if rid in (purchase_rises.ID, GROSS_PROFIT, PRICES) and new_sales_prices.matches(question, keywords):
         return False            # "new prices with a margin of 30 %" asks for prices
     if rid in _CLOSE:
@@ -507,13 +512,23 @@ class _Reader(records._PageReads):
     pages = 0
     # For an answer made of several ready answers (today.py): the replies that its parts share, no extras that take long,
     # and what a part says about itself: a read without the right, what it could not read, what it cut.
-    kept, brief, denied, unread, cut = None, False, False, (), False
+    # unsure: all was read, but this was not compared (a sentence in the person's language). Only the month close check looks at it.
+    kept, brief, denied, unread, cut, unsure = None, False, False, (), False, ""
+
+    def _same(self, path, params):
+        """The name of a reply that the parts share. A part asks for the fields of all of them, so one read is enough."""
+        if self.kept is not None and "fields" in params:
+            params["fields"] = today.shared_fields(self.session, path[1:], params.get("sort", ""), params["fields"])
+        return (path, *sorted((k, str(v)) for k, v in params.items() if k != "timeout"))
+
+    def holds(self, path, **params):
+        return bool(self.kept) and self._same(path, params) in self.kept
 
     def rest_get(self, path, **params):
-        same = (path, *sorted((k, str(v)) for k, v in params.items() if k != "timeout"))
+        same = self._same(path, params)
         if self.kept and same in self.kept:
             self.last_status = 200
-            return self.kept[same]
+            return replace(self.kept[same], seconds=0.0)        # the pages after it are timed by the last read
         self.last_status = None
         reply = super().rest_get(path, **params)
         self.last_status = reply.status
@@ -755,6 +770,8 @@ def _needed(reader, reg, fields, codes, filters):
 
     plain = not any(map(_ODD_CODE.search, wanted))
     single, few = plain and len(wanted) <= FEW_CARDS, plain and len(wanted) <= min(SOME_CARDS, EXACT_CARDS)
+    if reader.holds("/" + reg, sort="Code", fields=",".join(fields), limit=records.READ_CAP + 1, **filters):
+        single = few = False            # another part of the answer has read the first page: it costs nothing
     rows, seconds = ([], 0) if single else page(most=min(LOOK, records.READ_CAP)) if few else page()
     single = single or few and len(rows) > min(LOOK, records.READ_CAP)
     if single or plain and len(rows) > records.READ_CAP and len(wanted) <= EXACT_CARDS:
@@ -972,6 +989,7 @@ def _waiting(reader, rid, spec, language, hr_gate):
 
     today = date.today()
     table, notes = _WAITING[rid].run(read, spec, language, today)
+    reader.unsure = getattr(read, "unsure", ())           # e-invoices: (date, number)
     if failures:
         notes[:0] = failures.values()
     notes.append(say(language, "cmp.wait.read", day=year_check._show(today.isoformat()),
@@ -1033,6 +1051,13 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                     invoices = dict(calls=[], why="The ready invoices are left out, because this table does not show every order. For them run "
                                                   "this answer again without a filter, or with customer for one customer.")
                 answer["next"] = invoices
+            if (deliveries := getattr(reader, "order_deliveries", None)) and not full_table:
+                shown = {row[header[0]] for row in rows[:len(answer["rows"])]}
+                if where or group_by or not all(record["from_record"].partition(":")[2] in shown
+                                                for call in deliveries["calls"] for record in call.get("records", [call])):
+                    deliveries = dict(calls=[], why="The ready deliveries are left out, because this table does not show every order. For them run "
+                                                    "this answer again without a filter, or with customer for one customer.")
+                answer["next"] = deliveries
             if (changes := getattr(reader, "price_changes", None)) and not full_table:
                 if where or group_by or answer["truncated"]:        # no change of a price that is not shown
                     items = ", ".join(dict.fromkeys(str(row[header[0]]) for row in rows if row[header[9]] != ""))

@@ -98,8 +98,8 @@ RULES:
 - Answer in the language of the question.@@GUIDE@@
 
 find_report first for: what needs me today; how a month went; money ahead; late payers, reminders; sales/purchases/gross profit by month; ledger/stock vs account; year change;
-VAT check, entries after filing; invoices on draft payments; e-invoices to enter; prices below cost, purchase rises, new prices;
-orders: status, to invoice, to deliver; goods on the way; stock: free, unsold,
+month close, VAT check, late entries; invoices on draft payments; e-invoices to enter; prices below cost, purchase rises, new prices;
+orders: status, to invoice, deliver; goods on the way; stock: free, unsold,
 to buy, runs out, order counters, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
 contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
@@ -621,7 +621,8 @@ def _with_session(work, live=None, preflight=None, company=None,
                         selected = session(first_company=True)
                     else:
                         selected = session() if company is None else session(company)
-                    return _company_result(work(selected), getattr(selected, "cfg", None))
+                    with erp_mod.one_connection():
+                        return _company_result(work(selected), getattr(selected, "cfg", None))
             return _in_turn(checked, timeout=timeout, busy=_DESKTOP_READ_BUSY)
         live._before_send()
         if preflight is not None:
@@ -634,7 +635,8 @@ def _with_session(work, live=None, preflight=None, company=None,
             # Cache hits are local lookups. Expired discovery failures retry in this same turn.
             erp_fields.warm(live)
             register_fields.warm(live)
-        return _company_result(work(live), live.cfg)
+        with erp_mod.one_connection():          # reads and plans; saving does not come through here
+            return _company_result(work(live), live.cfg)
     except control.Stopped as exc:
         return dict(exc.refusal)
     except erp_mod.RestApiNotAllowed as exc:     # the user's REST API is off (Task 21)
@@ -1654,12 +1656,12 @@ async def find_report(question: Annotated[str, Field(description=(
 
     One report answers each of these, so search here before reading registers: what needs the person today (a morning
     overview); how a month went for the owner; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
-    remind about unpaid invoices today (`reminders` holds the data for the texts); sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
+    remind about unpaid invoices today (`reminders` holds the data for the texts); sales, purchases or gross profit by month, customer or item; whether a month can be closed and what is still open in it; why the sales or purchase ledger does not
     match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
     Deficiency List are right; prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
     not invoiced; which delivered orders are not invoiced, with the invoices ready to plan; where an order is stuck, a customer's open or late
-    orders; which orders can be delivered today; how much of an item is free to sell; goods that left stock twice
+    orders; which orders can be delivered today, with the deliveries ready to plan; how much of an item is free to sell; goods that left stock twice
     or not at all; what is late or on the way from suppliers and when goods for a sales order arrive; where a serial or
     batch number is, who bought it, which batches expire soon; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods
     receipt or stock movement cannot be confirmed; which documents of a month look wrong before the VAT
@@ -3004,9 +3006,12 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     Several records with ONE approval: records=[...], all of one kind, without fields, rows and record_id:
     register="POVc", {"fields": {...}, "rows": [...]}: new purchase orders, up to 10.
     register="IVVc", {"from_record": "ORVc:336"}: unconfirmed invoices from sales orders, up to 10.
+    register="SHVc", {"from_record": "ORVc:336"}: unconfirmed deliveries from sales orders, up to 10.
+    register="IVVc", {"record_id": "858", "fields": {"OKFlag": "1"}}: confirm sales invoices, up to 10.
     register="PLVc", {"record_id": "<price list>/<item>", "fields": {"ExVatPrice": "12.90"}} or register="INVc",
     {"record_id": "<item>", "fields": {"UPrice1": "12.90"}}: new sales prices, up to 50.
-    They are saved one after the other. The first that is refused or uncertain stops the rest.
+    They are saved one after the other. The first that is refused or uncertain stops the rest. Only after a confirmation
+    that Books refused, with nothing changed, the others go on.
 
     from_record makes a linked, unconfirmed document. With it, omit fields, rows, record_id and attach.
     Order: register="ORVc", from_record="QTVc:322". Invoice a quotation through an order.
@@ -3316,7 +3321,7 @@ def _local_write_outcome(live, outcome: dict, budget: Optional[erp_mod.DesktopWr
     if outcome.get("records_planned"):
         # A saved document planned again is saved twice, also when only the last one is uncertain. A price is not.
         if reason:
-            outcome["next"] += " After writing resumes: " + changes.records_next(outcome.get("register"))
+            outcome["next"] += " After writing resumes: " + changes.records_next(outcome)
         return
     if unsent and (budget_stopped or reason):
         start = f"{outcome['next']} After writing resumes, plan" if reason else "Plan"

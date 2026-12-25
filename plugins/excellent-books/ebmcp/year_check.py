@@ -423,6 +423,8 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
     rates = findings[rate_start:]
     count = sum(state in _TODO for state, _ in findings) + sum(state == "check" for state, _ in rates)
     unread = len(notes)
+    reader.cut, reader.todo = bool(unread) or not target, count         # for the month close check
+    reader.other_year = bool(target) and not problem and target.isoformat() != spec.get("date")       # the fiscal year does not start on the day asked
     if target and count:
         notes.insert(0, plural(language, "cmp.year.todo", count, day=_show(day)))
     elif target:

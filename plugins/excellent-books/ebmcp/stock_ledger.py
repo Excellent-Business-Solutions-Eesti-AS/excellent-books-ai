@@ -18,7 +18,7 @@ _CENT, _ROUNDING = Decimal("0.01"), Decimal("0.05")
 _NEAR = timedelta(days=31)      # an entry with another date than its document is looked for at most this far away
 _QUIET = 5_000                  # documents and stock lines in one part: twelve times as many still fit in one read
 _CARDS = 200                    # item cards to read
-_RESERVE = 70                   # of 120 seconds: a busy company gets the months that fit in the first 50
+_RESERVE = 70 / 120             # of the time: a busy company gets the months that fit in the first 50 of 120 seconds
 _FIELDS = ("date", "sStartDate")
 # The number of the entry kind -> the document. The first is the usual one.
 _KINDS = {"201": "IVVc", "205": "PUVc", "206": "SHVc", "209": "StockMovVc", "213": "SDVc", "219": "ProdVc", "220": "RetVc",
@@ -224,6 +224,7 @@ def _collect(read, first, day, keep):
 def run(reader, spec, language, hr_gate, today):
     text, money = partial(_text, language), partial(amount_text, language)
     day, start, unread = spec.get("date", today.isoformat()), spec.get("sStartDate", ""), []
+    reader.unread, reserve = unread, reader.remaining() * _RESERVE
 
     def named(name):
         return say(language, "cmp.confirm.check_" + name) if name in ("history", "items") else text("read_" + name)
@@ -247,6 +248,7 @@ def run(reader, spec, language, hr_gate, today):
     if names := ", ".join(map(named, (n for n in unread if n != "years"))):
         return title(), [], [text("unreadable", names=names)]
     if not accounts:
+        reader.cut = True
         return title(), [], [text("no_account")]
     costs = (read("costs", "CostAccBlock", "NoNLCostOnShip") or [{}])[0]
     settings = _read(reader, "TRGenBlock", " ".join(f"{s}GenTrans {s}StartDate" for s in _SETTINGS.values()), {}, language, hr_gate,
@@ -255,7 +257,7 @@ def run(reader, spec, language, hr_gate, today):
                "entries": ("TRVc", "TransDate IntYc Number Comment", "AccNumber DebVal CredVal stp ovst")}
 
     def side(name, span):
-        if lines and reader.remaining() < _RESERVE:
+        if lines and reader.remaining() < reserve:
             return None
         register, fields, rows = sources[name]
         return _read(reader, register, fields, {}, language, hr_gate, span, lines=rows)
@@ -266,6 +268,7 @@ def run(reader, spec, language, hr_gate, today):
         for register in ("ItemHistVc", "TRVc"):
             oldest = _first_day(reader, register, hr_gate)
             if oldest is None:
+                reader.cut = True
                 name = "history" if register == "ItemHistVc" else "entries"
                 return title(), [], [text("unreadable", names=named(name))]
             if oldest and (first is None or oldest < first):
@@ -282,6 +285,7 @@ def run(reader, spec, language, hr_gate, today):
     wanted = accounts | {usage.get("ConsigStockAcc")} - {None, ""}
     covered, failed = _collect(side, first, last, keep)
     if covered is None or covered.isoformat() > day:
+        reader.cut = True
         return title(), [], [text("unreadable", names=named(failed)) + " " + text("shorter")]
     if any(r.get("ConsigStock") == "1" and r.get("StockAffectf") == "1" for r in lines):
         accounts = wanted
@@ -305,12 +309,14 @@ def run(reader, spec, language, hr_gate, today):
                   account=money(found["account"]), difference=money(difference))]
     if not whole:
         notes.append(text("cut" if cut else "before", day=_show(start)))
+    reader.cut = cut or whole and balances is None
     if unread:
         notes.append(text("unread", names=", ".join(map(named, unread))))
     if whole and balances is None:
         notes.append(text("no_sheet"))
     if found["off_sheet"]:
-        notes.append(text("off_sheet", codes=", ".join(found["off_sheet"])))
+        reader.unsure = text("off_sheet", codes=", ".join(found["off_sheet"]))
+        notes.append(reader.unsure)
 
     groups = defaultdict(list)
     for f in found["findings"]:

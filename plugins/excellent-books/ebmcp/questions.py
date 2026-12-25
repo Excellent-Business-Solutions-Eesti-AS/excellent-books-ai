@@ -25,7 +25,8 @@ GROUPS = {
                   "payments": "invoices-on-unconfirmed-payments", "enough": "money-ahead",
                   "dearer": "purchase-price-rises",
                   "new_prices": "new-sales-prices"},
-    "books": {"trial": None, "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
+    "books": {"month_close": "month-close",
+              "trial": None, "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
               "vat_check": "vat-check", "after_vat": "late-entries",
               "accruals": "accruals-due", "locked": "invoice-change-check", "year": "new-year-check"},
     "cards": {"items": "card-gaps", "contacts": "card-gaps"},
@@ -102,6 +103,7 @@ TEXTS = {
     "ask.new_prices": ("Suggest new sales prices for the items that became dearer.", "Paku kallinenud kaubale uued müügihinnad."),
     "ask.group.books": ("Bookkeeping", "Raamatupidamine"),
     "ask.trial": ("Show the trial balance for last month.", "Näita eelmise kuu saldoaruannet."),
+    "ask.month_close": ("Can I close December?", "Kas detsembri võib sulgeda?"),
     "ask.ledger": (
         "Why does the sales ledger not match its account?", "Miks müügireskontro ei klapi konto saldoga?"),
     "ask.stock_value": (

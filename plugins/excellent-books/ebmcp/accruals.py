@@ -97,11 +97,12 @@ def run(reader, spec, language, hr_gate, today):
     title = text("as_of", day=_show(cutoff))
     years = read("YearBlock", "StartDate EndDate")
     start = spec.get("from")
-    warnings = set()
+    warnings = reader.unread = set()
     if not start:
         current = _active(years or [], today.isoformat())
         prior = [r for r in years or [] if len(current) == 1 and r["EndDate"] < current[0]["StartDate"]]
         if not prior:
+            warnings.add(text("years"))
             return title, [], [text("years")]
         start = max(prior, key=lambda r: r["EndDate"])["StartDate"]
     if years is None:
@@ -110,9 +111,12 @@ def run(reader, spec, language, hr_gate, today):
                 lines="TransDate RowSimStat AccNumber DebVal CredVal")
     bookings = _bookings(sims, cutoff) if sims is not None else None
     if bookings is None:
+        warnings.add(text("simulations"))
         return title, [], [text("unread", name=text("simulations"))]
     previous = (date.fromisoformat(start) - timedelta(days=1)).isoformat()
-    older = read("SMVc", "TransDate", period=f":{previous}")
+    # For the month close check also the rows: only they say if an old simulation is booked.
+    older = (read("SMVc", "TransDate SerNr SimStat", period=f":{previous}", lines="TransDate RowSimStat AccNumber DebVal CredVal") if reader.brief
+             else read("SMVc", "TransDate", period=f":{previous}"))
     if older is None:
         warnings.add(text("unread", name=text("older")))
     locks = read("DBLockBlock", "TRLock") if bookings else []
@@ -143,6 +147,7 @@ def run(reader, spec, language, hr_gate, today):
         group.append((number, origin, day, debit, ". ".join(labels)))
 
     purchase, sales, drafts = groups.values()
+    reader.start, reader.bookings = start, (purchase + sales, drafts, stages)       # for the month close check
 
     def total(rows):
         return amount_text(language, money.total(r[3] for r in rows))
@@ -160,6 +165,7 @@ def run(reader, spec, language, hr_gate, today):
         notes.append(plural(language, "cmp.accrual.stages", len(stages)))
     notes.append(text("range", day=_show(start)) + (" " + plural(language, "cmp.accrual.older_count", len(older))
                                                   if older is not None else ""))
+    reader.unsure = notes[-1] if reader.brief and older and _bookings(older, cutoff) != {} else ""
     notes.extend(sorted(warnings))
     notes.append(text("menu"))
     table = [(n, source, _show(day), float(amount), note) for group in (*groups.values(), stages)

@@ -1,10 +1,11 @@
 """Approved, one-shot Books conversions. Only a read-back can establish what was made."""
 
 import re
+from collections import Counter
 from decimal import Decimal
 from xml.etree import ElementTree
 
-from . import approval, audit, changes, control, customer_lines, documents, erp, unfinished_write, write_outcome
+from . import approval, audit, changes, control, customer_lines, documents, erp, unfinished_write, write_outcome, year_check
 from .preview_texts import message
 
 
@@ -151,6 +152,95 @@ def _part(header, rows):
     return out
 
 
+def _number(row, field):
+    return Decimal(row.get(field) or 0)
+
+
+def left_to_deliver(row):
+    """An unconfirmed delivery counts too: Books takes its quantity off the row at once."""
+    return max(_number(row, "Quant") - _number(row, "Shipd1"), Decimal(0)) if row.get("ArtCode") else Decimal(0)
+
+
+_RESERVED = "SerNr ArtCode Donef FromLocation IntoLocation FromFileName FromSerNr ToFileName Quant QuantDone"
+
+
+def _held(reservations, code, place, order):
+    """What the stock reservations of other orders keep from this one, also when it is reserved itself (measured 2026-12-26: 467 to 470).
+    None = not known. A reservation of stock always names the warehouse it goes to; the others wait for a purchase.
+    Books gives the two types as words in its own language: measured in English only."""
+    if reservations is None:
+        return None
+    held, mine = Decimal(0), False
+    for r in reservations:
+        if (r.get("ArtCode", "").upper() != code or r.get("Donef") == "1" or not r.get("IntoLocation")
+                or place not in (";;;", r.get("FromLocation", ""))):
+            continue
+        if r.get("ToFileName") != "Stock":
+            return None
+        if r.get("FromSerNr") == order and (source := r.get("FromFileName", "")) != "Internal Order":
+            if source not in ("", "Sales Order"):          # Books in another language
+                return None
+            mine = True
+        else:
+            held += _number(r, "Quant") - _number(r, "QuantDone")
+    return None if mine and held else held          # with one of its own, Books counts only the older ones
+
+
+def add_quantities(session, drafts):
+    """Say in each preview when the delivery will not have the whole order. Measured on 1381, write recipes section 23: what is
+    on no delivery yet, but not more than the warehouse has. "?" = the stock could not be read, or a structured item."""
+    books = customer_lines._Books(session, customer_lines.CHECK_SECONDS)
+    codes = {row["ArtCode"] for draft in drafts for row in draft.source[1].values() if row.get("ArtCode")}
+
+    def read(register, fields, **more):
+        try:
+            return year_check._read(books.reader, register, fields, {}, "en", optional=True, **more)
+        except (control.Stopped, erp.SignInAgain, erp.CompanyAccessError):
+            raise
+        except Exception:
+            return None
+
+    blocks = read("MainStockBlock", "MainStock dontAllowOvership DelivPlainItems UpdateAvailable")
+    kinds = {r.get("Code", "").upper(): r.get("ItemType", "0") for r in read("INVc", "Code ItemType", codes=codes) or []}
+    status = read("ItemStatusVc", "Code Location Instock InShipment RsrvQty StockRsrvQty", codes=codes)
+    stock = {(r.get("Code", "").upper(), r.get("Location", "")): r for r in status or []}
+    reserved = read("StockReservVc", _RESERVED) if any(_number(r, "StockRsrvQty") for r in stock.values()) else []
+    rule = (blocks or [{}])[0]
+    on_create, whole, taken = rule.get("UpdateAvailable") == "1", rule.get("dontAllowOvership") == "2", Counter()
+    unknown = set()                         # what an order before it takes from here is not known
+    for draft in drafts:
+        header, rows = draft.source
+        parts, own, unsure = [], Counter(), set()          # Books compares the rows of one delivery by their own warehouse, blank included
+        for row in rows.values():
+            code, ordered, left = row.get("ArtCode", "").upper(), _number(row, "Quant"), left_to_deliver(row)
+            kind, expected = kinds.get(code), left
+            if not code or not ordered:
+                continue
+            if kind in ("0", "3") and rule.get("DelivPlainItems") == "1":
+                expected = Decimal(0)       # Books delivers plain and service items by itself: not on this delivery
+            elif left and kind == "1" and not whole and blocks is not None and status is not None:
+                place = code, row.get("Location") or header.get("Location") or ";;;"        # no warehouse: the sum of all of them
+                have = stock.get(place, {})
+                held = None if place in unknown else _held(reserved, *place, header["SerNr"]) if reserved or _number(have, "StockRsrvQty") else 0
+                expected = None if held is None else min(left, max(Decimal(0), _number(have, "Instock") - held - own[place] - taken[place]
+                    - (_number(have, "InShipment") if on_create else 0) - (0 if header.get("Reserved") == "1" else _number(have, "RsrvQty"))))
+                own[place] += expected or 0
+                if expected is None:
+                    unsure.add(place)
+            elif left and (kind not in ("0", "1", "3") or blocks is None or status is None and not whole):
+                expected = None
+            if expected != ordered:
+                parts.append(f"{row['ArtCode']}: {'?' if expected is None else f'{expected.normalize():f}'} / {ordered.normalize():f}")
+        if on_create:                       # otherwise an unconfirmed delivery leaves the stock to the next one
+            for (code, place), quantity in own.items():
+                for spot in {";;;", rule.get("MainStock", "") if place == ";;;" else place}:
+                    taken[code, spot] += quantity
+                    if (code, place) in unsure:
+                        unknown.add((code, spot))
+        if parts:
+            draft.preview["warnings"].insert(1, message("delivery_part", rows="; ".join(parts)))
+
+
 def plan(session, store, register, from_record, language):
     drawn = draft(session, register, from_record, language)
     if isinstance(drawn, dict):
@@ -216,7 +306,7 @@ def draft(session, register, from_record, language):
                "links": links, "preview_language": language, "system_version": build,
                **unfinished_write.plan_identity(session)}
     path = erp.conversion_url(session.cfg, source, register, number).removeprefix(session.cfg.origin)
-    return changes.Draft(preview, payload, (("GET", path, ""),), digest, False)
+    return changes.Draft(preview, payload, (("GET", path, ""),), digest, False, (header, rows))
 
 
 def _reply(response):

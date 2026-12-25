@@ -9,7 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import order_status, reports, stock_answers
+from . import erp, order_status, reports, stock_answers
 from .comparison_texts import decimal_sign, say
 from .ledger_check import _value
 from .year_check import _read, _show
@@ -18,6 +18,7 @@ _ORDER = "OSFlag SerNr CustCode Addr0 OrdDate PlanShip PlanShipDate Location Res
 _ORDER_ROWS = "ArtCode Quant Shipd1 Shipd2 PlanShipRow PlanShipRowDate Location VARList"
 _ANSWERS = ("full", "part", "confirm", "stopped", "unchecked", "none")
 _NAMED = 5          # so few order numbers fit into the first sentence
+_READY = 10         # deliveries in one plan
 
 _GO = (r"\b(what|which|how many)\b.*\b(can|could|may|ready|possible)\b.*\b(deliver(ed|y)?|ship(ped|ping|ment)?|dispatch(ed|ing)?|"
        r"go out|sen[dt] out|leave today)\b|"
@@ -265,6 +266,12 @@ def run(reader, spec, language, hr_gate, today):
     rows = [(o["n"], o["h"].get("Addr0") or o["h"].get("CustCode", ""), o["h"].get("OrdDate", ""), o["plan"], text(o["answer"]),
              missing(o), ", ".join(dict.fromkeys(r["key"][1] for r in o["goods"]))) for o in listed]
 
+    # All of it is in stock after the orders before it took theirs. Another unconfirmed delivery, or a day Books refuses, comes first.
+    ready = [o["n"] for o in listed if o["answer"] == "full" and o["n"] not in deliveries and not missing(o)]
+    if not unread and erp.supports_1381(reader.session.system_version):
+        last = max((i for i, o in enumerate(orders) if o["n"] in ready[:_READY]), default=0)
+        reader.order_deliveries = calls(ready, language, [o for o in orders[:last] if o["unchecked"] and not o["stop"]])
+
     notes = [" ".join([text("sum", **{a: count(groups[a]) for a in ("full", "part", "none")}),
                        *(text("sum_" + a, n=count(groups[a])) for a in ("confirm", "stopped", "unchecked") if groups[a])])]
     if unread:
@@ -290,3 +297,24 @@ def run(reader, spec, language, hr_gate, today):
     if main and (guessed := [o["n"] for o in listed if any(not r["named"] for r in o["goods"])]):
         notes.append(text("main", n=count(guessed), main=main))
     return title, rows, [*notes, text("basis")]
+
+
+def calls(numbers, language, before=()):
+    """One plan_record_change call for the deliveries of these orders, in the order of the table."""
+    if not numbers:
+        return None
+    records = [dict(from_record="ORVc:" + n) for n in numbers[:_READY]]
+    why = ("One plan_record_change call: " + (
+        "an unconfirmed delivery for each order. Make it only when the person wants the deliveries. One approval covers all of them. "
+        "For fewer deliveries leave out records." if len(records) > 1 else
+        "an unconfirmed delivery. Make it only when the person wants the delivery.")
+        + " Only orders that can go out in full today and have no unconfirmed delivery are in the call. The goods leave the stock when "
+          "a person confirms the delivery.")
+    if len(numbers) > _READY:
+        why += (f" These are the first {_READY} of {len(numbers)}. When they are made, run this answer again for the next: "
+                + ", ".join(numbers[_READY:][:50]) + (" …" if len(numbers) > _READY + 50 else "") + ".")
+    if before:          # nobody knows what a structured item of these takes
+        why += (" Orders before these could not be checked: " + ", ".join(
+            f"{o['n']} ({', '.join(dict.fromkeys(o['unchecked'][:3]))})" for o in before[:_READY]) + (" …" if len(before) > _READY else "")
+                + ". They may need the same goods: tell the person.")
+    return dict(why=why, calls=[dict(register="SHVc", **({"records": records} if len(records) > 1 else records[0]), language=language)])

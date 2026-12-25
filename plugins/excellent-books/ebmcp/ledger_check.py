@@ -133,7 +133,7 @@ def explain(side, date, start, accounts, account_total, forward, base_currency, 
     def movement(row):
         return sign * (_value(row, "DebVal") - _value(row, "CredVal"))
 
-    posted, effects = {}, {}
+    posted, effects, unvalued = {}, {}, False
     rows_total = linked = later_linked = on_account = _ZERO
     for lines in transactions:
         head = lines[0] if lines else {}
@@ -234,6 +234,7 @@ def explain(side, date, start, accounts, account_total, forward, base_currency, 
         unposted = effect.cause == "prepayment" and not post_date       # a missing transaction is never normal timing
         if effect.cause and not unposted and not (mixed and amount + effect.prepaid):    # more than the prepayment differs
             cause = effect.cause
+            unvalued |= cause == "prepayment" and not effect.prepaid      # nobody knows if more than the prepayment differs
             if effect.invoice:
                 detail["invoice"] = effect.invoice
         elif effect.account and effect.account not in accounts and not value:
@@ -290,7 +291,7 @@ def explain(side, date, start, accounts, account_total, forward, base_currency, 
                 found_in_documents=totals["found_in_documents"], normal_timing=totals["normal_timing"],
                 cause_unknown=totals["cause_unknown"], reversed_sign=reversed_sign,
                 by_account=by_account, dated_adjustment=dated_adjustment, on_account=on_account,
-                findings=findings, need_invoices=need_invoices, need_payments=need_payments,
+                unvalued=unvalued or in_window is None or opening is None, findings=findings, need_invoices=need_invoices, need_payments=need_payments,
                 need_transactions=need_transactions, sign_unknown=not sales and account_total != 0 and
                 (limited or without != 0 or not movement_total))
 
@@ -494,11 +495,13 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
         return [_invoice_header(r) for r in rows] if rows and source == inv and sales else rows
 
     def optional(reg, fields, default=(), **options):
-        names = fields.split()
-        if hr_gate(register=reg) or records._read_refusal(reg, names[0], names) or cmp._listing(session, reg, names):
-            return default
-        rows = cmp._read(reader, cmp.LEDGER, reg, names, [], spec, language, **options)
-        return rows if isinstance(rows, list) else default
+        names, rows = fields.split(), None
+        if not (hr_gate(register=reg) or records._read_refusal(reg, names[0], names) or cmp._listing(session, reg, names)):
+            rows = cmp._read(reader, cmp.LEDGER, reg, names, [], spec, language, **options)
+        if isinstance(rows, list):
+            return rows
+        reader.cut |= reg not in ("ARPayVc", "APPayVc")       # those only explain the total of the report
+        return default
 
     def attempt():
         notes = []
@@ -596,6 +599,8 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
                 raise _Stop(cmp._incomplete("TRVc", 0, None, language)) from None
         result = _complete(reader, (inv, pay, tr), data, notes, text)
         foreign = any(r.get("CurncyCode", "") not in ("", base) for r in data["invoices"])
+        reader.cut |= begin != start or result["unread"] or result["ledger"] is None       # for the month close check
+        reader.unsure = say(language, "cmp.close.unvalued") if result["unvalued"] else ""
         notes.extend(text(k) for k, show in (("sign", result["sign_unknown"]), ("unknown", result["ledger"] is None),
                                              ("currency", foreign), ("count_limit", initial == cmp.LIMIT)) if show)
         names = {}
@@ -632,6 +637,7 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
             if not changed:
                 break
         if changed:
+            reader.cut = True
             notes.append(text("changed"))
     except _Stop as exc:
         return exc.args[0]

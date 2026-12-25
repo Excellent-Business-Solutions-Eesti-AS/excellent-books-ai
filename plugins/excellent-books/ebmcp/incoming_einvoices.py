@@ -114,30 +114,39 @@ def run(read, spec, language, today):
 
     pending, table, notes = [], [], []
     bad_links, rejected, handled, unmatched, others, unchecked, manual = [], [], [], [], [], [], []
+    read.unsure = []
+
+    def cannot(copies, label):
+        unchecked.append(label)
+        read.unsure.append((min(c.get("InvDate", "") for c in copies), label))       # the oldest: it can belong to the month asked about
+
     for (_, num), group in groups.items():
         copies = list(group.values())
         r = max(copies, key=lambda x: (_value(x, "VersionNr"), _value(x, "SerNr")))
         number = r.get("InvoiceNr", "")
         label = number or r.get("VECompName") or r["SerNr"]
-        linked = False
+        linked = void = False
         for copy in copies:
             if _value(copy, "VISerNr") <= 0:
                 continue
-            linked = True
             if copy.get("EXCDocType") != "VIVc":
                 handled.append(label)
                 break
             found = bills("SerNr", copy["VISerNr"])
             if found is None:
-                unchecked.append(label)
+                cannot(copies, label)
                 break
+            if found and all(_value(b, "Invalid") for b in found):      # that purchase invoice does not count any more
+                void = True
+                continue
+            linked = True
             if any(num and _normal(b.get("InvoiceNr", "")) == num for b in found):
                 handled.append(label)
                 break
             if found:
                 ids = codes(copies)
                 if ids is None:
-                    unchecked.append(label)
+                    cannot(copies, label)
                     break
                 if any(b.get("VECode", "").casefold() in ids for b in found):
                     handled.append(label)
@@ -148,7 +157,7 @@ def run(read, spec, language, today):
             elif any(_value(c, "OKStatus") == 2 for c in copies):
                 rejected.append(label)
                 continue
-            elif any(_value(c, "OKFlag") for c in copies):
+            elif not void and any(_value(c, "OKFlag") for c in copies):
                 handled.append(label)
                 continue
             pending.append((r, copies, linked))
@@ -176,7 +185,7 @@ def run(read, spec, language, today):
             flags.append(text("link"))
         else:
             if not number or ":" in number and not batch or not _valid(day):
-                unchecked.append(number or r["SerNr"])
+                cannot(copies, number or r["SerNr"])
                 continue
             hits = by_number[_normal(number)] if batch else bills("InvoiceNr", number)
             if hits is None:

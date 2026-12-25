@@ -293,6 +293,25 @@ def record_type(register, preview, language):
     return translated(language, "record." + key, names) if names else register or ""
 
 
+def is_credit_note(preview):
+    return _number_key(_invoice_type(preview)) == "3"
+
+
+_INVOICE_FIELDS = ("InvDate", "Sum4", "CurncyCode", "CredInv", "CustCode", "Addr0")          # the name last: Books' own text
+_INVOICE_ROW_FIELDS = ("ArtCode", "Spec", "Quant", "Price", "vRebate", "Sum")
+
+
+def invoice_digest(document):
+    """What a person confirms on one of several invoices: customer, date, total and rows."""
+    def some(fields, names):
+        return {name: fields[name] for name in names if str(fields.get(name) or "").strip()}
+    header = document["header"]
+    posted = ("TransDate",) if header.get("TransDate") != header.get("InvDate") else ()         # the ledger has another date
+    return {"header": some(header, (_INVOICE_FIELDS[0], *posted, *_INVOICE_FIELDS[1:])),
+            # A row with none of these only links the credited invoice, which is above.
+            "lines": {number: shown for number, row in document["lines"].items() if (shown := some(row, _INVOICE_ROW_FIELDS))}}
+
+
 def label(register, field, language):
     register = register.casefold() if isinstance(register, str) else ""
     key = _lookup_field(register, field)
@@ -594,7 +613,9 @@ def _records_summary(outcome, name, copy, language):
             said = copy[key]
             if bucket == "created":
                 said = copy["unconfirmed"] if row.get("confirmed") is False else said
-            elif bucket == "refused" and row.get("proof") != write_outcome.WRITE_SEQUENCE_PROOF:
+            elif bucket == "updated":
+                said = copy["confirmed"] if row.get("confirmed") is True else said
+            elif bucket == "refused" and row.get("proof") not in write_outcome.PROVEN:
                 said = copy["uncertain"]
             if bucket == "not_as_planned" or saved and row.get("not_saved"):
                 said = " ".join(dict.fromkeys((said, copy["partial"], copy["check"])))
@@ -868,6 +889,9 @@ _MESSAGES = {
     "conversion_empty": (
         "Nothing on this order is left to invoice: it is already on invoices, or not delivered yet. Excellent Books would probably make no invoice.",
         "Sellel tellimusel ei ole midagi arveldada: kaup on juba arvetel või lähetamata. Tõenäoliselt Excellent Books arvet ei koosta."),
+    "delivery_part": (
+        "The delivery will not have the whole order. Expected / ordered: {rows}.",
+        "Lähetusele ei lähe kogu tellimus. Eeldatav kogus / tellitud kogus: {rows}."),
     "conversion_links": (
         "Existing deliveries: {deliveries}. Existing invoices: {invoices}. "
         "Check the quantities on the new document before you confirm it.",
@@ -959,6 +983,26 @@ _MESSAGES = {
     "invoices_title": (
         "{invoices} unconfirmed sales invoices will be made from sales orders.",
         "Müügitellimustest koostatakse {invoices} kinnitamata müügiarvet."),
+    "deliveries_title": (
+        "{deliveries} unconfirmed deliveries will be made from sales orders.",
+        "Müügitellimustest koostatakse {deliveries} kinnitamata lähetust."),
+    "confirm_title": (
+        "{invoices} sales invoices will be confirmed (OK).",
+        "Kinnitatakse {invoices} müügiarvet."),
+    "invoices_approval": (
+        "This approves all these invoices (OK). Excellent Books posts them to the ledger. It cannot be "
+        "undone through this connector: an approved invoice is reversed with a credit note, "
+        "which can be planned here. If your company sends e-invoices automatically, Books also sends "
+        "these invoices to the customers when you approve. That cannot be taken back.",
+        "Kõik need arved kinnitatakse ja Excellent Books teeb nende kohta raamatupidamiskanded. Kinnitatud "
+        "arvet saab tühistada kreeditarvega. Kreeditarve saab koostada ka siin. Kui teie ettevõte saadab "
+        "e-arveid automaatselt, saadab Books need arved kinnitamisel ka klientidele. Seda ei saa tagasi võtta."),
+    "credits_approval": (
+        "Credit notes among them: {numbers}. A confirmed credit note lowers the customer's balance.",
+        "Nende seas on kreeditarved: {numbers}. Kinnitatud kreeditarve vähendab kliendi saldot."),
+    "invoice_stock": (
+        "“Update Stock” is ticked on this invoice: confirming it also changes the stock.",
+        "Arvel on märge „Muuda ladu“: kinnitamine muudab ka laoseisu."),
     "contact_missing": (
         "There is no contact card with the code {code}. Excellent Books will not save this document.",
         "Kontaktikaarti koodiga {code} ei ole. Excellent Books seda dokumenti ei salvesta."),
@@ -1300,6 +1344,7 @@ _TOOL_TEMPLATES = {
                          "these item cards before they are created. The group decides the cost account.",
     "document_approval": _MESSAGES["document_approval"][0] + _APPROVAL_DIRECTION,
     "invoice_approval": _MESSAGES["invoice_approval"][0] + _APPROVAL_DIRECTION,
+    "invoices_approval": _MESSAGES["invoices_approval"][0] + _APPROVAL_DIRECTION,
     "expense_approval": _MESSAGES["expense_approval"][0] + _APPROVAL_DIRECTION,
     "activity_done": _MESSAGES["activity_done"][0] + _APPROVAL_DIRECTION,
     "payment_approval": _MESSAGES["payment_approval"][0] + _PAYMENT_DIRECTION,
