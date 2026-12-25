@@ -167,6 +167,96 @@ TEXTS = {
     "cmp.deliver.read_plans": ("the setting for planned dates", "planeeritud kuupäevade seadistus"),
     "cmp.deliver.read_reservations": ("stock reservations", "kauba reserveeringud"),
 
+    "cmp.way.name": ("Goods on the way from suppliers", "Tarnijatelt tulemas olev kaup"),
+    "cmp.way.question": (
+        "What is late from suppliers? What goods arrive this week, and who waits for them? When do the goods for this sales order arrive?",
+        "Mis on tarnijatel hilinenud? Mis kaup saabub sel nädalal ja kes seda ootab? Millal saabub selle müügitellimuse kaup?"),
+    "cmp.way.spec.days": ("Days ahead (default 7)", "Mitu päeva ette vaadata (vaikimisi 7)"),
+    "cmp.way.spec.item": ("Item code: show only this item", "Artiklikood: näita ainult seda artiklit"),
+    "cmp.way.spec.supplier": ("Supplier code: show only this supplier", "Tarnija kood: näita ainult seda tarnijat"),
+    "cmp.way.spec.order": ("Sales order number: when do its goods arrive?", "Müügitellimuse number: millal selle kaup saabub?"),
+    "cmp.way.purchase": ("Purchase order", "Ostutellimus"),
+    "cmp.way.supplier": ("Supplier", "Tarnija"),
+    "cmp.way.left": ("Still to receive", "Veel saada"),
+    "cmp.way.planned": ("Planned date", "Planeeritud kuupäev"),
+    "cmp.way.state": ("Status", "Seis"),
+    "cmp.way.who": ("Who waits", "Kes ootab"),
+    "cmp.way.ordered": ("Ordered on", "Tellitud"),
+    "cmp.way.late": ("late", "hilinenud"),
+    "cmp.way.soon": ("soon", "varsti"),
+    "cmp.way.confirm": ("receipt not confirmed", "laosissetulek kinnitamata"),
+    "cmp.way.later": ("later", "hiljem"),
+    "cmp.way.none": ("no date", "kuupäev puudub"),
+    "cmp.way.sum": (
+        "Purchase orders with goods still to receive: {late} late, {soon} due by {until}, {later} later, {none} without a planned date.",
+        "Ostutellimused, millelt on kaupa veel saada: hilinenud {late}, hiljemalt {until} saabub {soon}, hiljem saabub {later}, planeeritud kuupäevata on {none}."),
+    "cmp.way.nothing": (
+        "I found no open purchase order with goods still to receive.",
+        "Ma ei leidnud ühtegi avatud ostutellimust, millelt on kaupa veel saada."),
+    "cmp.way.waiting": ("Sales orders that wait for these goods: {n}.", "Seda kaupa ootavad müügitellimused: {n}."),
+    "cmp.way.nobody": ("No open sales order waits for these goods.", "Ükski avatud müügitellimus seda kaupa ei oota."),
+    "cmp.way.held": (
+        "Goods are already on a goods receipt that is not confirmed. Purchase orders (receipts): {items}. Check the receipt and confirm it.",
+        "Kaup on juba laosissetulekul, mis on kinnitamata. Ostutellimused (laosissetulekud): {items}. Kontrolli laosissetulek üle ja kinnita see."),
+    "cmp.way.undated": (
+        "Without a planned date I cannot see that goods are late. Enter the planned delivery date on the purchase order or on its row.",
+        "Planeeritud kuupäevata ei näe ma, kas kaup hilineb. Sisesta planeeritud tarnekuupäev ostutellimusele või selle reale."),
+    "cmp.way.undated_shown": (
+        "Of the {n} purchase orders without a date, the list shows {shown}: those that a customer waits for and the newest. Ask by item or supplier to see the others.",
+        "Kuupäevata ostutellimusi on {n}, nimekirjas on neist {shown}: need, mille kaupa klient ootab, ja kõige uuemad. Ülejäänute nägemiseks küsi artikli või tarnija kaupa."),
+    "cmp.way.words": (
+        "These planned dates are a week number or a text, so I cannot say if they are late: {items}.",
+        "Nende ostutellimuste planeeritud kuupäev on nädala number või tekst, seega ei saa ma öelda, kas kaup hilineb: {items}."),
+    "cmp.way.plain": (
+        "Rows with items that are not kept in stock are left out: {n}.",
+        "Välja on jäetud read, mille artiklit laos ei hoita: {n}."),
+    "cmp.way.drafts": (
+        "Purchase orders that are not confirmed are left out: {n}.",
+        "Välja on jäetud kinnitamata ostutellimused: {n}."),
+    "cmp.way.basis": (
+        "Sales orders get the free stock first. The rest comes from the purchase orders, the earliest planned date first.",
+        "Müügitellimused saavad kõigepealt laost vaba kauba. Ülejäänu tuleb ostutellimustelt, varaseim planeeritud kuupäev ees."),
+    "cmp.way.more": ("and {n} more", "ja veel {n}"),
+    "cmp.way.unreadable": (
+        "I cannot say what is on the way, because I could not read: {names}.",
+        "Ma ei saa öelda, mis kaup on tulemas, sest lugeda ei õnnestunud: {names}."),
+    "cmp.way.who_unread": (
+        "I could not check who waits for the goods, because I could not read: {names}.",
+        "Ma ei saanud kontrollida, kes kaupa ootab, sest lugeda ei õnnestunud: {names}."),
+    "cmp.way.order_unreadable": (
+        "I cannot say when the goods for sales order {order} arrive, because I could not read: {names}.",
+        "Ma ei saa öelda, millal müügitellimuse {order} kaup saabub, sest lugeda ei õnnestunud: {names}."),
+    "cmp.way.read_purchase": ("open purchase orders", "avatud ostutellimused"),
+    "cmp.way.read_receipts": ("unconfirmed goods receipts", "kinnitamata laosissetulekud"),
+    "cmp.way.alone": (
+        "Give the sales order number without an item or a supplier.",
+        "Sisesta müügitellimuse number ilma artikli ja tarnijata."),
+    "cmp.way.day": ("planned {day}", "planeeritud {day}"),
+    "cmp.way.day_late": ("planned {day}, already late", "planeeritud {day}, juba hilinenud"),
+    "cmp.way.from": ("{item}: {q} from purchase order {n} ({when})", "{item}: {q} ostutellimuselt {n} ({when})"),
+    "cmp.way.order_waits": ("Sales order {order} waits for goods from suppliers. {items}.", "Müügitellimus {order} ootab kaupa tarnijatelt. {items}."),
+    "cmp.way.order_last": (
+        "The last of these goods are planned for {day}.",
+        "Viimane osa sellest kaubast on planeeritud kuupäevaks {day}."),
+    "cmp.way.order_taken": (
+        "The open purchase orders do not have enough for this sales order. Missing: {items}.",
+        "Avatud ostutellimustel ei ole selle müügitellimuse jaoks piisavalt kaupa. Puudu: {items}."),
+    "cmp.way.order_missing": (
+        "No open purchase order has these goods: {items}.",
+        "Seda kaupa ei ole ühelgi avatud ostutellimusel: {items}."),
+    "cmp.way.order_full": (
+        "Sales order {order} does not wait for a supplier. The free stock covers everything that is left to deliver.",
+        "Müügitellimus {order} ei oota tarnijalt kaupa. Kõik, mis on veel lähetada, on laos vabalt olemas."),
+    "cmp.way.order_confirm": (
+        "Sales order {order} does not wait for a supplier. Only its delivery must be confirmed: {n}.",
+        "Müügitellimus {order} ei oota tarnijalt kaupa. Vaja on ainult lähetus kinnitada: {n}."),
+    "cmp.way.order_stopped": (
+        "Sales order {order} is stopped, so it gets no goods. Reason: {why}.",
+        "Müügitellimus {order} seisab ja kaupa ei saa. Põhjus: {why}."),
+    "cmp.way.order_unknown": (
+        "I found no open sales order {order} with stocked goods left to deliver.",
+        "Ma ei leidnud avatud müügitellimust {order}, millel on laokaupa lähetada."),
+
     "cmp.twice.name": ("Did goods leave stock twice or not at all", "Kas kaup läks laost kaks korda või üldse mitte"),
     "cmp.twice.question": (
         "Did any goods leave stock twice? Which invoiced goods have not left stock?",
@@ -232,6 +322,259 @@ TEXTS = {
     "cmp.twice.read_deliveries": ("deliveries", "lähetused"),
     "cmp.twice.read_returns": ("returns from customers", "tagastused klientidelt"),
     "cmp.twice.read_orders": ("open sales orders", "avatud müügitellimused"),
+
+    "cmp.serial.name": ("Where is this serial or batch number", "Kus see seeria- või partiinumber on"),
+    "cmp.serial.question": (
+        "Where is this serial or batch number, who bought it and when did it come in?",
+        "Kus see seeria- või partiinumber on, kes selle ostis ja millal see lattu tuli?"),
+    "cmp.serial.spec.serial": (
+        "Serial or batch number, a part of it is enough. Keep the zeros at the start, for example \"00123\"",
+        "Seeria- või partiinumber, piisab osast. Jäta algusnullid alles, näiteks \"00123\""),
+    "cmp.serial.spec.item": ("Item code", "Artiklikood"),
+    "cmp.serial.spec.days": ("How many days ahead (default 90)", "Mitu päeva ette vaadata (vaikimisi 90)"),
+    "cmp.serial.spec.location": ("Warehouse code", "Lao kood"),
+    "cmp.serial.bad": ("Enter a value as text: {field}.", "Sisesta väärtus tekstina: {field}."),
+    "cmp.serial.one": (
+        "Give one serial or batch number, not a range.",
+        "Anna üks seeria- või partiinumber, mitte vahemik."),
+    "cmp.serial.bad_days": (
+        "Give the number of days as a whole number from 0 to {most}.",
+        "Anna päevade arv täisarvuna 0 kuni {most}."),
+    "cmp.serial.title": ("Serial or batch number {number}", "Seeria- või partiinumber {number}"),
+    "cmp.serial.item": ("Item", "Artikkel"),
+    "cmp.serial.item_name": ("Name", "Nimetus"),
+    "cmp.serial.number": ("Serial or batch number", "Seeria- või partiinumber"),
+    "cmp.serial.what": ("What", "Mis"),
+    "cmp.serial.contact": ("Customer or supplier", "Klient või tarnija"),
+    "cmp.serial.best": ("Best before", "Parim enne"),
+    "cmp.serial.days": ("Days left", "Päevi jäänud"),
+    "cmp.serial.value": ("Value", "Väärtus"),
+    "cmp.serial.state": ("State", "Seis"),
+    "cmp.serial.now": ("In stock now", "Praegu laos"),
+    "cmp.serial.sold": ("Sold, by “Known Serial Numbers”", "Müüdud, registri „Müüdud seadmed“ järgi"),
+    "cmp.serial.waiting": ("{kind}, not confirmed", "{kind}, kinnitamata"),
+    "cmp.serial.pieces": ("quantity {q}", "kogus {q}"),
+    "cmp.serial.in_stock": (
+        "Item {item}, number {number}. In stock by warehouse: {places}.",
+        "Artikkel {item}, number {number}. Laos ladude kaupa: {places}."),
+    "cmp.serial.gone": (
+        "Item {item}, number {number}. It is not in stock.",
+        "Artikkel {item}, number {number}. Laos seda ei ole."),
+    "cmp.serial.found": ("Item {item}, number {number}.", "Artikkel {item}, number {number}."),
+    "cmp.serial.below": (
+        "A quantity below zero means that the goods left this warehouse without coming in with this number. Check the number on the goods receipt.",
+        "Miinuses kogus tähendab, et kaup läks sellest laost välja, aga selle numbriga pole seda sisse tulnud. Kontrolli numbrit laosissetulekul."),
+    "cmp.serial.came": ("Came in: {items}.", "Tuli lattu: {items}."),
+    "cmp.serial.bought": ("Bought by: {items}.", "Ostja: {items}."),
+    "cmp.serial.back": (
+        "It was sold, but it came back or was credited.",
+        "See müüdi, kuid tuli tagasi või krediteeriti."),
+    "cmp.serial.returned": ("Came back: {items}.", "Tagasi tuli: {items}."),
+    "cmp.serial.no_customer": ("I could not read the customer of: {items}.", "Järgmistelt dokumentidelt ei õnnestunud kliendi andmeid lugeda: {items}."),
+    "cmp.serial.left": ("Left stock without a sale: {items}.", "Läks laost välja ilma müügita: {items}."),
+    "cmp.serial.known": (
+        "“Known Serial Numbers” says: sold to {who} on {day}.",
+        "Register „Müüdud seadmed“ ütleb: müüdud {day}, klient {who}."),
+    "cmp.serial.known_undated": (
+        "“Known Serial Numbers” names the customer {who}, without a sales date.",
+        "Registris „Müüdud seadmed“ on klient {who}, müügi kuupäeva pole."),
+    "cmp.serial.known_back": (
+        "It is in stock now, so it may have come back. Please check.",
+        "Praegu on see laos, seega võis see tagasi tulla. Kontrolli üle."),
+    "cmp.serial.warranty": ("Warranty until {day}.", "Garantii kuni {day}."),
+    "cmp.serial.no_document": ("without a document number", "dokumendi numbrita"),
+    "cmp.serial.no_sale": (
+        "The item history shows no sale of this number. A sale can be older than the history.",
+        "Artikli ajaloos selle numbri müüki ei ole. Müük võib olla ajaloost vanem."),
+    "cmp.serial.no_way": (
+        "The item history does not show how it left or who bought it. A sale can be older than the history.",
+        "Artikli ajaloost ei selgu, kuidas see laost läks ega kes selle ostis. Müük võib olla ajaloost vanem."),
+    "cmp.serial.draft": ("Not confirmed yet: {document}.", "Veel kinnitamata: {document}."),
+    "cmp.serial.items": (
+        "The same number is on {n} items: {items}. Give the item code to see only one.",
+        "Sama number on {n} artiklil: {items}. Kui soovid näha ainult üht, anna artiklikood."),
+    "cmp.serial.other_item": (
+        "Number {number} is not on item {item}. It is on: {items}.",
+        "Artiklil {item} numbrit {number} pole. Selle numbriga artiklid: {items}."),
+    "cmp.serial.several": (
+        "{n} numbers contain “{part}”. Which one do you mean?",
+        "Numbreid, milles on „{part}“: {n}. Millist neist mõtled?"),
+    "cmp.serial.not_found": (
+        "I found no serial or batch number that contains “{number}” in the stock of each number or in “Known Serial Numbers”. The item history and the unconfirmed deliveries and goods receipts do not have exactly this number either.",
+        "Ma ei leidnud seeria- ja partiinumbrite kaupa peetavast laoseisust ega registrist „Müüdud seadmed“ ühtegi numbrit, mis sisaldaks „{number}“. Täpselt seda numbrit pole ka artikli ajaloos, kinnitamata lähetustel ega kinnitamata laosissetulekutel."),
+    "cmp.serial.unreadable": (
+        "I did not find the number {number}, but I could not check everything. I could not read: {names}.",
+        "Ma ei leidnud numbrit {number}, kuid kõike ei õnnestunud kontrollida. Lugeda ei saanud: {names}."),
+    "cmp.serial.unread": (
+        "I could not check: {names}. This can change the answer.",
+        "Kontrollida ei õnnestunud: {names}. See võib vastust muuta."),
+    "cmp.serial.cap": (
+        "This number is on {all} documents. I opened {n} of them, sales first. The others are listed without a name.",
+        "See number on {all} dokumendil. Avasin neist {n}, müügid eespool. Teised on loetelus ilma nimeta."),
+    "cmp.serial.read_stock": ("the stock of each serial and batch number", "laoseis seeria- ja partiinumbrite kaupa"),
+    "cmp.serial.read_known": ("the register “Known Serial Numbers”", "register „Müüdud seadmed“"),
+    "cmp.serial.read_drafts_SHVc": ("unconfirmed deliveries", "kinnitamata lähetused"),
+    "cmp.serial.read_drafts_PUVc": ("unconfirmed goods receipts", "kinnitamata laosissetulekud"),
+    "cmp.serial.read_documents": ("some of the documents", "osa dokumentidest"),
+    "cmp.serial.read_places": ("warehouses", "laod"),
+    "cmp.serial.expiring.name": ("Goods that expire soon", "Peagi aeguv kaup"),
+    "cmp.serial.expiring.question": (
+        "Which batches expire soon or have expired?",
+        "Millised partiid aeguvad varsti või on juba aegunud?"),
+    "cmp.serial.expiring.title": (
+        "Goods in stock with a best-before date up to {day}",
+        "Laos olev kaup, mille „parim enne“ kuupäev on hiljemalt {day}"),
+    "cmp.serial.expiring.expired": ("expired", "aegunud"),
+    "cmp.serial.expiring.expiring": ("expires soon", "aegub peagi"),
+    "cmp.serial.expiring.sum_expired": (
+        "Expired and still in stock: {n}, value {value}. {items}.",
+        "Aegunud, aga veel laos: {n}, väärtus {value}. {items}."),
+    "cmp.serial.expiring.sum_expiring": (
+        "Expires by {day}: {n}, value {value}. {items}.",
+        "Aegub hiljemalt {day}: {n}, väärtus {value}. {items}."),
+    "cmp.serial.expiring.no_expired": ("Nothing in stock has expired.", "Laos ei ole aegunud kaupa."),
+    "cmp.serial.expiring.no_expiring": ("Nothing in stock expires by {day}.", "Kuni {day} ei aegu laos midagi."),
+    "cmp.serial.expiring.unpriced": (
+        "Without a cost price, so not in the value: {n}.",
+        "Omahinnata ja seetõttu väärtusest väljas: {n}."),
+    "cmp.serial.expiring.unknown": (
+        "I did not find this code in Books: {field} {code}.",
+        "Booksis sellist koodi ei ole: {field} {code}."),
+    "cmp.serial.expiring.unreadable": (
+        "I cannot answer, because I could not read: {names}. Give an item code to read less.",
+        "Ma ei saa vastata, sest lugeda ei õnnestunud: {names}. Anna artiklikood, siis on lugemist vähem."),
+    "cmp.serial.expiring.basis": (
+        "Only goods with a serial or batch number and a best-before date are here. Goods whose last day is today have not expired yet. The value is the quantity times the cost price of the number.",
+        "Siin on ainult seeria- või partiinumbriga kaup, millel on „parim enne“ kuupäev. Kui see kuupäev on täna, ei ole kaup veel aegunud. Väärtus on kogus korda selle numbri omahind."),
+    "cmp.value.name": ("Stock value against the stock account", "Laoseisu väärtuse ja laokonto võrdlus"),
+    "cmp.value.question": (
+        "Why does the stock value not match the stock account in the balance sheet?",
+        "Miks laoseisu väärtus ei klapi laokonto saldoga bilansis?"),
+    "cmp.value.spec.date": ("Date (default today)", "Kuupäev (vaikimisi täna)"),
+    "cmp.value.spec.sStartDate": (
+        "First date, to compare only the changes of one period",
+        "Alguskuupäev, kui võrrelda ainult ühe perioodi muutusi"),
+    "cmp.value.bad": (
+        "Give the dates as YYYY-MM-DD. The date must not be after today, and the first date must not be after it.",
+        "Sisesta kuupäevad kujul AAAA-KK-PP. Kuupäev ei tohi olla tänasest hilisem ja algus ei tohi olla sellest hilisem."),
+    "cmp.value.title": ("Stock value and the stock account, {day}", "Laoseisu väärtus ja laokonto, {day}"),
+    "cmp.value.title_period": (
+        "Changes in the stock value and the stock account, {start} – {end}",
+        "Laoseisu väärtuse ja laokonto muutused, {start} – {end}"),
+    "cmp.value.text": ("Item or text", "Artikkel või tekst"),
+    "cmp.value.stock": ("In stock", "Laos"),
+    "cmp.value.account": ("On the account", "Kontol"),
+    "cmp.value.difference": ("Difference", "Vahe"),
+    "cmp.value.cause": ("Cause", "Põhjus"),
+    "cmp.value.do": ("What to do", "Mida teha"),
+    "cmp.value.journal": ("Journal entry", "Käsitsi tehtud kanne"),
+    "cmp.value.documents": ("Documents: {n}", "Dokumente: {n}"),
+    "cmp.value.sum": (
+        "On {day} the stock value by the item history is {stock}. The stock account ({codes}) shows {account}. The difference is {difference}.",
+        "Seisuga {day} on laoseisu väärtus artikli ajaloo järgi {stock}. Laokontol ({codes}) on {account}. Vahe on {difference}."),
+    "cmp.value.sum_period": (
+        "From {start} to {day} the stock value changed by {stock}. The stock account ({codes}) changed by {account}. The difference is {difference}.",
+        "Perioodil {start} – {day} muutus laoseisu väärtus {stock} võrra. Laokonto ({codes}) saldo muutus {account} võrra. Vahe on {difference}."),
+    "cmp.value.cut": (
+        "This is not the whole difference. I could not read all the older documents and entries, so I compared only from {day}. I did not examine the difference from before that day. To look further back, give a shorter period with a first and a last date.",
+        "See ei ole kogu vahe. Kõiki vanemaid dokumente ja kandeid ei õnnestunud lugeda, seepärast võrdlesin ainult alates {day}. Varasemat vahet ma ei uurinud. Varasema aja vaatamiseks anna lühem periood alguse ja lõpuga."),
+    "cmp.value.before": ("I did not examine the difference from before {day}.", "Enne {day} tekkinud vahet ma ei uurinud."),
+    "cmp.value.no_sheet": (
+        "I could not read the balance sheet, so the figure of the account is the sum of its entries. The balance sheet can show another figure.",
+        "Bilanssi ei õnnestunud lugeda, seepärast on konto summa arvutatud kannetest. Bilansis võib olla teine summa."),
+    "cmp.value.off_sheet": (
+        "The balance sheet does not show the account {codes}. Its figure here is the sum of its entries.",
+        "Bilansis pole kontot {codes}. Selle summa on siin arvutatud kannetest."),
+    "cmp.value.opening": (
+        "Opening balance without documents: {stock} in stock and {account} on the account, difference {difference}. {do}",
+        "Dokumentideta algsaldo: laos {stock} ja kontol {account}, vahe {difference}. {do}"),
+    "cmp.value.group": ("{cause}: {detail}. Difference {sum}. {do}", "{cause}: {detail}. Vahe {sum}. {do}"),
+    "cmp.value.months": (
+        "The biggest differences from documents, by month: {months}.",
+        "Dokumentide suurimad vahed kuude kaupa: {months}."),
+    "cmp.value.same": ("Documents with the same amount in stock and on the account: {n}.", "Dokumente, mille summa on laos ja kontol sama: {n}."),
+    "cmp.value.equal": ("I found no document with a difference.", "Ma ei leidnud ühtegi dokumenti, mille summad erinevad."),
+    "cmp.value.list": ("The report “Stock List” can show another value than the item history. {parts}", "Aruanne „Laoseis“ võib näidata teist väärtust kui artikli ajalugu. {parts}"),
+    "cmp.value.list_closed": ("It leaves out closed items, here {amount}.", "Suletud artikleid seal ei ole. Nende väärtus on {amount}."),
+    "cmp.value.list_part": ("I checked only the {n} items with the biggest value.", "Vaatasin ainult {n} suurima väärtusega artiklit."),
+    "cmp.value.list_below": (
+        "Items with a quantity below zero: {n}. The report values them in its own way.",
+        "Miinuses artikleid: {n}. Nende väärtuse arvutab aruanne teisiti."),
+    "cmp.value.rule": (
+        "Difference = stock minus account. Do not delete or unconfirm stock documents to correct it. The report “Transaction Checking” also compares documents with their entries.",
+        "Vahe = ladu miinus konto. Ära kustuta laodokumente ega võta neilt kinnitust maha, et vahet parandada. Dokumente ja nende kandeid võrdleb ka aruanne „Kannete kontroll“."),
+    "cmp.value.unreadable": (
+        "I cannot compare, because I could not read: {names}.",
+        "Ma ei saa võrrelda, sest lugeda ei õnnestunud: {names}."),
+    "cmp.value.shorter": ("Give a shorter period with a first and a last date.", "Anna lühem periood alguse ja lõpuga."),
+    "cmp.value.unread": (
+        "I could not check: {names}. This can change the answer.",
+        "Kontrollida ei õnnestunud: {names}. See võib vastust muuta."),
+    "cmp.value.no_account": (
+        "No stock account is set in the setting “Account Usage Stock”, on a warehouse or on an item group. I have nothing to compare the stock with.",
+        "Laokontot pole seadistuses „Lausendamine, ladu“, laokaardil ega artikliklassil. Mul pole laoseisu millegagi võrrelda."),
+    "cmp.value.read_accounts": ("the setting “Account Usage Stock”", "seadistus „Lausendamine, ladu“"),
+    "cmp.value.read_warehouses": ("the stock accounts of the warehouses", "ladude laokontod"),
+    "cmp.value.read_groups": ("the stock accounts of the item groups", "artikliklasside laokontod"),
+    "cmp.value.read_costs": ("the setting “Cost Accounting”", "seadistus „Kuluarvestus“"),
+    "cmp.value.read_years": ("the fiscal years", "arvestusaastad"),
+    "cmp.value.read_entries": ("ledger entries", "finantskanded"),
+    "cmp.value.read_openings": ("opening balances", "algsaldod"),
+    "cmp.value.cause.opening": ("Opening balance without documents", "Dokumentideta algsaldo"),
+    "cmp.value.do.opening": (
+        "Ask your accountant to compare the opening stock with the opening balance of the account.",
+        "Palu raamatupidajal võrrelda lao algseisu konto algsaldoga."),
+    "cmp.value.cause.no_entry": ("The document has no ledger entry", "Dokumendil pole finantskannet"),
+    "cmp.value.do.no_entry": (
+        "The entry was deleted or never made. With your accountant, make it with the maintenance “Create N/L Transactions”.",
+        "Kanne on kustutatud või jäi tegemata. Koosta see koos raamatupidajaga hooldusega „Koosta pearaamatu kanded“."),
+    "cmp.value.cause.setting": (
+        "No ledger entry: the setting “Sub Systems” makes none for this document",
+        "Finantskannet pole: seadistus „Allsüsteemid“ seda sellele dokumendile ei tee"),
+    "cmp.value.do.setting": (
+        "Check the tick and the start date in the setting “Sub Systems” with your accountant.",
+        "Vaata koos raamatupidajaga üle märge ja alguskuupäev seadistuses „Allsüsteemid“."),
+    "cmp.value.cause.other_account": ("The entry does not use the stock account", "Kandes pole laokontot"),
+    "cmp.value.do.other_account": (
+        "Open the entry and check its accounts. An account was changed, or the cost was not posted.",
+        "Ava kanne ja kontrolli kontosid. Kontot on muudetud või jäi kulu kandmata."),
+    "cmp.value.cause.amount": ("The entry has another amount", "Kande summa on teine"),
+    "cmp.value.do.amount": (
+        "Compare the cost on the document with its entry. The entry was changed, or the cost was calculated again later.",
+        "Võrdle dokumendi kulu selle kandega. Kannet on muudetud või arvutati kulu hiljem ümber."),
+    "cmp.value.cause.no_stock": ("The entry is on the stock account, but stock did not change", "Kanne on laokontol, aga laoseis ei muutunud"),
+    "cmp.value.do.no_stock": (
+        "Open the document. Check if it is confirmed and why it did not change stock.",
+        "Ava dokument. Kontrolli, kas see on kinnitatud ja miks see laoseisu ei muutnud."),
+    "cmp.value.cause.date": ("The document and its entry have different dates", "Dokumendil ja kandel on erinev kuupäev"),
+    "cmp.value.do.date": (
+        "Compare the two dates. The difference goes away when both dates are inside the period.",
+        "Võrdle kuupäevi. Vahe kaob, kui mõlemad kuupäevad on perioodi sees."),
+    "cmp.value.cause.manual": ("An entry was made on the stock account by hand", "Laokontole on tehtud käsitsi kanne"),
+    "cmp.value.do.manual": (
+        "Ask your accountant why the entry uses the stock account.",
+        "Küsi raamatupidajalt, miks see kanne on laokontol."),
+    "cmp.value.cause.other": ("A document that does not change stock uses the stock account", "Laokontot kasutab dokument, mis laoseisu ei muuda"),
+    "cmp.value.do.other": (
+        "Open the document and check the account on its rows.",
+        "Ava dokument ja kontrolli kontot selle ridadel."),
+    "cmp.value.stock_document": ("Other stock document", "Muu laodokument"),
+    "cmp.value.cause.unknown": ("A stock document whose ledger entry I cannot identify", "Laodokument, mille finantskannet ma ei suuda tuvastada"),
+    "cmp.value.do.unknown": ("Open the document and look for its entry.", "Ava dokument ja otsi üles selle kanne."),
+    "cmp.value.cause.unchecked": (
+        "I could not check whether the document or its entry has an earlier date",
+        "Ma ei saanud kontrollida, kas dokumendil või selle kandel on varasem kuupäev"),
+    "cmp.value.do.unchecked": (
+        "Open the document and compare its date with the date of its entry.",
+        "Ava dokument ja võrdle selle kuupäeva kande kuupäevaga."),
+    "cmp.value.cause.on_invoice": (
+        "Delivered and invoiced at different times",
+        "Lähetus ja arve on tehtud eri ajal"),
+    "cmp.value.do.on_invoice": (
+        "By your setting “Cost Accounting” the invoice posts the cost, not the delivery. Check deliveries without an invoice.",
+        "Seadistuse „Kuluarvestus“ järgi kannab kulu arve, mitte lähetus. Vaata üle lähetused, millel pole arvet."),
+    "cmp.value.cause.rounding": ("Rounding, up to 0.05 on a document", "Ümardamine, dokumendil kuni 0,05"),
+    "cmp.value.do.rounding": ("Nothing.", "Midagi pole vaja teha."),
 
     "cmp.confirm.name": ("Why can't this stock document be confirmed", "Miks seda laodokumenti ei saa kinnitada"),
     "cmp.confirm.question": ("Why can't I confirm delivery 176? What date can I use to confirm it?",

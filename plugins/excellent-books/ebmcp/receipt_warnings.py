@@ -121,6 +121,20 @@ def same_delivery(session, supplier, location, day, rows):
     return []
 
 
+@_never_stops_the_plan
+def open_orders(session, supplier, rows):
+    """A receipt without a purchase order, though this supplier has one open for the same goods. One read, the newest first.
+    Left is counted as the receipt itself counts it (Shipd1): goods on an unconfirmed receipt are not received again."""
+    codes = {r["code"] for r in rows}
+    found = [order[0]["SerNr"] for order in _optional(
+        session, "POVc", "VECode SerNr OKFlag Closed Invalid", lines="ArtCode Quant Shipd1", period=f"{supplier}:{supplier}",
+        filters={"filter.Closed": "0"}, record_cap=1000) or []
+        if order[0].get("VECode") == supplier and order[0].get("OKFlag") == "1" and order[0].get("Closed") != "1"
+        and order[0].get("Invalid") != "1"
+        and any(r.get("ArtCode") in codes and _number(r.get("Quant")) > _number(r.get("Shipd1")) for r in order)]
+    return [message("receipt_open_order", codes=sorted(found, key=int, reverse=True))] if found else []
+
+
 def over_order(order, over):
     """over: (item, left, now) for each order row that gets more than is left."""
     return [message("receipt_over", number=order.number, items=[

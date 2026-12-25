@@ -703,6 +703,7 @@ class Session:
         # The connector alone can schedule field-list retries in its shared ERP turn.
         self.schedule_field_retry: Optional[Callable[..., None]] = None
         self._in_login = False          # True while login() resolves the user code
+        self.read_lately = {}           # comparisons.ready_answer: when each register was last read
         # (method, url) -> None, raising NotSent: the connector's live check of its write switch,
         # connection and consent, right before every protected dispatch (Astra review of slice 2,
         # MUST 2). The server sets it; a session made elsewhere has none.

@@ -18,9 +18,13 @@ GROUPS = {
               "buy": "open-orders-against-stock", "unsold": "stock-without-sales",
               "documents": "unconfirmed-stock-documents", "confirm": "confirm-check", "twice": "stock-twice",
               "settings": "stock-settings",
+              "serial": "serial-number", "expiring": "batches-expiring",
               "below_cost": "prices-below-cost"},
-    "purchases": {"pay": None, "einvoices": "e-invoices-not-entered", "payments": "invoices-on-unconfirmed-payments"},
-    "books": {"trial": None, "ledger": "ledger-against-account", "after_vat": "late-entries",
+    "purchases": {"arrive": "goods-on-the-way", "arrive_order": "goods-on-the-way",
+                  "pay": None, "einvoices": "e-invoices-not-entered",
+                  "payments": "invoices-on-unconfirmed-payments"},
+    "books": {"trial": None, "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
+              "after_vat": "late-entries",
               "accruals": "accruals-due", "locked": "invoice-change-check", "year": "new-year-check"},
     "cards": {"items": "card-gaps", "contacts": "card-gaps"},
     "files": {"excel": None, "pdf": None},
@@ -67,8 +71,14 @@ TEXTS = {
     "ask.confirm": ("Why can't I confirm delivery 176?", "Miks ma ei saa lähetust 176 kinnitada?"),
     "ask.twice": ("Did any goods leave stock twice?", "Kas mõni kaup arvestati laost maha kaks korda?"),
     "ask.settings": ("What do our stock settings do?", "Mida meie laoseadistused teevad?"),
+    "ask.serial": (
+        "Where is serial number 1122577 and who bought it?", "Kus on seerianumber 1122577 ja kes selle ostis?"),
+    "ask.expiring": ("Which batches expire soon?", "Millised partiid aeguvad varsti?"),
     "ask.below_cost": ("Which items have a price below cost?", "Milliste artiklite hind on alla omahinna?"),
     "ask.group.purchases": ("Purchases and payments", "Ostud ja tasumine"),
+    "ask.arrive": ("What is late from suppliers and what arrives this week?",
+                   "Mis on tarnijatel hilinenud ja mis kaup saabub sel nädalal?"),
+    "ask.arrive_order": ("When do the goods for sales order 363 arrive?", "Millal saabub müügitellimuse 363 kaup?"),
     "ask.pay": ("Which purchase invoices are due next week?", "Milliste ostuarvete tähtaeg on järgmisel nädalal?"),
     "ask.einvoices": (
         "Which received e-invoices are not purchase invoices yet?", "Millistest saabunud e-arvetest pole veel ostuarvet tehtud?"),
@@ -79,6 +89,8 @@ TEXTS = {
     "ask.trial": ("Show the trial balance for last month.", "Näita eelmise kuu saldoaruannet."),
     "ask.ledger": (
         "Why does the sales ledger not match its account?", "Miks müügireskontro ei klapi konto saldoga?"),
+    "ask.stock_value": (
+        "Why does the stock value not match the stock account?", "Miks laoseisu väärtus ei klapi laokontoga?"),
     "ask.after_vat": (
         "What was entered in November after we filed the VAT return?",
         "Mida sisestati novembrisse pärast käibedeklaratsiooni esitamist?"),

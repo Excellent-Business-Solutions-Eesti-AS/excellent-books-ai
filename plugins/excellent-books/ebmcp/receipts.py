@@ -1325,6 +1325,8 @@ def plan(session, store: approval.PlanStore, vendor: str | None, location: str, 
 
     if not order and not supplier_invoice_nr:
         warnings += receipt_warnings.same_delivery(session, vendor_match["code"], _clean(location), trans_date, resolved)
+    if not order:
+        warnings += receipt_warnings.open_orders(session, vendor_match["code"], resolved)
     warnings += receipt_warnings.prices(session, supplier, cards, resolved, order, given,
                                         cost_read="InPrice" in item_fields)
     warnings += receipt_warnings.future(settings(), trans_date, warnings)

@@ -10,9 +10,11 @@ from itertools import islice
 from . import (control, dates, erp, ledger_check, page_texts, privacy, records, register_fields, remote_catalog,
                reports, year_check)
 from .comparison_texts import amount_text, plural, say
+from . import serial_numbers
 from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today, incoming_einvoices, invoice_change,
-               late_entries, month_overview, order_status, quotations, stock_answers, stock_settings, stock_twice,
+               late_entries, month_overview, order_status, quotations, stock_answers, stock_ledger, stock_settings, stock_twice,
                unconfirmed_payments)
+from . import goods_way
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -22,9 +24,13 @@ CONFIRM = "MCP/confirm-check"
 DELIVER = "MCP/deliver-today"
 STOCK_TWICE = "MCP/stock-twice"
 SETTINGS = "MCP/stock-settings"
+STOCK_LEDGER = "MCP/stock-against-ledger"
 _CLOSE = {LATE: late_entries, ACCRUALS: accruals, CARD_GAPS: card_gaps, INVOICE_CHANGE: invoice_change,
           CONFIRM: confirm_check, contracts_due.ID: contracts_due, DELIVER: deliver_today,
-          STOCK_TWICE: stock_twice, SETTINGS: stock_settings}
+          STOCK_TWICE: stock_twice, SETTINGS: stock_settings, STOCK_LEDGER: stock_ledger}
+_CLOSE |= {serial_numbers.ID: serial_numbers.NUMBER, serial_numbers.EXPIRING: serial_numbers.EXPIRES}
+GOODS_WAY = "MCP/goods-on-the-way"
+_CLOSE[GOODS_WAY] = goods_way
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -49,6 +55,9 @@ LIMIT = 250_000
 LIMIT_WITH_LINES = 60_000
 LINE_LIMIT = 150_000
 PAGE_WITH_LINES = 1_000
+FEW_CARDS = 3             # more: one page of the register first, it is all of it for most companies (5,000 cards in 0.6 s)
+EXACT_CARDS = 200           # one short read each (0.07 s); above this a pass over the whole register is faster
+_ODD_CODE = re.compile(r"""[:,&<>"'\t\r\n]|^\s|\s$""")
 _PERIOD = {"sStartDate": {"type": "date", "required": True, "label": "Start date / Alguskuupäev"},
            "sEndDate": {"type": "date", "required": True, "label": "End date / Lõppkuupäev"}}
 
@@ -143,6 +152,10 @@ ENTRIES = {
                    r".*(\bshort(ages?)?\b|\b(cannot|can't) (be )?(deliver|fulfil)|\bnot (deliverable|fulfil)|\bundeliverable|"
                    r"\b(purchase|stock) requirement|\bwhat (to|must we|should we|do we need to) (buy|purchase)|"
                    r"\borders? (against|vs|versus) stock|\b(insufficient|not enough|without enough) stock\b|(?=.*\bsales orders?\b)(?=.*\bpurchase orders?\b).*\bstock\b|"
+                   r"\b(enough|sufficient|have (we |the |any )*|availab\w+|cover\w*)\b[^.?]*\bstock\b|"
+                   r"\bstock\b[^.?]*\b(enough|sufficient|availab\w+|need(ed|s)?|required|cover\w*|to (buy|purchase))\b|"
+                   r"\b(items?|products?|goods|what|which)\b[^.?]*\b(to (buy|purchase)|needs? to (be )?(order|purchas|buy|bought)\w*)|"
+                   r"\b(piisa\w*|jätku\w*)|\bmida\b.*\btelli(ma|da)\b|"
                    r"tellimus\w* ja laoseis|puudu|ei saa\b.*(täit|tarni)|ei piisa|\bmida\b.*\bosta)",
                    {"f1": {"type": "string", "label": "Item code / Artikli kood"},
                     "per_warehouse": {"type": "boolean", "label": "By warehouse (default no) / "
@@ -239,7 +252,7 @@ def matches(rid, question, keywords):
     if rid in _WAITING:
         return _WAITING[rid].matches(question, keywords)
     if rid == ORDER_STATUS:
-        if any(_CLOSE[other].matches(question, keywords) for other in (CONFIRM, INVOICE_CHANGE, DELIVER)):
+        if any(_CLOSE[other].matches(question, keywords) for other in (CONFIRM, INVOICE_CHANGE, DELIVER, GOODS_WAY)):
             return False
         text = f"{question or ''} {keywords or ''}".casefold()
         if matches(ORDERS, question, keywords) or re.search(
@@ -607,6 +620,91 @@ def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_
     return privacy.mask_private_keys(page["records"])[0]
 
 
+_READY_SECONDS = 600
+_READY = {
+    ("ORVc", "ItemStatusVc"): f"Orders and stock together have ready answers for all orders at once, one run_report call each: "
+                              f"{ORDERS} (what is short, what to buy) and {DELIVER} (what can go out today).",
+    ("ORVc", "IVVc"): f"run_report {ORDER_STATUS} says for one order or all open ones what is delivered, invoiced and stuck, and why.",
+    ("ORVc", "SHVc"): f"run_report {ORDER_STATUS} says for one order or all open ones what is delivered, invoiced and stuck, and why.",
+}
+# The blind test of 2026-12-25: this answer lists items, and the AI looked for the orders and the arrival dates in 14 more calls.
+AFTER = {ORDERS: f"These rows are items. One row for each open order, with what can go out today and what is missing: "
+                 f"run_report {DELIVER}. When the missing goods arrive, and who waits: run_report {GOODS_WAY}."}
+
+
+def ready_answer(session, register, now):
+    """After two registers that belong together, name the answer that reads both. Four customers' AIs read orders and
+    stock record by record, 14 calls a question (usage log, 2026-12-25). Once in ten minutes."""
+    seen = getattr(session, "read_lately", None)
+    if seen is None:
+        return ""
+    seen[register] = now
+    for pair, text in _READY.items():
+        if (register in pair and all(now - seen.get(reg, -_READY_SECONDS) < _READY_SECONDS for reg in pair)
+                and now - seen.get(text, -_READY_SECONDS) >= _READY_SECONDS):
+            seen[text] = now
+            return text
+    return ""
+
+
+class _TooMany(Exception):
+    """One code has more records than one page holds."""
+
+
+def _cards(reader, reg, fields, codes, language, advice="", filters=None):
+    """The records of these codes only. A company can have 275,000 item cards and open orders for 40 of them."""
+    try:
+        rows = _needed(reader, reg, fields, codes, filters or {})
+    except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
+        raise
+    except _TooMany as exc:
+        return _incomplete(reg, 0, str(exc), language)
+    except (OSError, erp.HTTPException, erp.ErpError) as exc:
+        return _incomplete(reg, 0, None, language, slow=isinstance(getattr(exc, "reason", exc), TimeoutError),
+                           pages=reader.pages, advice=advice)
+    return _incomplete(reg, 0, None, language, slow=True, pages=reader.pages, advice=advice) if rows is None else rows
+
+
+def _needed(reader, reg, fields, codes, filters):
+    """None: the time ran out. A few codes are asked for one by one. For more, one page comes first: it is the
+    whole register for most companies."""
+    wanted = {code.casefold(): code for code in codes if code}
+    if not wanted:
+        return []
+
+    def page(span=None):
+        reply = reader.rest_get("/" + reg, sort="Code", fields=",".join(fields), limit=records.READ_CAP + 1,
+                                timeout=records.TIMEOUT, **filters, **({"range": span} if span else {}))
+        return privacy.mask_private_keys(records.list_records(reply.body, reg))[0], getattr(reply, "seconds", 0) or 0
+
+    plain = not any(map(_ODD_CODE.search, wanted))
+    rows, seconds = ([], 0) if plain and len(wanted) <= FEW_CARDS else page()
+    if plain and (len(wanted) <= FEW_CARDS or len(rows) > records.READ_CAP and len(wanted) <= EXACT_CARDS):
+        rows = []
+        for code in sorted(wanted.values()):
+            if reader.remaining() <= 0:
+                return None
+            rows += page(f"{code}:{code}")[0]
+            if len(rows) > records.READ_CAP and sum(r.get("Code", "").casefold() == code.casefold() for r in rows) > records.READ_CAP:
+                raise _TooMany(code)
+        return [r for r in rows if r.get("Code", "").casefold() in wanted]
+    kept = []
+    while len(rows) > records.READ_CAP:
+        # A code with a colon or a comma cannot start a range: go back to the last one that can.
+        last = next((r["Code"] for r in reversed(rows) if r.get("Code") and not _ODD_CODE.search(r["Code"])), "")
+        if not last or last == rows[0].get("Code"):
+            raise _TooMany(rows[-1].get("Code", ""))
+        if reader.remaining() <= seconds:
+            return None
+        # The next page starts at the last code again and reads all its records.
+        start = next(i for i, r in enumerate(rows) if r.get("Code") == last)
+        kept += [r for r in rows[:start] if r.get("Code", "").casefold() in wanted]
+        rows, seconds = page(last + ":")
+    if reader.remaining() <= 0:
+        return None
+    return kept + [r for r in rows if r.get("Code", "").casefold() in wanted]
+
+
 def _valuation(stock, session, reader, *, exact=False):
     """{item code: [quantity, value]}. The register decides what is in stock; this only adds the value."""
     result = reports.run(stock, session, {"flags[18]": 1}, raw=True, timeout=min(60, reader.remaining()))
@@ -710,7 +808,7 @@ def _month_rows(rid, spec):
 
 def resolve_columns(rid, spec, language, select, where, sums, group_by):
     """Resolve English aliases once for both the answer and its workbook. Month codes are literal."""
-    if not (select or where or sums or group_by) or (language == "en" and "," not in (group_by or "")):
+    if not (select or where or sums or group_by):
         return select, where, sums, group_by
     split = "order" in spec if rid == ORDER_STATUS else rid == ORDERS and _per_warehouse(spec)
     options = dict(split=split, monthly=_month_rows(rid, spec), previous=rid in _MONTHLY_BY and _previous(spec))
@@ -721,7 +819,11 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
     if rid == PAYMENTS:
         options["split"] = spec.get("side") == "suppliers"
     printed = _headings(rid, language, **options)
-    aliases = {en: local for en, local in zip(_headings(rid, "en", **options), printed) if en not in printed}
+    english = _headings(rid, "en", **options)
+    aliases = {en: local for en, local in zip(english, printed) if en not in printed}
+    for asked, ours in (("Item", "Item code"), ("Item code", "Item")):       # the AI takes the name from another answer
+        if ours in english and asked not in english and asked not in printed:
+            aliases[asked] = printed[english.index(ours)]
 
     def column(name):
         return aliases.get(name, name)
@@ -862,6 +964,8 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
         data = {}
         if stock and reader.remaining() > 0:
             data["values"] = _valuation(stock, session, reader)
+        if rid == ORDERS:                      # the orders first: they name the items to read
+            sources.sort(key=lambda source: source[0] in ("INVc", "ItemStatusVc"))
         for reg, head, lines in sources:
             if rid == ORDER_STATUS:
                 if sums:
@@ -871,6 +975,9 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
                     filters["filter.CustCode"] = spec["customer"].strip()
                 rows = _read(reader, rid, reg, head, lines, spec, language,
                              period=str(spec.get("order", 1)).strip(), filters=filters)
+            elif rid == ORDERS and reg in ("INVc", "ItemStatusVc") and not _code(spec):
+                rows = _cards(reader, reg, head, {r.get("ArtCode", "") for order in data["ORVc"] for r in order},
+                              language, _in_time(rid, spec, language), _filter(reg, spec))
             else:
                 rows = _read(reader, rid, reg, head, lines, spec, language)
             if isinstance(rows, dict):

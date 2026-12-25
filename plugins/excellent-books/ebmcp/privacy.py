@@ -475,7 +475,7 @@ PEOPLE_REPORTS = frozenset({
     "Exp/personnel-payment-journal", "Exp/periodic-personnel-statement",
     "Exp/periodic-personnel-statement-unpaid-expenses", "Courses/test-results", "BA/sms-status",
     "TC/inspect-hansa-log", "SY/user-activities", "SY/mail-list", "Courses/participant-list",
-    "Timekeeper/hours-worked-analysis",
+    "Timekeeper/hours-worked-analysis", "MCP/serial-number",      # who bought this machine: often a private person
 })
 # A filled one of these in any row or document of any other result names a person. Register rows
 # only in practice: a report's columns are labels in the API user's language, so reports are

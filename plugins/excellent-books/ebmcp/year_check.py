@@ -92,7 +92,7 @@ def _active(rows, day, start="StartDate", end="EndDate"):
 
 
 def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, optional=False, existing=None,
-          lines="", record_cap=None, filters=None, first=None, known_only=False):
+          lines="", record_cap=None, filters=None, first=None, known_only=False, codes=None):
     from . import comparisons as cmp
 
     names = fields.split() + lines.split()
@@ -121,6 +121,9 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
     if first:       # one page is enough: the caller sees by the count that there is more
         reply = reader.rest_get("/" + reg, sort=names[0], range=period, fields=",".join(names), limit=first, timeout=1)
         return records.list_records(reply.body, reg) if reader.remaining() > 0 else None
+    if codes is not None:
+        rows = cmp._cards(reader, reg, names, codes, language, filters=filters)
+        return rows if isinstance(rows, list) else None
     rows = existing if existing is not None else cmp._read(
         reader, cmp.YEAR, reg, fields.split(), lines.split(), spec, language, period=period, record_cap=record_cap,
         filters=filters)
@@ -145,7 +148,7 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
 
 
 def _optional(session, reg, fields, existing=None, **more):
-    """One second for one line: a slow server loses the line, never the plan. At most three per plan, and up to four
+    """One second for one line: a slow server loses the line, never the plan. At most three per plan, and up to five
     more for a goods receipt."""
     from . import comparisons as cmp
 

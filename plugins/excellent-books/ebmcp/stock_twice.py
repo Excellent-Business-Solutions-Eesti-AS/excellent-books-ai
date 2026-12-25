@@ -120,8 +120,8 @@ def run(reader, spec, language, hr_gate, today):
     start, end = _period(spec, today)
     title, unread = text("title", start=_show(start.isoformat()), end=_show(end.isoformat())), []
 
-    def read(name, register, fields, period=None, lines="", filters={}):
-        rows = _read(reader, register, fields, {}, language, hr_gate, period, lines=lines, filters=filters)
+    def read(name, register, fields, period=None, lines="", filters={}, codes=None):
+        rows = _read(reader, register, fields, {}, language, hr_gate, period, lines=lines, filters=filters, codes=codes)
         if rows is None and name not in unread:
             unread.append(name)
         return rows
@@ -145,7 +145,7 @@ def run(reader, spec, language, hr_gate, today):
     # A later credit note takes an invoice of the period off, so invoices are read up to today.
     invoices = read("invoices", "IVVc", _INVOICE, f"{start.isoformat()}:{last}", "stp ArtCode Quant OrdNr OrdRow")
     took = movements("IVVc", "TransDate", f"{wide}:{last}")
-    cards = read("items", "INVc", "Code ItemType")
+    cards = read("items", "INVc", "Code ItemType", codes={r.get("ArtCode", "") for rows in invoices or [] for r in rows})
     if unread:
         return title, [], [text("unreadable", names=names())]
 

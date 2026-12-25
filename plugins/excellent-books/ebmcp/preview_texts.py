@@ -891,6 +891,9 @@ _MESSAGES = {
     "receipt_over_item": (
         "{code} ({left} left, {now} here)",
         "{code} (saada {left}, siin {now})"),
+    "receipt_open_order": (
+        "This supplier has open purchase orders for the same goods: {codes}. To take the goods in against one of them, plan this receipt again with its number. Without it, the order stays open.",
+        "Sellel tarnijal on sama kauba kohta avatud ostutellimusi: {codes}. Kui kaup tuli mõne neist järgi, koostage laosissetulek uuesti selle ostutellimuse numbriga. Muidu jääb ostutellimus avatuks."),
     "receipt_same": (
         "Goods receipt {number} of {day} from this supplier has the same items and quantities. Is this the same delivery?",
         "Selle tarnija laosissetulekul {number} ({day}) on samad artiklid ja kogused. Kas see on sama tarne?"),

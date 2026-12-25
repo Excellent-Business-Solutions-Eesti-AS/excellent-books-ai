@@ -120,31 +120,20 @@ def _share(orders, free, own):
         o["answer"] = "full" if full else "part" if some else "unchecked" if o["unchecked"] else "none"
 
 
-def run(reader, spec, language, hr_gate, today):
-    text = partial(_text, language)
-    title, unread = text("name"), []
-
-    def read(name, register, fields, period=None, lines="", filters={}):      # {}: no filter of the other answers
-        rows = _read(reader, register, fields, {}, language, hr_gate, period, lines=lines, filters=filters)
-        if rows is None:
-            unread.append(text(name) if name.startswith("read_") else say(language, "cmp.confirm.check_" + name))
-        return rows
-
-    def shown(quantity):
-        return decimal_sign(language, stock_answers._number(quantity))
-
-    def count(numbers):
-        return str(len(numbers)) + (f" ({', '.join(numbers)})" if 0 < len(numbers) <= _NAMED else "")
-
+def shared(read, today, direct=None):
+    """All open orders, each with the goods it still needs and its part of the free stock. None = a main read failed.
+    One sharing for every answer that asks who gets the goods. read(name, register, fields, ...) names what it could not read.
+    direct: Counter of {(order, item): quantity} that a supplier sends straight to the customer. It needs no stock."""
     lines = read("read_orders", "ORVc", _ORDER, "1", _ORDER_ROWS, {"filter.Closed": "0"})
     if lines == []:
-        return title, [], [text("no_orders")]
+        return dict(orders=[])
     waiting = read("read_deliveries", "SHVc", "OKFlag SerNr OrderNr Location Invalid", "0", "ArtCode Ship Location")
-    cards = read("items", "INVc", "Code ItemType SerNrf")
-    status = read("stock", "ItemStatusVc", "Code Location Instock")
+    wanted = {r.get("ArtCode", "") for rows in lines or [] for r in rows}
+    cards = read("items", "INVc", "Code ItemType SerNrf", codes=wanted)
+    status = read("stock", "ItemStatusVc", "Code Location Instock", codes=wanted)
     blocks = read("settings", "MainStockBlock", "MainStock Chronology ChronologyPerItem")
-    if unread:
-        return title, [], [text("unreadable", names=", ".join(unread))]
+    if None in (lines, waiting, cards, status, blocks):
+        return None
 
     rule = (blocks or [{}])[0]
     main, items = rule.get("MainStock", ""), {r.get("Code", "").upper(): r for r in cards}
@@ -162,6 +151,7 @@ def run(reader, spec, language, hr_gate, today):
     dated = None
     if any(r.get(f) for rows in lines for r in rows for f in ("PlanShipDate", "PlanShipRow", "PlanShipRowDate")):
         dated = any(_on(r, "FieldType") for r in read("read_plans", "PlanDeliveryBlock", "FieldType") or [])
+    # Two filtered reads of all contacts take 0.3 s; one read per customer takes 0.1 s each.
     stops = {r["Code"]: reason for reason, field in (("hold", "OnHoldFlag"), ("closed", "blockedFlag"))
              for r in read("contact", "CUVc", "Code " + field, filters={"filter." + field: "1"}) or [] if r.get("Code")}
     orders = [o for rows in lines if (o := _order(rows, items, main, stops, dated, today))]
@@ -176,7 +166,39 @@ def run(reader, spec, language, hr_gate, today):
             stock[key] -= q
     free = Counter({key: max(Decimal(0), q) for key, q in stock.items()})
     before = free.copy()
+    for o in orders:
+        o["direct"] = Counter()
+        for r in sorted(o["goods"], key=lambda r: free[r["key"]]) if direct and not o["stop"] else ():     # least stock first
+            code = r["key"][0]
+            if (q := min(r["left"], direct[o["n"], code] - o["direct"][code])) > 0:
+                o["direct"][code] += q
+                r["left"] -= q
     _share(orders, free, own)
+    return dict(orders=orders, items=items, main=main, rule=rule, before=before, deliveries=deliveries)
+
+
+def run(reader, spec, language, hr_gate, today):
+    text = partial(_text, language)
+    title, unread = text("name"), []
+
+    def read(name, register, fields, period=None, lines="", filters={}, codes=None):      # {}: no filter of the other answers
+        rows = _read(reader, register, fields, {}, language, hr_gate, period, lines=lines, filters=filters, codes=codes)
+        if rows is None:
+            unread.append(text(name) if name.startswith("read_") else say(language, "cmp.confirm.check_" + name))
+        return rows
+
+    def shown(quantity):
+        return decimal_sign(language, stock_answers._number(quantity))
+
+    def count(numbers):
+        return str(len(numbers)) + (f" ({', '.join(numbers)})" if 0 < len(numbers) <= _NAMED else "")
+
+    found = shared(read, today)
+    if not found:
+        return title, [], [text("unreadable", names=", ".join(unread))]
+    if not found["orders"]:
+        return title, [], [text("no_orders"), *([text("unread", names=", ".join(unread))] if unread else [])]
+    orders, items, main, rule, before, deliveries = (found[k] for k in ("orders", "items", "main", "rule", "before", "deliveries"))
 
     item, customer = (spec.get(k, "").strip().casefold() for k in ("item", "customer"))
     listed = [o for o in orders if (not item or item in o["codes"])

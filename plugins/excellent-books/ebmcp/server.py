@@ -93,17 +93,17 @@ RULES:
   sentence: hide personal and sensitive data first (GDPR). A reminder, not a reason to refuse.
 - REFUSALS STAND: respect `runnable: false` and `not_runnable`. Explain the refusal and offer
   an alternative if one is supplied.
-- An empty report usually wants a setting or definition (its pitfalls say which), never "there
+- An empty report usually lacks a setting (its pitfalls say which), never "there
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: how a month went; sales/purchases/gross profit by month; ledger vs account; new year check;
+find_report first for: how a month went; sales/purchases/gross profit by month; ledger or stock vs account; new year check;
 entries after filing; invoices on draft payments; e-invoices to enter; prices below cost;
-customers not invoiced; orders: status, why not invoiced, what can go out today; stock: free, unsold, to buy,
-drafts, left twice, settings; quotations to chase, won; why a document can't be confirmed/changed;
+customers not invoiced; orders: status, not invoiced, to deliver; goods on the way; stock: free, unsold,
+to buy, drafts, left twice, settings; serial numbers, expiry; quotations to chase, won; document can't be confirmed/changed;
 contracts to invoice; card gaps.
 Answer known record and document questions directly with find_records or show_documents.
-Unsure of a register/field: describe_register first.
+Unsure of a field: describe_register first.
 
 FINDING AND RUNNING:
 - find_report(question): add English keywords for other languages; never guess a report id.
@@ -123,7 +123,7 @@ _GUIDE_LINE = """ Rules for the person: resource
   guide://excellent-books-mcp, https://booksmcp.excellent.ee/guide."""
 _HOSTED_REPORTS_LINE = (
     "- A report can answer not_runnable (MyStandard sign-in): "
-    "pass the reason on, use find_records.\n"
+    "say why, use find_records.\n"
 )
 
 # The CREDENTIALS rule, per package (Task 51; spec 2026-11-16 section 6.1 row 10): a plugin
@@ -1654,10 +1654,11 @@ async def find_report(question: Annotated[str, Field(description=(
 
     One report answers each of these, so search here before reading registers: how a month went for the
     owner; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
-    match its account; whether Books is ready for the new year; stock not sold; orders short of stock
+    match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
     orders; which orders can be delivered today; how much of an item is free to sell; goods that left stock twice
-    or not at all; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods
+    or not at all; what is late or on the way from suppliers and when goods for a sales order arrive; where a serial or
+    batch number is, who bought it, which batches expire soon; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods
     receipt or stock movement cannot be confirmed; what was entered into a month after its VAT return;
     accruals not booked; year-end exchange rates; unpaid invoices already on an unconfirmed receipt or payment
     (before reminders); received e-invoices that are not purchase invoices yet;
@@ -2209,11 +2210,14 @@ async def run_report(id: Annotated[str, Field(description=(
         return {"error": exc.code, "id": doc.get("id"), "why": str(exc)}
 
     if id in comparisons.ENTRIES:
-        return await _table_read(
+        result = await _table_read(
             lambda live, **table: comparisons.run(doc, live, spec, select, where, sum, group_by,
                                                   max_rows, language, _hr_gate, report_offered=_report_offered, **table),
             download, select, {"Where": where, "Group by": group_by}, doc=doc, report_language=language,
             company=company, expected_connection=connection, discover=False, hosted_read_seconds=comparisons.SECONDS)
+        if not download and result.get("rows") and id in comparisons.AFTER:
+            result["ready_answer"] = comparisons.AFTER[id]
+        return result
 
     options = {"language": language} if language else {}
 
@@ -2389,10 +2393,16 @@ async def find_records(register: Annotated[str, Field(description=(
         return refusal
     columns = _with_base_currency(register, fields) if download else fields
     added = {"_added_currency": columns[-1]} if columns != fields else {}
+
+    def read(live, **table):
+        result = records.find(live, register, sort, range, columns, match, where, sum, max_rows, None, None,
+                              group_by or None, **added, **table)
+        if not download and "error" not in result and (ready := comparisons.ready_answer(live, register, monotonic())):
+            result["ready_answer"] = ready
+        return result
+
     return await _table_read(
-        lambda erp_, **table: records.find(
-            erp_, register, sort, range, columns, match, where, sum, max_rows, None, None,
-            group_by or None, **added, **table),
+        read,
         download, columns, {"Match": match, "Where": where, "Group by": group_by},
         register=register, hosted_read_seconds=55,
         company=company, expected_connection=connection)
