@@ -517,7 +517,7 @@ def write_result(outcome, register, language, *, person=False):
     for key in ("erp_said", "not_saved"):
         if isinstance(rows := result.get(key), list):
             result[key] = [evidence(row) for row in rows]
-    for key in ("refused", "unverified", "not_found_after_create", "outcome"):
+    for key in ("created", "refused", "unverified", "not_found_after_create", "outcome"):
         if isinstance(nested := result.get(key), dict):
             result[key] = write_result(nested, register, language, person=person)
         elif isinstance(nested, list):
@@ -570,6 +570,30 @@ def outcome_summary(outcome, register, language, *, record_id=None):
     return summary
 
 
+def record_place(number, planned):
+    """"2/3": the place of a record in the preview. It is never read as the record's own number."""
+    return f"{number}/{planned}"
+
+
+def _records_summary(outcome, name, copy):
+    """Several records of one plan: the saved ones by number, the others by their place in the preview."""
+    from . import write_outcome
+
+    lines = {}
+    for bucket, key in _SUMMARY_BUCKETS.items():
+        for row in outcome.get(bucket) or ():
+            said = copy[key]
+            if bucket == "created":
+                said = copy["unconfirmed"] if row.get("confirmed") is False else said
+                if row.get("not_saved"):
+                    said += f" {copy['partial']} {copy['check']}"
+            elif bucket == "refused" and row.get("proof") != write_outcome.WRITE_SEQUENCE_PROOF:
+                said = copy["uncertain"]
+            number = row.get("record_id") if bucket == "created" else record_place(row["record"], outcome["records_planned"])
+            lines.setdefault(said, []).append(f"{number} ({row['contact']})" if row.get("contact") else str(number))
+    return "\n".join(f"{name} {', '.join(numbers)}. {said}" for said, numbers in lines.items())
+
+
 def _record_summary(outcome, register, language, record_id):
     from . import write_outcome
 
@@ -581,6 +605,8 @@ def _record_summary(outcome, register, language, record_id):
     status = outcome.get("status")
     if status in ("awaiting_approval", "approved", "executing"):
         return copy[status]
+    if outcome.get("records_planned"):
+        return _records_summary(outcome, name, copy)
     if isinstance(outcome.get("created"), list):
         sentences = []
         for bucket, key in _SUMMARY_BUCKETS.items():
@@ -893,6 +919,15 @@ _MESSAGES = {
     "receipt_over_item": (
         "{code} ({left} left, {now} here)",
         "{code} (saada {left}, siin {now})"),
+    "orders_title": (
+        "{orders} purchase orders for {suppliers} suppliers will be created.",
+        "Luuakse {orders} ostutellimust {suppliers} tarnijale."),
+    "orders_title_one": (
+        "{orders} purchase orders for one supplier will be created.",
+        "Luuakse {orders} ostutellimust ühele tarnijale."),
+    "contact_missing": (
+        "There is no contact card with the code {code}. Excellent Books will not save this document.",
+        "Kontaktikaarti koodiga {code} ei ole. Excellent Books seda dokumenti ei salvesta."),
     "purchase_terms": (
         "The payment terms {terms} come from the supplier card.",
         "Tasumistingimus {terms} on võetud tarnija kaardilt."),
@@ -1415,9 +1450,12 @@ def _project(preview, format_message, *, tool=False, language="en"):
                 result[key] = _warning(value, format_message)
     if isinstance(result.get("refused"), list):
         result["refused"] = [_warning(entry, format_message) for entry in result["refused"]]
-    for key in ("note", "confirm", "price_note"):
+    for key in ("title", "note", "confirm", "price_note"):
         if key in result:
             result[key] = format_message(result[key])
+    if isinstance(result.get("records"), list):         # changes.plan_records: each is a preview of its own
+        result["records"] = [_project(record, format_message, tool=tool, language=language)
+                             for record in result["records"]]
     if result.get("attachments"):
         if tool:
             # Only the approval page and chat confirmation need the local source path.

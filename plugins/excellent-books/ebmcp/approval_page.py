@@ -6,7 +6,7 @@ exact Origin. This boundary assumes no hostile process controls the user's brows
 """
 from base64 import b64encode
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -813,14 +813,27 @@ def render_outcome(outcome, register, language, copy, *, local=False, message=No
     if message:
         parts.append(_status(copy[message]))
     sentences = summary.splitlines()
-    if (outcome.get("status") == write_outcome.REFUSED
-            and outcome.get("proof") == write_outcome.MESSAGE_PROOF):
-        if outcome.get("http_status") in (403, 405):
+    evidence = preview_texts.write_result(outcome, register, language, person=True)
+    sentences += _evidence(evidence, register, language, copy)
+    for bucket in ("created", "refused", "not_found_after_create", "unverified") if evidence.get("records_planned") else ():
+        for row in evidence.get(bucket) or ():
+            name = row.get("record_id") or preview_texts.record_place(row["record"], evidence["records_planned"])
+            sentences += [f"{name}: {_result_text(text)}" for text in _evidence(row, register, language, copy)]
+    for text in sentences:
+        if text and (shown := _result_text(text)):
+            parts.append(f"<p>{_text(shown)}</p>")
+    return "".join(parts) + (_LOCAL_END if local else "</body></html>")
+
+
+def _evidence(evidence, register, language, copy):
+    sentences = []
+    if (evidence.get("status") == write_outcome.REFUSED
+            and evidence.get("proof") == write_outcome.MESSAGE_PROOF):
+        if evidence.get("http_status") in (403, 405):
             sentences.append(page_texts.translated(language, "outcome.access",
                                                    (write_outcome.ACCESS_REFUSED, page_texts.ACCESS_REFUSED_ET)))
         elif register == "QTVc":
             sentences.append(page_texts.translated(language, "outcome.quotation"))      # the note is for the AI
-    evidence = preview_texts.write_result(outcome, register, language, person=True)
     if fields := evidence.get("not_saved"):
         names = [f'{copy["line"]} {row["line"]} {row["field"]}' if "line" in row else row["field"]
                  for row in fields]
@@ -831,10 +844,7 @@ def render_outcome(outcome, register, language, copy, *, local=False, message=No
                          .format(fields=", ".join(fields)))
     for code, reason in (evidence.get("erp_explanations") or {}).items():
         sentences.append(_reason(code, reason or code, language))
-    for text in sentences:
-        if text and (shown := _result_text(text)):
-            parts.append(f"<p>{_text(shown)}</p>")
-    return "".join(parts) + (_LOCAL_END if local else "</body></html>")
+    return sentences
 
 
 def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None, queued=(),
@@ -1177,8 +1187,10 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
     picked = (not pending and any(item["route"] == "page" and item["kb"] is not None
                                   for item in data.get("attachments", ())))
     summary = preview_texts._attachment_summary(data, language) if picked else None
-    data = preview_texts.project(data, language)
     register = register or data.get("register")
+    if kind == "records":
+        return _records_drawn(data, copy, register, language, hide_secrets, pending)
+    data = preview_texts.project(data, language)
     parts, details, document = [], {}, None
     has_register = isinstance(register, str) and bool(register)
     if has_register:
@@ -1228,6 +1240,27 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
         parts.append('<section class="confirm">'
                      + "".join(f"<p>{_value(n)}</p>" for n in notes) + "</section>")
     return parts
+
+
+def _records_drawn(data, copy, register, language, hide_secrets, pending):
+    """Every record in full under its number, drawn as the preview of one record is."""
+    shown = preview_texts.project(dict(data, records=None), language)
+    parts = [f'<p class="records"><strong>{_text(shown["title"])}</strong></p>']
+    for heading, record in _record_headings(data, register, language):
+        parts.append(f'<h2 class="record">{_text(heading)}</h2>')
+        parts.extend(_preview_drawn(json.dumps(record), copy, register=register, language=language,
+                                    kind="record_change", hide_secrets=hide_secrets, pending=pending))
+    if note := shown.get("price_note"):
+        parts.append(f"<p>{_text(note)}</p>")
+    if pending:
+        parts.append(f'<section class="confirm"><p>{_text(shown["note"])}</p></section>')
+    return parts
+
+
+def _record_headings(data, register, language):
+    name = preview_texts.record_type(register, {}, language)
+    for number, record in enumerate(data["records"], 1):
+        yield f"{name} {preview_texts.record_place(number, len(data['records']))}", record
 
 
 _CHAT_ESCAPES = {
@@ -1384,7 +1417,19 @@ def chat_confirmation(envelope, register, language, *, company="", for_approval=
     return text(False) if full and len(full) > 2900 else full
 
 
-def _chat_confirmation_text(envelope, register, language, *, company, for_approval, item_names):
+def _chat_records(envelope, data, register, language, *, for_approval, item_names):
+    """Every record in full under its number, as the text of one record is."""
+    shown = preview_texts.project(dict(data, records=None), language)
+    parts = [_chat_value(shown["title"])]
+    for heading, record in _record_headings(data, register, language):
+        single = replace(envelope, kind="record_change", operation="create", preview=json.dumps(record))
+        parts += ["", heading, _chat_confirmation_text(single, register, language, company="", for_approval=for_approval,
+                                                       item_names=item_names, headed=True)]
+    parts += ["", *(_chat_value(shown[key]) for key in ("price_note", "note") if key in shown)]
+    return "\n".join(parts)
+
+
+def _chat_confirmation_text(envelope, register, language, *, company, for_approval, item_names, headed=False):
     """Summarise the stored preview and identify the existing document being approved."""
     try:
         data = json.loads(envelope.preview)
@@ -1402,8 +1447,12 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
     parts = []
     if company:
         parts.append(f"{copy['company']}: {_chat_value(company)}")
-    record_type = preview_texts.record_type(register, data, language)
-    parts.append(f"{copy['record_type']}: {_chat_value(record_type)}")
+    if envelope.kind == "records":
+        return "\n".join([*parts, _chat_records(envelope, data, register, language,
+                                                for_approval=for_approval, item_names=item_names)])
+    if not headed:                              # one of several records has its own heading
+        record_type = preview_texts.record_type(register, data, language)
+        parts.append(f"{copy['record_type']}: {_chat_value(record_type)}")
     if envelope.kind in ("items", "contacts"):
         for record in data[envelope.kind]:
             parts.append(f"{copy['chat_record']}: {_chat_value(record['code'])}")
@@ -1422,8 +1471,9 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
                    and value != ""}
         parts.extend(_chat_pairs(details, register, language))
     elif envelope.kind == "record_change":
-        record = data.get("record_id") or copy["chat_new_record"]
-        parts.append(f"{copy['chat_record']}: {_chat_value(record)}")
+        if not headed:
+            record = data.get("record_id") or copy["chat_new_record"]
+            parts.append(f"{copy['chat_record']}: {_chat_value(record)}")
         parts.extend(_chat_fields(_named_fields(display), register, language))
         if envelope.operation == "approve" or envelope.needs_ack:
             # Chat approval requires an existing record identified by the summary and changing

@@ -39,7 +39,7 @@ DESKTOP_LOCK_WAIT_SECONDS = 10
 # (docs/reviews/2026-11-21-task30-opus.md). Stop new writes at 45 s even on slower servers.
 DESKTOP_CALL_BUDGET_SECONDS = 45
 _WAIT_SLICE_SECONDS = 0.05
-KINDS = frozenset({"record_change", "goods_receipt", "items", "contacts"})
+KINDS = frozenset({"record_change", "records", "goods_receipt", "items", "contacts"})
 OPERATIONS = frozenset({"create", "update", "approve", "batch"})
 
 # A preview's note on how it is approved. Local and plugin: apply_approved opens the window on

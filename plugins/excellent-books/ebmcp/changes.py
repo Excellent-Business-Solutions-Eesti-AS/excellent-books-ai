@@ -58,10 +58,11 @@ import re
 import sys
 import unicodedata
 import urllib.parse
+from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from time import monotonic
-from typing import Optional
+from typing import NamedTuple, Optional
 from xml.etree import ElementTree
 
 from . import (approval, apps, attachments, audit, config, control, credentials, customer_lines, dates, erp,
@@ -2008,6 +2009,22 @@ def _plan_files(session, register, record_id, attach, preview, payload, reservat
 def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
          record_id=None, *, language: str | None = None, attach=None) -> dict:
     """Checks the change and returns its preview and plan_id. Writes nothing."""
+    drawn = _draft(session, register, fields, rows, record_id, language=language, attach=attach)
+    if isinstance(drawn, dict):
+        return drawn                            # stopped by the control file
+    return _issue_change(session, store, *drawn[:3], attach, drawn.before, approving=drawn.approving)
+
+
+class Draft(NamedTuple):
+    """One checked change, not issued yet."""
+    preview: dict
+    payload: dict
+    writes: tuple
+    before: str
+    approving: bool
+
+
+def _draft(session, register, fields, rows, record_id, *, language, attach=None) -> Draft | dict:
     stopped = control.register_refusal(register, write=True)   # before the listing is read
     if stopped:
         return stopped
@@ -2042,8 +2059,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
                    "document_header": current, "document_lines": current_lines,
                    "system_version": getattr(session, "system_version", None),
                    **unfinished_write.plan_identity(session)}
-        return _issue_change(session, store, preview, payload, (), attach,
-                             fingerprint(current, current_lines, raw), approving=False)
+        return Draft(preview, payload, (), fingerprint(current, current_lines, raw), False)
     if not header and not lines:
         raise ChangeError("There is nothing to write: give at least one field.")
     contact_reg_nr = register.casefold() == "cuvc" and _check_contact_fields(header, lines)
@@ -2225,6 +2241,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         card = supplier if supplier is not None else _read_card(session, "CUVc", code, ",".join(("Code", "Name", *more)))
         if more and not card:
             card = _read_card(session, "CUVc", code)
+        if card == {}:                  # read, and not there. None: the read failed
+            warnings.append(message("contact_missing", code=code))
         card = card or {}
         if name := _preview_name(card):
             preview["contact_name"] = name
@@ -2275,9 +2293,75 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
                           register.casefold() in APPROVAL_FIELDS,
                           BEFORE_LINES.get(register.casefold(), frozenset())).decode("ascii"))
                    for variant in variants)
-    return _issue_change(session, store, preview, payload, writes, attach,
-                         fingerprint(current, current_lines, current_raw) if record_id else "",
-                         approving=approving)
+    return Draft(preview, payload, writes,
+                 fingerprint(current, current_lines, current_raw) if record_id else "", approving)
+
+
+# One yes for several new documents (1.0.88). Purchase orders only: they are saved unconfirmed and
+# numbered by Books. Another register needs its own measured recipe first.
+BATCH_REGISTERS = frozenset({"povc"})
+MAX_RECORDS = 10
+
+
+def plan_records(session, store: approval.PlanStore, register, records, *, language: str | None = None) -> dict:
+    """Checks 2 to 10 new records and returns one preview for one approval. Writes nothing.
+    One record that cannot be planned refuses the whole plan."""
+    if str(register or "").strip().casefold() not in BATCH_REGISTERS:
+        raise ChangeError("records plans several new purchase orders (POVc). Plan every other record on its own, "
+                          "with fields and rows. Nothing was planned.")
+    if not isinstance(records, list) or not 2 <= len(records) <= MAX_RECORDS:
+        raise ChangeError("Give 2 to %d new records in records, each {\"fields\": {...}, \"rows\": [...]}. For one "
+                          "record use fields and rows. Nothing was planned." % MAX_RECORDS)
+    drafts, seen = [], {}
+    for number, record in enumerate(records, 1):
+        try:
+            if not isinstance(record, dict) or record.keys() - {"fields", "rows"}:
+                raise ChangeError("Give only fields and rows: each one is a new record of the same register.")
+            draft = _draft(session, register, record.get("fields"), record.get("rows"), None, language=language)
+            if isinstance(draft, dict):
+                return draft                    # stopped by the control file
+            if draft.approving:
+                raise ChangeError("Several records are saved unconfirmed. Leave the approval field out and "
+                                  "confirm the record afterwards with a plan of its own.")
+            if any(isinstance(w, dict) and w.get("msg") == "contact_missing" for w in draft.preview.get("warnings", ())):
+                raise ChangeError("There is no contact card with the code %s, so Excellent Books would refuse it and the "
+                                  "records after it." % _contact_code(draft.payload))
+            # The approval counts its writes one by one. Two equal ones could not be told apart, and
+            # the same order twice is a mistake of the caller.
+            if twin := next((seen[w] for w in draft.writes if w in seen), None):
+                raise ChangeError("It is the same as record %d." % twin)
+        except ChangeError as exc:
+            why = str(exc) if "Nothing was planned" in str(exc) else "%s Nothing was planned." % exc
+            raise type(exc)("Record %d of %d: %s" % (number, len(records), why)) from exc
+        seen.update(dict.fromkeys(draft.writes, number))
+        drafts.append(draft)
+    first = drafts[0].payload
+    shown = [{k: v for k, v in d.preview.items() if k not in ("status", "action", "note")} for d in drafts]
+    contacts = {_contact_code(d.payload).casefold() for d in drafts}
+    preview = {"status": "planned", "register": first["register"], "action": "batch",
+               "title": message("orders_title" if len(contacts) > 1 else "orders_title_one",
+                                orders=len(drafts), suppliers=len(contacts)),
+               "records": shown, "note": approval.APPLY_NOTE}
+    if notes := [r["price_note"] for r in shown if "price_note" in r]:
+        if all(note == notes[0] for note in notes):     # said once, not under every order
+            preview["price_note"] = notes[0]
+            for record in shown:
+                record.pop("price_note", None)
+    envelope = approval.Envelope(
+        kind="records", server=session.cfg.origin, company=session.cfg.company,
+        books_user=session.usercode or session.cfg.user, operation="batch",
+        target="%s x%d" % (first["register"], len(drafts)),
+        writes=tuple(w for d in drafts for w in d.writes), before="",
+        preview=json.dumps(preview, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
+        needs_ack=False)
+    preview["plan_id"] = store.issue(envelope, {
+        "register": first["register"], "preview_language": language, "system_version": first["system_version"],
+        "records": tuple(d.payload for d in drafts), **unfinished_write.plan_identity(session)})
+    return preview_texts.tool_preview(preview, language)
+
+
+def _contact_code(payload) -> str:
+    return next((v for k, v in payload["header"] if k.casefold() in ("vecode", "custcode")), "")
 
 
 def _check_attachment_access(session, register, target, language):
@@ -2757,7 +2841,7 @@ def execute(session, approved: approval.Approved, plan: approval.Plan, *, still_
             or not isinstance(plan, approval.Plan) or plan.plan_id != approved.plan_id
             or plan.envelope != approved.envelope
             or not approved.matches(session.cfg.origin, session.cfg.company, session.usercode or session.cfg.user)
-            or approved.envelope.kind != "record_change"):
+            or approved.envelope.kind not in ("record_change", "records")):
         return {"error": "refused", "why": "A live approval for this plan and connection is required."}
     try:
         return _execute(session, approved, still_allowed)
@@ -2773,14 +2857,11 @@ def _execute(session, approved: approval.Approved, still_allowed) -> dict:
     if plan.payload.get("from_record"):
         from . import conversions
         return conversions.execute(session, approved, plan)
+    if approved.envelope.kind == "records":
+        return _execute_records(session, approved, plan, still_allowed)
 
     def write_record(forms):
-        result = _execute_record(session, approved, plan, still_allowed, forms)
-        if result.get("erp_said") and (result.get("status") not in ("created", "updated")
-                                       or result.get("confirmed") is False):
-            fields = {**(plan.payload["document_header"] or {}), **dict(plan.payload["header"])}
-            write_outcome.add_refusal_facts(result, session, plan.payload["register"], fields, result["erp_said"])
-        return result
+        return _write_record(session, approved, plan, still_allowed, forms)
 
     slots = plan.payload.get("attach")
     writes = approved.envelope.writes
@@ -2859,6 +2940,95 @@ def _execute(session, approved: approval.Approved, still_allowed) -> dict:
     return result
 
 
+def _write_record(session, approved, plan, still_allowed, forms) -> dict:
+    result = _execute_record(session, approved, plan, still_allowed, forms)
+    if result.get("erp_said") and (result.get("status") not in ("created", "updated")
+                                   or result.get("confirmed") is False):
+        fields = {**(plan.payload["document_header"] or {}), **dict(plan.payload["header"])}
+        write_outcome.add_refusal_facts(result, session, plan.payload["register"], fields, result["erp_said"])
+    return result
+
+
+RECORD_BUCKETS = ("created", "refused", "not_found_after_create", write_outcome.UNVERIFIED,
+                  write_outcome.NOT_ATTEMPTED)
+_BUCKET_OF = {"created": "created", write_outcome.REFUSED: "refused", "not_created": "not_found_after_create",
+              write_outcome.NOT_ATTEMPTED: write_outcome.NOT_ATTEMPTED}
+NO_LONGER_ALLOWED = "Not sent: writing is no longer allowed here, or the time of this call ran out."
+_EARLIER_FAILED = "Not sent, because record %d before it was not proven saved."
+
+
+def _execute_records(session, approved, plan, still_allowed) -> dict:
+    """The approved records in order, each written and proven by reading it back before the next one is sent.
+    The first that is refused, uncertain or cannot be sent stops the rest. Each record ends in one bucket."""
+    records, writes, at = plan.payload["records"], approved.envelope.writes, 0
+    out, sent, stopped, lines = write_outcome.Outcomes(RECORD_BUCKETS), False, None, 0
+    for number, payload in enumerate(records, 1):
+        count = len(payload["variants"])
+        forms, at = writes[at:at + count], at + count
+        entry = {"record": number, "contact": _contact_code(payload)}
+        lines += len(payload["lines"])
+        if stopped is None:
+            single = replace(plan, payload=payload, envelope=replace(
+                plan.envelope, kind="record_change", operation="create", writes=forms))
+            result = {"status": write_outcome.UNVERIFIED, "note": UNVERIFIED}
+            # One audit line for the plan, below: a record's own line would count one approval several times.
+            with audit.capture_executor():
+                try:
+                    if still_allowed is not None and not still_allowed():
+                        result = {"status": write_outcome.NOT_ATTEMPTED, "note": NO_LONGER_ALLOWED}
+                    else:
+                        result = _execute_record(session, approved, single, still_allowed, forms)
+                except ChangeError as exc:              # raised before the first byte
+                    result = {"status": write_outcome.NOT_ATTEMPTED, "note": str(exc)}
+                except Exception:
+                    pass        # it may have been sent: uncertain, and the records before it stay in the outcome
+            bucket = _BUCKET_OF.get(result.get("status"), write_outcome.UNVERIFIED)
+            sent = sent or bucket != write_outcome.NOT_ATTEMPTED
+            if bucket == "created":
+                out.put(number, bucket, _created_entry(entry, result))
+                continue
+            stopped = number
+            if result.get("erp_said"):
+                try:
+                    write_outcome.add_refusal_facts(result, session, payload["register"], dict(payload["header"]),
+                                                    result["erp_said"])
+                except Exception:
+                    pass                                # it only explains more
+            if bucket == write_outcome.NOT_ATTEMPTED:
+                result = {"why": result.get("note", write_outcome.NOT_SENT)}
+            out.put(number, bucket, dict(entry, **{k: v for k, v in result.items() if k != "register"}))
+        else:
+            out.put(number, write_outcome.NOT_ATTEMPTED, dict(entry, why=_EARLIER_FAILED % stopped))
+        for later in forms:                             # after a stop nothing of this plan can be sent
+            approved.skip_next(*later)
+    lists = out.lists()
+    audit.record("apply_record_change", register=plan.payload["register"],
+                 outcome=write_outcome.batch_audit_outcome(lists, sent=sent, failed=("refused", "not_found_after_create")),
+                 reason="stopped_at_record_%d" % stopped if stopped else None,
+                 created=len(lists["created"]), lines=lines, **audit.approval_facts(approved))
+    result = dict(lists, register=plan.payload["register"], records_planned=len(records),
+                  note="The records in created were read back from Excellent Books after writing. " + RECORDS_NOTE)
+    if stopped:
+        proven = lists[write_outcome.NOT_ATTEMPTED] and lists[write_outcome.NOT_ATTEMPTED][0]["record"] == stopped or any(
+            r.get("proof") == write_outcome.WRITE_SEQUENCE_PROOF for r in lists["refused"])
+        result["next"] = RECORDS_NEXT if proven else RECORDS_NEXT_CHECK % stopped + RECORDS_NEXT
+    return result
+
+
+RECORDS_NOTE = ("Tell the person which exist, with their numbers. A record in refused was not saved: Books said why. "
+                "One in unverified may have been saved. One in not_attempted was not sent.")
+RECORDS_NEXT = ("When the reason is solved, plan only the records that do not exist in Excellent Books. Never plan one in "
+                "created again: Books would save it a second time.")
+RECORDS_NEXT_CHECK = "First check record %d in Excellent Books: it may exist. "
+
+
+def _created_entry(entry: dict, result: dict) -> dict:
+    kept = {k: v for k, v in result.items() if k not in ("status", "register", "note", "not_saved")}
+    if result.get("not_saved"):
+        kept.update(not_saved=result["not_saved"], note=result["note"])
+    return dict(entry, **kept)
+
+
 def unsent_attachments(envelope: approval.Envelope) -> list[dict]:
     """A session failure can happen before the executor gets the plan."""
     return [dict(slot=f["slot"], kb=f["kb"], outcome=write_outcome.NOT_ATTEMPTED)
@@ -2917,7 +3087,7 @@ _CREATE_RESENT = ("The create request was sent twice. The first request may have
 
 
 def _execute_record(session, approved, plan, still_allowed, forms) -> dict:
-    planned, envelope = plan.payload, approved.envelope
+    planned, envelope = plan.payload, plan.envelope
     register, record_id = planned["register"], planned["record_id"]
     created_with_files = not record_id and bool(planned.get("attach"))
     header = dict(planned["header"])
@@ -3143,7 +3313,8 @@ def _execute_record(session, approved, plan, still_allowed, forms) -> dict:
                                               created_with_files=created_with_files)
     except Exception:
         # Not knowing is not "not there": a failed read never says nothing was made.
-        return _unverified(register, reply, "read_back_failed", len(lines), approved=approved)
+        result = _unverified(register, reply, "read_back_failed", len(lines), approved=approved)
+        return dict(result, number_in_reply=record_id) if made else result       # the person knows where to look
     created = not planned["record_id"]
     if stored is None and created and not made and (
             keyed_by_what_was_sent or (code_key and record_id == header[code_key])):
@@ -3159,7 +3330,8 @@ def _execute_record(session, approved, plan, still_allowed, forms) -> dict:
                             "Tell the person what Books asked for (erp_said) and plan it again "
                             "with that.", " Then plan it again.")}
     if stored is None:
-        return _unverified(register, reply, "not_read_back", len(lines), approved=approved)
+        result = _unverified(register, reply, "not_read_back", len(lines), approved=approved)
+        return dict(result, number_in_reply=record_id) if made else result
     if created_with_files:
         # A reply URL only locates the read. Require the exact key in that read, including
         # every composite part. A matching Code cannot stand in for a different SerNr.

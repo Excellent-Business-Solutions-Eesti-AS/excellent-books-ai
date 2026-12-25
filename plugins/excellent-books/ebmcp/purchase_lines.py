@@ -27,6 +27,9 @@ def supplier(session, header):
         return {}, []
     more = receipt_warnings.extra_fields(session, "CUVc", CARD_FIELDS)
     card = changes._read_card(session, "CUVc", code, "Code,Name" + more)
+    if card == {} and not str(header.get("PayDeal") or "").strip():     # else the missing terms would be named as the fault
+        raise changes.ChangeError("There is no contact card with the code %s. Find the supplier's code with find_records(register=\"CUVc\"). "
+                                  "Nothing was planned." % code)
     if card is None:
         card = {**(more and changes._read_card(session, "CUVc", code) or {}), "unread": "1"}
     terms, given = str(card.get("VEPayDeal") or "").strip(), str(header.get("PayDeal") or "").strip()

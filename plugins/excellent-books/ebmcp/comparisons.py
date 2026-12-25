@@ -16,6 +16,9 @@ from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today,
                unconfirmed_payments)
 from . import goods_way, money_ahead, order_counters, stock_lasts
 from . import payment_habits
+from . import payment_reminders
+from . import purchase_rises
+from . import vat_check
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -38,6 +41,9 @@ _CLOSE[STOCK_LASTS] = stock_lasts
 COUNTERS = "MCP/order-counters"
 _CLOSE[COUNTERS] = order_counters
 _CLOSE[payment_habits.ID] = payment_habits
+_CLOSE[payment_reminders.ID] = payment_reminders
+_CLOSE[purchase_rises.ID] = purchase_rises
+_CLOSE[vat_check.ID] = vat_check
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -63,6 +69,7 @@ LIMIT_WITH_LINES = 60_000
 LINE_LIMIT = 150_000
 PAGE_WITH_LINES = 1_000
 FEW_CARDS = 3             # more: one page of the register first, it is all of it for most companies (5,000 cards in 0.6 s)
+SOME_CARDS, LOOK = 8, 300     # up to so many: a look at 300 cards first (0.1 s). A full page takes 0.6 to 2 s
 EXACT_CARDS = 200           # one short read each (0.07 s); above this a pass over the whole register is faster
 _ODD_CODE = re.compile(r"""[:,&<>"'\t\r\n]|^\s|\s$""")
 _PERIOD = {"sStartDate": {"type": "date", "required": True, "label": "Start date / Alguskuupäev"},
@@ -720,14 +727,16 @@ def _needed(reader, reg, fields, codes, filters):
     if not wanted:
         return []
 
-    def page(span=None):
-        reply = reader.rest_get("/" + reg, sort="Code", fields=",".join(fields), limit=records.READ_CAP + 1,
+    def page(span=None, most=records.READ_CAP):
+        reply = reader.rest_get("/" + reg, sort="Code", fields=",".join(fields), limit=most + 1,
                                 timeout=records.TIMEOUT, **filters, **({"range": span} if span else {}))
         return privacy.mask_private_keys(records.list_records(reply.body, reg))[0], getattr(reply, "seconds", 0) or 0
 
     plain = not any(map(_ODD_CODE.search, wanted))
-    rows, seconds = ([], 0) if plain and len(wanted) <= FEW_CARDS else page()
-    if plain and (len(wanted) <= FEW_CARDS or len(rows) > records.READ_CAP and len(wanted) <= EXACT_CARDS):
+    single, few = plain and len(wanted) <= FEW_CARDS, plain and len(wanted) <= min(SOME_CARDS, EXACT_CARDS)
+    rows, seconds = ([], 0) if single else page(most=min(LOOK, records.READ_CAP)) if few else page()
+    single = single or few and len(rows) > min(LOOK, records.READ_CAP)
+    if single or plain and len(rows) > records.READ_CAP and len(wanted) <= EXACT_CARDS:
         rows = []
         for code in sorted(wanted.values()):
             if reader.remaining() <= 0:
@@ -992,10 +1001,14 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
             if (orders := getattr(reader, "purchase_orders", None)) and not full_table:
                 if where or group_by or answer["truncated"]:        # no order for a row that is not shown
-                    suppliers = ", ".join(dict.fromkeys(call["fields"]["VECode"] for call in orders["calls"]))
+                    suppliers = ", ".join(dict.fromkeys(o["fields"]["VECode"] for call in orders["calls"] for o in call.get("records", [call])))
                     orders = dict(calls=[], why="The ready purchase orders are left out, because this table does not show every item. "
                                                 f"For them run this answer without a filter for one supplier at a time, supplier: {suppliers}.")
                 answer["next"] = orders
+            if (letters := getattr(reader, "reminders", None)) and not full_table:
+                shows = reports._prepare_where(where)
+                if ready := payment_reminders.ready(letters, {row[header[0]] for row in rows if shows(row)}, spec, reader.receipts_read):
+                    answer["reminders"] = ready
             return reports.table_answer(answer, max_rows, full_table=full_table, language=language)
         if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
             return stock_answers.run(reader, rid, spec, language, hr_gate, select, where, sums, group_by,

@@ -170,6 +170,79 @@ TEXTS = {
     "cmp.deliver.read_plans": ("the setting for planned dates", "planeeritud kuupäevade seadistus"),
     "cmp.deliver.read_reservations": ("stock reservations", "kauba reserveeringud"),
 
+    "cmp.rise.name": ("Purchase prices that went up", "Tõusnud ostuhinnad"),
+    "cmp.rise.question": (
+        "Which purchase prices went up, how much more do we pay, and which sales prices are now too low?",
+        "Millised ostuhinnad on tõusnud, kui palju me nüüd rohkem maksame ja millised müügihinnad on liiga madalad?"),
+    "cmp.rise.spec.supplier": ("Supplier code: only this supplier", "Tarnija kood: ainult see tarnija"),
+    "cmp.rise.spec.item": (
+        "Item code: only this item, also when its price did not go up",
+        "Artiklikood: ainult see artikkel, ka siis, kui hind ei ole tõusnud"),
+    "cmp.rise.spec.days": (
+        "Purchases of how many last days show the price now (default 90)",
+        "Mitme viimase päeva ostud näitavad praegust hinda (vaikimisi 90)"),
+    "cmp.rise.spec.min_percent": ("Smallest rise to show, in percent (default 2)", "Väikseim näidatav hinnatõus protsentides (vaikimisi 2)"),
+    "cmp.rise.before": ("Price before", "Hind enne"),
+    "cmp.rise.now": ("Price now", "Hind nüüd"),
+    "cmp.rise.rise": ("Rise", "Hinnatõus"),
+    "cmp.rise.percent": ("Rise %", "Hinnatõus %"),
+    "cmp.rise.bought": ("Quantity bought", "Ostetud kogus"),
+    "cmp.rise.receipts": ("Goods receipts", "Laosissetulekuid"),
+    "cmp.rise.extra": ("Extra cost", "Lisakulu"),
+    "cmp.rise.sale": ("Sales price", "Müügihind"),
+    "cmp.rise.margin_before": ("Margin % before", "Kate % enne"),
+    "cmp.rise.margin_now": ("Margin % now", "Kate % nüüd"),
+    "cmp.rise.one": ("only one purchase: this may be no lasting rise", "ainult üks ost: hinnatõus ei pruugi jääda püsima"),
+    "cmp.rise.last": ("last price {price} on {day}", "viimane hind {price} ({day})"),
+    "cmp.rise.below": ("sales price is below the purchase price", "müügihind on ostuhinnast madalam"),
+    "cmp.rise.thin": ("margin is under {n} %", "kate on alla {n} %"),
+    "cmp.rise.bad_percent": ("Give a number from 0 to {most} for {field}.", "Anna väljale „{field}“ arv vahemikus 0 kuni {most}."),
+    "cmp.rise.no_table": (
+        "I cannot say which purchase prices went up, because I could not read: {names}. Fewer days or one supplier can help.",
+        "Ma ei saa öelda, millised ostuhinnad on tõusnud, sest lugeda ei õnnestunud: {names}. Abiks võib olla väiksem päevade arv või üks tarnija."),
+    "cmp.rise.sum": (
+        "Purchase prices that went up by {percent} % or more: {n}. Prices compared: {all}. The purchases since {day} cost {amount} more than at the prices before.",
+        "Vähemalt {percent} % tõusnud ostuhindu: {n}. Võrreldud hindu: {all}. Alates {day} ostetud kaup läks varasemate hindadega võrreldes maksma {amount} rohkem."),
+    "cmp.rise.biggest": ("Most extra cost: {names}.", "Kõige suurem lisakulu: {names}."),
+    "cmp.rise.none": (
+        "No purchase price went up by {percent} % or more. Prices compared: {all}.",
+        "Ükski ostuhind ei ole tõusnud {percent} % või rohkem. Võrreldud hindu: {all}."),
+    "cmp.rise.nothing": (
+        "I have no prices to compare: no item was bought from the same supplier both from {start} to {end} and in the year before.",
+        "Hindu ei ole millegagi võrrelda: ühtegi artiklit ei ostetud samalt tarnijalt nii vahemikus {start} – {end} kui ka sellele eelnenud aasta jooksul."),
+    "cmp.rise.low": (
+        "Sales price below the new purchase price: {below}. Margin under {n} %: {thin}.",
+        "Müügihind on uuest ostuhinnast madalam: {below}. Kate on alla {n} %: {thin}."),
+    "cmp.rise.fell": (
+        "Purchase prices that went down by {percent} % or more: {n}. They are not in the table.",
+        "Vähemalt {percent} % langenud ostuhindu: {n}. Neid tabelis ei ole."),
+    "cmp.rise.new": (
+        "Items bought since {day} that have no earlier price from the same supplier: {n}. I cannot compare them.",
+        "Alates {day} ostetud artikleid, millel ei ole samalt tarnijalt varasemat hinda: {n}. Neid ei saa võrrelda."),
+    "cmp.rise.cut": (
+        "I could not read all goods receipts. The prices before are only from {day} on.",
+        "Kõiki laosissetulekuid lugeda ei õnnestunud. Varasemad hinnad on arvestatud alles alates {day}."),
+    "cmp.rise.cards_cut": (
+        "There was no time to read {n} item cards. Those rows have no item name and no sales price.",
+        "Aega jäi puudu, et lugeda {n} artiklikaarti. Nendel ridadel puuduvad artikli nimetus ja müügihind."),
+    "cmp.rise.no_sale": (
+        "Listed items without a usable sales price on the item card: {n}.",
+        "Tabelis on artikleid, mille kaardil ei ole kasutatavat müügihinda: {n}."),
+    "cmp.rise.left_out": ("Not in the comparison: {items}.", "Võrdlusest on välja jäänud: {items}."),
+    "cmp.rise.out.supplier": ("goods receipts without a supplier", "tarnijata laosissetulekud"),
+    "cmp.rise.out.rate": ("goods receipts in another currency without a rate", "teises valuutas laosissetulekud, millel puudub kurss"),
+    "cmp.rise.out.free": ("rows without a price", "ilma hinnata read"),
+    "cmp.rise.out.vat": ("prices with VAT whose VAT rate I could not find", "käibemaksuga hinnad, mille maksumäära ma ei leidnud"),
+    "cmp.rise.read_AccBlock": ("the setting that says if sales prices include VAT", "seadistus, mis määrab, kas müügihinnad sisaldavad käibemaksu"),
+    "cmp.rise.read_ITVc": ("item groups", "artikliklassid"),
+    "cmp.rise.read_VATCodeBlock": ("VAT rates", "käibemaksumäärad"),
+    "cmp.rise.basis": (
+        "Price now: the average of confirmed goods receipts from {start} to {end}. Price before: the average from {first} to {last}. A big quantity counts more than a small one. It is the supplier's price for one stock unit in the base currency, without VAT, freight and customs.",
+        "Hind nüüd on kinnitatud laosissetulekute keskmine vahemikus {start} – {end}, hind enne vahemikus {first} – {last}. Suurem kogus mõjutab keskmist rohkem. See on tarnija hind ühe laoühiku kohta baasvaluutas, ilma käibemaksu, transpordi- ja tollikuluta."),
+    "cmp.rise.limits": (
+        "The sales price is the base price on the item card without VAT. The margin does not know price lists, discounts, freight and customs. For price lists, ask which items have a price below cost.",
+        "Müügihind on artiklikaardi baashind ilma käibemaksuta. Kate ei arvesta hinnakirju, allahindlusi, transpordi- ega tollikulu. Hinnakirjade kohta küsi, milliste artiklite hind on alla omahinna."),
+
     "cmp.pays.name": ("How customers pay", "Kuidas kliendid maksavad"),
     "cmp.pays.question": (
         "Which customers pay late, by how many days, and is it getting worse? With the money that is overdue now.",
@@ -261,6 +334,140 @@ TEXTS = {
     "cmp.pays.limits": (
         "Not in the averages: overdue invoices that are still unpaid, and invoices settled with a credit note, a prepayment, a journal entry or cash.",
         "Keskmistes ei ole arveid, mis on üle tähtaja ja veel maksmata, ega arveid, mis on tasutud kreeditarve, ettemaksu, kande või sularahaga."),
+
+    "cmp.remind.name": ("Payment reminders", "Meeldetuletused tasumata arvete kohta"),
+    "cmp.remind.question": (
+        "Which customers should I send a payment reminder to today? With the overdue invoices, the e-mail address, and the reason when a customer should not get one.",
+        "Millistele klientidele peaksin täna tasumata arvete kohta meeldetuletuse saatma? Näitab üle tähtaja arveid, e-posti aadressi ja põhjust, miks mõnele neist ei tasu meeldetuletust saata."),
+    "cmp.remind.spec.days": ("Only invoices at least so many days overdue (default 1)", "Ainult arved, mis on üle tähtaja vähemalt nii mitu päeva (vaikimisi 1)"),
+    "cmp.remind.bad": ("Give a whole number of days overdue, 1 or more.", "Sisesta täisarvuna, mitu päeva on maksetähtajast möödunud. Arv peab olema vähemalt 1."),
+    "cmp.remind.advice": ("Advice", "Soovitus"),
+    "cmp.remind.ask": ("To ask for now", "Praegu küsida"),
+    "cmp.remind.invoices": ("Overdue invoices", "Arveid üle tähtaja"),
+    "cmp.remind.usual": ("Usual delay, days (minus = early)", "Tavaline hilinemine, päeva (miinus = enne tähtaega)"),
+    "cmp.remind.last": ("Last reminder", "Viimane meeldetuletus"),
+    "cmp.remind.waiting": ("On unconfirmed receipts", "Kinnitamata laekumistel"),
+    "cmp.remind.email": ("E-mail", "E-post"),
+    "cmp.remind.language": ("Language", "Keel"),
+    "cmp.remind.level": ("(level {n})", "(tase {n})"),
+    "cmp.remind.advice.remind": ("remind", "saada meeldetuletus"),
+    "cmp.remind.advice.confirm": ("confirm the receipt first", "kinnita enne laekumine"),
+    "cmp.remind.advice.mail": ("remind: no e-mail address in Books", "saada meeldetuletus: e-posti aadressi Booksis ei ole"),
+    "cmp.remind.advice.lately": ("wait: reminded in the last {n} days", "oota: viimase {n} päeva jooksul on juba meelde tuletatud"),
+    "cmp.remind.advice.not": ("do not remind", "ära saada meeldetuletust"),
+    "cmp.remind.off": ("“Reminders” is not ticked on the contact card", "kontaktikaardil ei ole märgitud „Märgukirjad“"),
+    "cmp.remind.no_card": ("I did not find the contact card", "kontaktikaarti ei leitud"),
+    "cmp.remind.marked": ("“No Reminder” is ticked on invoices: {numbers}", "„Ära koosta märgukirju“ on märgitud arvetel: {numbers}"),
+    "cmp.remind.disputed": ("disputed invoices: {numbers}", "vaidlustatud arved: {numbers}"),
+    "cmp.remind.on_receipt": (
+        "leave out, because a payment is on an unconfirmed receipt: invoices {numbers}",
+        "jäta välja, sest makse on kinnitamata laekumisel: arved {numbers}"),
+    "cmp.remind.part": (
+        "ask only for the rest, because a part payment is on an unconfirmed receipt: invoices {numbers}",
+        "küsi ainult ülejäänut, sest osamakse on kinnitamata laekumisel: arved {numbers}"),
+    "cmp.remind.loose": ("unconfirmed receipts without an invoice number: {amount}", "kinnitamata laekumised ilma arve numbrita: {amount}"),
+    "cmp.remind.sum": (
+        "Customers to remind now: {n}. To ask for: {ask}. All customers with overdue invoices: {all}. Overdue: {overdue}.",
+        "Kliente, kellele nüüd meeldetuletus saata: {n}. Küsida: {ask}. Kokku on üle tähtaja arvetega kliente {all}. Üle tähtaja on {overdue}."),
+    "cmp.remind.covered": (
+        "Not in the table: customers whose overdue invoices are covered by their credit notes or prepayments: {names}. Match those with the invoices in Books first.",
+        "Tabelis ei ole kliente, kelle üle tähtaja arved on nende kreeditarvete või ettemaksetega kaetud: {names}. Seo need enne Booksis arvetega."),
+    "cmp.remind.no_mail": ("Of these, without an e-mail address in Books: {n}.", "Neist ilma e-posti aadressita Booksis: {n}."),
+    "cmp.remind.others": ("The others: {items}.", "Ülejäänud: {items}."),
+    "cmp.remind.none": ("I found no overdue invoices. Days overdue: {days} or more.", "Ma ei leidnud arveid, mis on üle tähtaja vähemalt {days} päeva."),
+    "cmp.remind.no_table": (
+        "I cannot say whom to remind, because I could not read: {names}. Ask about one customer: that can help.",
+        "Ma ei saa öelda, kellele meeldetuletus saata, sest lugeda ei õnnestunud: {names}. Abiks võib olla küsida ühe kliendi kohta."),
+    "cmp.remind.no_usual": (
+        "I could not read how late these customers usually pay. That column is empty.",
+        "Ma ei saanud lugeda, kui palju need kliendid tavaliselt hilinevad. See veerg on tühi."),
+    "cmp.remind.undated": ("Open invoices without a due date: {n}. They are not in this list.", "Tähtajata tasumata arveid: {n}. Neid selles loendis ei ole."),
+    "cmp.remind.books": (
+        "Books can also send reminders by e-mail: Sales Ledger > Functions > Maintenance > Create summarized Reminder Email. Guide in Estonian: https://www.excellent.ee/kasutajatugi/kuidas-meeldetuletusi-voi-margukirju-booksist-saata-e-mailiga/",
+        "Ka Books saab meeldetuletusi e-mailiga saata: Müügiarved > Funktsioonid > Hooldus > Koosta koond meeldetuletuse e-mail. Juhend: https://www.excellent.ee/kasutajatugi/kuidas-meeldetuletusi-voi-margukirju-booksist-saata-e-mailiga/"),
+    "cmp.remind.limits": (
+        "I sent nothing and changed nothing in Books. The last reminder comes from the invoice. A reminder sent in another way, or without raising the reminder level, is not visible here, and the customer stays in this list.",
+        "Ma ei saatnud midagi ega muutnud Booksis midagi. Viimane meeldetuletus on võetud arvelt. Kui meeldetuletus saadeti muul viisil või märgukirjataset ei suurendatud, ei ole seda siin näha ja klient jääb loendisse."),
+    "cmp.vat.name": ("VAT check before filing", "Käibemaksu kontroll enne deklaratsiooni esitamist"),
+    "cmp.vat.question": (
+        "Which documents of the month look unusual before we file the VAT return? VAT errors, missing VAT codes, VAT numbers.",
+        "Millised kuu dokumendid on enne käibedeklaratsiooni esitamist ebatavalised? Käibemaksu vead, puuduvad käibemaksukoodid ja KMKR numbrid."),
+    "cmp.vat.spec.month": ("Month (YYYY-MM, default the last full month)", "Kuu (AAAA-KK, vaikimisi eelmine kuu)"),
+    "cmp.vat.bad_month": (
+        "Give the month as YYYY-MM. It cannot be in the future.",
+        "Sisesta kuu kujul AAAA-KK. See ei saa olla tulevikus."),
+    "cmp.vat.finding": ("What looks unusual", "Mis on ebatavaline"),
+    "cmp.vat.document": ("Document", "Dokument"),
+    "cmp.vat.numbers": ("Numbers", "Numbrid"),
+    "cmp.vat.contact": ("Contact", "Kontakt"),
+    "cmp.vat.sum": ("Sum without VAT", "Summa käibemaksuta"),
+    "cmp.vat.details": ("Details", "Selgitus"),
+    "cmp.vat.check.no_code": ("Row without a VAT code", "Käibemaksukoodita rida"),
+    "cmp.vat.check.ledger": ("Ledger row without the usual VAT code", "Kanderida ilma tavapärase käibemaksukoodita"),
+    "cmp.vat.check.vat_account": ("Entry made by hand on a VAT account", "Käsitsi tehtud kanne käibemaksukontol"),
+    "cmp.vat.check.difference": ("VAT does not match the VAT code", "Käibemaks ei vasta käibemaksukoodile"),
+    "cmp.vat.check.new_code": ("New VAT code for this contact", "Kontakti jaoks uus käibemaksukood"),
+    "cmp.vat.check.sale_number": ("EU sale with zero VAT and no VAT number", "0% käibemaksuga EL-i müük ilma KMKR numbrita"),
+    "cmp.vat.check.purchase_number": (
+        "Input VAT, but the supplier has no VAT number",
+        "Sisendkäibemaks, kuid tarnijal puudub KMKR number"),
+    "cmp.vat.transactions": ("ledger transactions", "finantskanded"),
+    "cmp.vat.looked": ("Confirmed documents checked for {month}: {what}.", "Kontrollisin kinnitatud dokumente, {month}: {what}."),
+    "cmp.vat.found": ("Documents that look unusual. {what}.", "Ebatavalised dokumendid. {what}."),
+    "cmp.vat.nothing": ("I see nothing unusual in what I checked.", "Kontrollitud dokumentides ma midagi ebatavalist ei leidnud."),
+    "cmp.vat.nothing_partly": (
+        "I see nothing unusual in the part that I could check. The check is not complete.",
+        "Selles osas, mida sain kontrollida, ma midagi ebatavalist ei leidnud. Kontroll ei ole täielik."),
+    "cmp.vat.nothing_read": ("I could not check the documents of this month.", "Selle kuu dokumente ma kontrollida ei saanud."),
+    "cmp.vat.left_out": (
+        "Not checked, because Books did not give all the data: {what}.",
+        "Kontrollimata jäi, sest Books ei andnud kõiki andmeid: {what}."),
+    "cmp.vat.no_proof": (
+        "This is a list of unusual documents, not a VAT return and not tax advice. A document in the list can be right, and an empty list does not prove that the return is right.",
+        "See on ebatavaliste dokumentide loend, mitte käibedeklaratsioon ega maksunõu. Loendis olev dokument võib olla õige ja tühi loend ei tõesta, et deklaratsioon on õige."),
+    "cmp.vat.more": ("The table shows the {shown} most important rows of {n}.", "Tabelis on {shown} tähtsamat rida, kokku on neid {n}."),
+    "cmp.vat.unconfirmed": (
+        "Not confirmed, so not in the VAT return yet (sums with VAT): {what}.",
+        "Kinnitamata ja seetõttu veel käibedeklaratsioonist väljas (summad käibemaksuga): {what}."),
+    "cmp.vat.why_code": (
+        "Why a missing VAT code matters: the VAT report of Books leaves out a ledger row on a sales or cost account when its VAT code is missing or wrong.",
+        "Miks puuduv käibemaksukood on oluline: Booksi käibemaksuaruanne jätab müügi- või kulukonto kanderea välja, kui selle käibemaksukood puudub või on vale."),
+    "cmp.vat.usual": (
+        "Purchase invoices without VAT that have rows without a VAT code and are not in the table: {n}. The supplier has no VAT number or usually has no VAT code.",
+        "Käibemaksuta ostuarveid, millel on käibemaksukoodita ridu ja mida tabelis ei ole: {n}. Tarnijal puudub KMKR number või tema arvetel tavaliselt käibemaksukoodi ei ole."),
+    "cmp.vat.cost_rows": (
+        "Ledger rows without a VAT code on cost accounts that usually have one: {n}. They are not in the table, because accruals and depreciation normally have no VAT code. Purchase invoices are checked separately.",
+        "Käibemaksukoodita kanderidu kulukontodel, kus kood tavaliselt on: {n}. Tabelis neid ei ole, sest perioodistamisel ja kulumil käibemaksukoodi tavaliselt ei ole. Ostuarveid kontrollin eraldi."),
+    "cmp.vat.skipped": (
+        "Sales invoices whose VAT I did not calculate: {n}. They have freight, reverse charge, a special row or a VAT code without one clear rate.",
+        "Müügiarveid, mille käibemaksu ma üle ei arvutanud: {n}. Neil on veokulu, pöördkäibemaks, eriliiki rida või käibemaksukood, millel pole üht kindlat määra."),
+    "cmp.vat.empty": ("There are no confirmed documents in {month}.", "Kuus {month} ei ole ühtegi kinnitatud dokumenti."),
+    "cmp.vat.compared": (
+        "What is usual comes from the documents from {day} to {end}.",
+        "Tavapärase leidsin ajavahemiku {day} – {end} dokumentidest."),
+    "cmp.vat.limits": (
+        "Rows below 1.00 are not listed. An entry on two VAT accounts, or one that brings a VAT account to zero for the month, counts as the closing of the VAT period. Documents entered or changed after the filing are a separate question: “What was entered after we filed the VAT return?”",
+        "Ridu summaga alla 1,00 loendis ei ole. Kande, mis on kahel käibemaksukontol või viib käibemaksukonto kuu deebet- ja kreeditkäibe tasakaalu, loen käibemaksuperioodi sulgemiseks. Pärast esitamist sisestatud või muudetud dokumentide kohta küsi eraldi: „Mida sisestati pärast käibedeklaratsiooni esitamist?“"),
+    "cmp.vat.no_rate": ("sum unknown, no exchange rate", "summa teadmata, kurss puudub"),
+    "cmp.vat.contacts": ("{n} contacts", "{n} kontakti"),
+    "cmp.vat.ledger": (
+        "Account {account}: {coded} of {n} rows have a VAT code.",
+        "Konto {account}: käibemaksukood on {coded} real {n}-st."),
+    "cmp.vat.account": (
+        "Account {account}. No row of the entry has a VAT code.",
+        "Konto {account}. Kande ühelgi real ei ole käibemaksukoodi."),
+    "cmp.vat.difference": (
+        "VAT on the document {vat}, VAT code {codes} gives {expected}.",
+        "Dokumendil on käibemaks {vat}, käibemaksukoodi {codes} järgi oleks see {expected}."),
+    "cmp.vat.calculated": (
+        "VAT on the document {vat}, Books calculates {expected}.",
+        "Dokumendil on käibemaks {vat}, Books arvutab {expected}."),
+    "cmp.vat.rate_first": (
+        "Most invoices with this code differ. Check first if the rate of the code was changed later.",
+        "Enamikul selle koodiga arvetel käibemaksusummad ei klapi. Kontrolli kõigepealt, kas koodi määra on hiljem muudetud."),
+    "cmp.vat.new_code": ("VAT code now {now}, before {before}.", "Käibemaksukood on nüüd {now}, varem {before}."),
+    "cmp.vat.free": ("VAT code {codes} has rate 0.", "Käibemaksukoodi {codes} määr on 0."),
+    "cmp.vat.deducted": ("Input VAT {vat}.", "Sisendkäibemaks {vat}."),
 
     "cmp.ahead.name": (
         "Money in the next weeks",

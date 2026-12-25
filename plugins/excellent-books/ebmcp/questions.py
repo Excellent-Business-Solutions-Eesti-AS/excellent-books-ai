@@ -12,7 +12,7 @@ NAMES = {"en": "English", "et": "Eesti", "fi": "Suomi", "lv": "Latviešu", "lt":
 GROUPS = {
     "month": {"month": "month-overview", "sales": "sales-by-month", "sales_customers": "sales-by-month",
               "profit": "gross-profit-by-month", "suppliers": "purchases-by-month"},
-    "customers": {"owes": None, "pays_late": "payment-habits", "customer": None, "not_invoiced": "customers-without-invoices",
+    "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
     "stock": {"deliver": "deliver-today", "order": "order-status", "late": "order-status", "free": "item-stock",
               "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
@@ -22,9 +22,10 @@ GROUPS = {
               "below_cost": "prices-below-cost"},
     "purchases": {"arrive": "goods-on-the-way", "arrive_order": "goods-on-the-way",
                   "pay": None, "einvoices": "e-invoices-not-entered",
-                  "payments": "invoices-on-unconfirmed-payments", "enough": "money-ahead"},
+                  "payments": "invoices-on-unconfirmed-payments", "enough": "money-ahead",
+                  "dearer": "purchase-price-rises"},
     "books": {"trial": None, "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
-              "after_vat": "late-entries",
+              "vat_check": "vat-check", "after_vat": "late-entries",
               "accruals": "accruals-due", "locked": "invoice-change-check", "year": "new-year-check"},
     "cards": {"items": "card-gaps", "contacts": "card-gaps"},
     "files": {"excel": None, "pdf": None},
@@ -54,6 +55,7 @@ TEXTS = {
     "ask.pays_late": (
         "Which customers pay late, and is it getting worse?",
         "Millised kliendid maksavad arveid hilinemisega ja kas see läheb hullemaks?"),
+    "ask.remind": ("Whom should I remind about unpaid invoices today?", "Kellele peaksin täna tasumata arvete kohta meeldetuletuse saatma?"),
     "ask.customer": (
         "Give me an overview of customer 1010: debt, latest invoices and orders.",
         "Anna ülevaade kliendist 1010: võlg, viimased arved ja tellimused."),
@@ -93,12 +95,14 @@ TEXTS = {
         "Which unpaid invoices are already on an unconfirmed receipt or payment?",
         "Millised tasumata arved on juba kinnitamata laekumisel või tasumisel?"),
     "ask.enough": ("Will we have enough money in the next weeks?", "Kas meil on lähinädalatel piisavalt raha?"),
+    "ask.dearer": ("Which purchase prices went up?", "Millised ostuhinnad on tõusnud?"),
     "ask.group.books": ("Bookkeeping", "Raamatupidamine"),
     "ask.trial": ("Show the trial balance for last month.", "Näita eelmise kuu saldoaruannet."),
     "ask.ledger": (
         "Why does the sales ledger not match its account?", "Miks müügireskontro ei klapi konto saldoga?"),
     "ask.stock_value": (
         "Why does the stock value not match the stock account?", "Miks laoseisu väärtus ei klapi laokontoga?"),
+    "ask.vat_check": ("Is the VAT of November ready to file?", "Kas novembri käibemaksuga on kõik korras?"),
     "ask.after_vat": (
         "What was entered in November after we filed the VAT return?",
         "Mida sisestati novembrisse pärast käibedeklaratsiooni esitamist?"),

@@ -209,4 +209,8 @@ def verified(plan, outcome: dict) -> bool:
         buckets = ("created", "refused", "not_attempted", "roles_added", "flags_not_set")
         accounted = sum(len(outcome.get(bucket, ())) for bucket in buckets)
         return accounted == len(plan.envelope.writes) + len(plan.payload.get("refused", ()))
+    if plan.envelope.kind == "records":
+        # A refusal clears the marker only with the same proof as for one record.
+        return (sum(len(outcome.get(b, ())) for b in ("created", "refused", "not_attempted")) == len(plan.payload["records"])
+                and all(row.get("proof") == write_outcome.WRITE_SEQUENCE_PROOF for row in outcome["refused"]))
     return False

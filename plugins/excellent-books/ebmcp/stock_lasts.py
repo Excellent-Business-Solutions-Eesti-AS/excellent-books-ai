@@ -28,7 +28,7 @@ _FAR = 366                      # for one item: look so far ahead
 _FIRST = 50                     # lines to look through for the first movement of an item
 _SHOWN = 3
 _NAMED = 10
-_ORDERS = 5                     # ready purchase orders in one answer
+_ORDERS = 10                    # ready purchase orders in one answer (changes.MAX_RECORDS)
 _ORDER_ROWS = 300               # rows in them together: the answer has a size limit
 _PURCHASE_ITEM = "VEName DefaultChoice Location NormPOQty MinPOQty"
 _DEFAULT = {"filter.DefaultChoice": "1"}
@@ -300,22 +300,26 @@ def run(reader, spec, language, hr_gate, today):
 
 
 def _calls(ready, warehouse, language):
-    """One plan_record_change call for each supplier, the one with the most items first. The person approves each order.
-    Quantities on unconfirmed purchase orders are taken off already."""
+    """One plan_record_change call with an order for each supplier, the one with the most items first. The person approves
+    them together. Quantities on unconfirmed purchase orders are taken off already."""
     from .changes import MAX_ROWS
 
     if not ready:
         return None
     found = sorted(ready.items(), key=lambda pair: (-len(pair[1]), pair[0]))
-    calls = [dict(register="POVc", fields={"VECode": code} | ({"Location": warehouse} if warehouse else {}), rows=rows[at:at + MAX_ROWS],
-                  language=language) for code, rows in found for at in range(0, len(rows), MAX_ROWS)]
-    why = ("plan_record_change calls, one purchase order for each supplier, unconfirmed. Make them only when the person wants the orders, "
-           "one by one: the person approves each. Quantities on unconfirmed purchase orders are taken off already.")
-    fit = next((n for n in range(1, _ORDERS) if sum(len(c["rows"]) for c in calls[:n + 1]) > _ORDER_ROWS), _ORDERS)
-    if len(calls) > fit:
-        why += f" These are the first {fit} of {len(calls)}. For the others run this answer with supplier: " + ", ".join(
-            dict.fromkeys(c["fields"]["VECode"] for c in calls[fit:][:50])) + "."
-    return dict(why=why, calls=calls[:fit])
+    orders = [dict(fields={"VECode": code} | ({"Location": warehouse} if warehouse else {}), rows=rows[at:at + MAX_ROWS])
+              for code, rows in found for at in range(0, len(rows), MAX_ROWS)]
+    fit = next((n for n in range(1, _ORDERS) if sum(len(o["rows"]) for o in orders[:n + 1]) > _ORDER_ROWS), _ORDERS)
+    first = orders[:fit]
+    why = ("One plan_record_change call: " + (
+        "a purchase order for each supplier, unconfirmed. Make it only when the person wants the orders. One approval covers all of them. "
+        "For fewer orders leave out records." if len(first) > 1 else
+        "a purchase order, unconfirmed. Make it only when the person wants the order.")
+        + " Quantities on unconfirmed purchase orders are taken off already.")
+    if len(orders) > fit:
+        why += f" These are the first {fit} of {len(orders)}. For the others run this answer with supplier: " + ", ".join(
+            dict.fromkeys(o["fields"]["VECode"] for o in orders[fit:][:50])) + "."
+    return dict(why=why, calls=[dict(register="POVc", **({"records": first} if len(first) > 1 else first[0]), language=language)])
 
 
 def _sold(read, reader, start, today, item, warehouse):
