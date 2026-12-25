@@ -191,6 +191,7 @@ def _slower(reader, language, hr_gate, today, base, income, points):
 def run(reader, spec, language, hr_gate, today):
     text = partial(_text, language)
     title, unread = text("name"), []
+    reader.unread = unread
 
     def read(label, register, fields, period=None, lines=""):
         rows = _read(reader, register, fields, {}, language, hr_gate, period, lines=lines, filters={})
@@ -222,6 +223,7 @@ def run(reader, spec, language, hr_gate, today):
         if (older := _older(reader, quiet, register, since[register])) is not None:
             invoices[register] += older
             del since[register]
+    reader.cut = bool(since)
     sales, bills = invoices.values()
 
     income, in_used, in_unused = _open(sales, "CustCode", "CustName", prepaid)
@@ -260,7 +262,12 @@ def run(reader, spec, language, hr_gate, today):
         return dict(low=money(low), when=when)
 
     ends = [""] * (1 + bool(sent)) + [(today - timedelta(days=1)).isoformat()] + [last for _, last in weeks]
-    slower, slower_unread = _slower(reader, language, hr_gate, today, base, income, [(*p, last) for p, last in zip(points, ends)])
+    slower, slower_unread = ([], []) if reader.brief else _slower(
+        reader, language, hr_gate, today, base, income, [(*p, last) for p, last in zip(points, ends)])
+
+    reader.points = points, careful, slower
+    if slower_unread:
+        reader.cut = True
 
     notes = [text("sum", start=money(start), **lowest(points)) if bank else text("no_balance", why=why, **lowest(points)).replace("  ", " ")]
     if late:

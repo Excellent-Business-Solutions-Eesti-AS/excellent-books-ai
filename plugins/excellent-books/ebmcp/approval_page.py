@@ -815,7 +815,7 @@ def render_outcome(outcome, register, language, copy, *, local=False, message=No
     sentences = summary.splitlines()
     evidence = preview_texts.write_result(outcome, register, language, person=True)
     sentences += _evidence(evidence, register, language, copy)
-    for bucket in ("created", "refused", "not_found_after_create", "unverified") if evidence.get("records_planned") else ():
+    for bucket in ("created", "updated", "not_as_planned", "refused", "not_found_after_create", "unverified") if evidence.get("records_planned") else ():
         for row in evidence.get(bucket) or ():
             name = row.get("record_id") or preview_texts.record_place(row["record"], evidence["records_planned"])
             sentences += [f"{name}: {_result_text(text)}" for text in _evidence(row, register, language, copy)]
@@ -977,7 +977,7 @@ _NOTES = ("confirm", "note")
 def _changes_existing_record(envelope):
     """The race gap exists wherever an existing record is changed, whatever the label:
     OK-ing a document is a PATCH with operation "approve" (review M2)."""
-    return envelope.kind == "record_change" and (
+    return envelope.kind in ("record_change", "records") and (
         envelope.before != "" or any(write[0] == "PATCH" for write in envelope.writes))
 
 
@@ -1223,16 +1223,7 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
         else:
             # A record change's top-level details (action, record_id) are the connector's own.
             parts.append(_with_connector_names(True, _preview_pairs, details, register, language))
-    warnings = list(_person_warnings(data))
-    if warnings:
-        parts.append(f'<section class="warning" role="note"><h2>{_text(copy["warning"])}</h2>')
-        for warning in warnings:
-            if isinstance(warning, dict) and "why" in warning:
-                parts.append(f"<p>{_value(warning['why'])}</p>")
-                parts.append(_preview_pairs(_warning_fields(warning, register, language), register, language))
-            else:
-                parts.append(f"<p>{_value(warning)}</p>")
-        parts.append("</section>")
+    parts.extend(_warning_section(data, copy, register, language))
     notes = [data[k] for k in _NOTES if data.get(k) and (pending or k != "note")]
     if summary:
         notes.append(summary)
@@ -1242,19 +1233,47 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
     return parts
 
 
+def _warning_section(data, copy, register, language):
+    warnings = list(_person_warnings(data))
+    if not warnings:
+        return []
+    parts = [f'<section class="warning" role="note"><h2>{_text(copy["warning"])}</h2>']
+    for warning in warnings:
+        if isinstance(warning, dict) and "why" in warning:
+            parts.append(f"<p>{_value(warning['why'])}</p>")
+            parts.append(_preview_pairs(_warning_fields(warning, register, language), register, language))
+        else:
+            parts.append(f"<p>{_value(warning)}</p>")
+    return [*parts, "</section>"]
+
+
 def _records_drawn(data, copy, register, language, hide_secrets, pending):
     """Every record in full under its number, drawn as the preview of one record is."""
     shown = preview_texts.project(dict(data, records=None), language)
     parts = [f'<p class="records"><strong>{_text(shown["title"])}</strong></p>']
     for heading, record in _record_headings(data, register, language):
         parts.append(f'<h2 class="record">{_text(heading)}</h2>')
+        record, identity = _identity(record)
+        if identity:                            # a price: what it belongs to, before and after
+            parts.append(_preview_pairs(identity, register, language))
+            parts.append(_field_table(record["fields"], copy, register, language))
+            parts.extend(_warning_section(preview_texts.project(record, language), copy, register, language))
+            continue
         parts.extend(_preview_drawn(json.dumps(record), copy, register=register, language=language,
                                     kind="record_change", hide_secrets=hide_secrets, pending=pending))
     if note := shown.get("price_note"):
         parts.append(f"<p>{_text(note)}</p>")
+    parts.extend(_warning_section(shown, copy, register, language))
     if pending:
         parts.append(f'<section class="confirm"><p>{_text(shown["note"])}</p></section>')
     return parts
+
+
+def _identity(record):
+    """What an existing record is known by (its list, code and name), apart from the rest of its preview."""
+    identity = record.get("identity", {})
+    hidden = ("identity", "record_id") if identity else ()
+    return {key: value for key, value in record.items() if key not in hidden}, identity
 
 
 def _record_headings(data, register, language):
@@ -1417,15 +1436,39 @@ def chat_confirmation(envelope, register, language, *, company="", for_approval=
     return text(False) if full and len(full) > 2900 else full
 
 
+_ITEM = ("Code", "ArtCode", "Name", "item_name")
+
+
+def _price_lines(records, register, language, copy):
+    """One line for one price, so a person can read many of them. What is the same for all of them is said once, above."""
+    identities = [_identity(record)[1] for record in records]
+    same = {k: v for k, v in identities[0].items() if k not in _ITEM and all(i.get(k) == v for i in identities)}
+    yield from _chat_pairs({k: v for k, v in same.items() if k != "PLCode"}, register, language)       # the title names the one price list
+    yield ""
+    for number, (record, identity) in enumerate(zip(records, identities), 1):
+        code, *name = [_chat_value(identity[k]) for k in _ITEM if identity.get(k)]
+        more = "; ".join(_chat_pairs({k: v for k, v in identity.items() if k not in same and k not in _ITEM}, register, language))
+        values = "; ".join(line.partition(": ")[2] for line in _chat_fields(record["fields"], register, language))
+        yield f"{number}. {', '.join([code + (f' ({more})' if more else ''), *name])}: {values}"       # the name last: Books' own text
+        yield from (f"   {copy['warning']}: {_chat_value(warning)}" for warning in _person_warnings(preview_texts.project(record, language)))
+
+
 def _chat_records(envelope, data, register, language, *, for_approval, item_names):
     """Every record in full under its number, as the text of one record is."""
+    copy = page_texts.page_copy(language)
     shown = preview_texts.project(dict(data, records=None), language)
     parts = [_chat_value(shown["title"])]
-    for heading, record in _record_headings(data, register, language):
+    prices = all(_identity(record)[1] and set(record) <= {"register", "record_id", "identity", "fields", "warnings"} for record in data["records"])
+    if prices:
+        parts += _price_lines(data["records"], register, language, copy)
+    for heading, record in () if prices else _record_headings(data, register, language):
+        record, identity = _identity(record)
         single = replace(envelope, kind="record_change", operation="create", preview=json.dumps(record))
-        parts += ["", heading, _chat_confirmation_text(single, register, language, company="", for_approval=for_approval,
+        parts += ["", heading, *_chat_pairs(identity, register, language), _chat_confirmation_text(single, register, language, company="", for_approval=for_approval,
                                                        item_names=item_names, headed=True)]
-    parts += ["", *(_chat_value(shown[key]) for key in ("price_note", "note") if key in shown)]
+    parts += ["", *([copy["race_gap"]] if _changes_existing_record(envelope) else ()),
+              *(_chat_value(shown[key]) for key in ("price_note", "note") if key in shown),
+              *(f"{copy['warning']}: {_chat_value(warning)}" for warning in _person_warnings(shown))]
     return "\n".join(parts)
 
 
@@ -1507,7 +1550,7 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
                 parts.extend(_chat_pairs({key: data[key]}, register, language))
         if "price_note" in display:
             parts.append(_chat_value(display["price_note"]))
-    if _changes_existing_record(envelope):
+    if not headed and _changes_existing_record(envelope):
         parts.append(copy["race_gap"])
     if note := display.get("note"):
         parts.append(_chat_value(note))

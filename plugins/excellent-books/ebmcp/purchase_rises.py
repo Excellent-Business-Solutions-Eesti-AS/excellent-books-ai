@@ -6,9 +6,11 @@ copy from the item card.
 """
 import re
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from fractions import Fraction
 from functools import partial
+from types import SimpleNamespace
 
 from . import reports
 from .comparison_texts import amount_text, decimal_sign, say
@@ -21,6 +23,7 @@ _DAYS, _LONGEST = 90, 366
 _YEAR = timedelta(days=365)     # the prices before are from so many days
 _PART = timedelta(days=45)      # one read of the goods receipts covers so many days and the day before them
 _RESERVE = 30                   # of 120 seconds: for the item cards of the listed items
+VAT_FIELDS = "VATCode IncVatpr ExVatpr ValidFrom ValidUntil"
 _PERCENT, _MOST = Decimal(2), 1000
 _THIN = 10                      # percent: a margin under this is named
 _NAMED = 5
@@ -102,12 +105,26 @@ def _rate(head, base):
     return None if base else Decimal(1)
 
 
+def vat_rate(code, day, rates):
+    return next((r for r in rates or [] if code and r.get("VATCode") == code
+                 and r.get("ValidFrom", "") <= day <= r.get("ValidUntil", "9999-12-31")), None)
+
+
+def vat_factor(code, day, rates):
+    """1.24 for 24 %. None: no rate for this VAT code on this day."""
+    rate = vat_rate(code, day, rates)
+    if rate is None:
+        return None
+    if not rate.get("ExVatpr") and rate.get("IncVatpr"):
+        return 100 / (100 - Fraction(_value(rate, "IncVatpr")))
+    return 1 + Fraction(_value(rate, "ExVatpr")) / 100
+
+
 def _net(value, code, day, rates):
     """The price without VAT. None: no rate for this VAT code on this day."""
     from . import comparisons as cmp
 
-    rate = next((r for r in rates or [] if code and r.get("VATCode") == code
-                 and r.get("ValidFrom", "") <= day <= r.get("ValidUntil", "9999-12-31")), None)
+    rate = vat_rate(code, day, rates)
     return rate and cmp._line_net(dict(Sum=value, InclVAT="2", VATCode=code, InvDate=day), {code: [rate]})
 
 
@@ -180,24 +197,29 @@ def _prices(parts, start, base, item, vat_rates):
     return pairs, last, names, out, covered
 
 
+def vat_codes(read, cards, setting):
+    """{item: VAT code of its sales}: of the item, of its item group, else the usual one of the company. None: nobody knows."""
+    groups = {}
+    if any(not c.get("VATCode") and c.get("Group") for c in cards.values()):
+        found = read("ITVc", "Code VATCodeDom")
+        groups = None if found is None else {r.get("Code"): r.get("VATCodeDom") for r in found}
+    return {code: card.get("VATCode") or (None if groups is None and card.get("Group")       # an unread group can have a rate of its own
+                                          else (groups or {}).get(card.get("Group")) or setting.get("VATCodeDom"))
+            for code, card in cards.items()}
+
+
 def _sale_prices(read, cards, today, vat_rates):
     """{item: base price of one unit without VAT, None without one}. None when nobody knows if the prices have VAT in them."""
     setting = read("AccBlock", "BasePriceInclVAT VATCodeDom")
     if setting is None:
         return None
     setting = (setting or [{}])[0]
-    taxed, groups = setting.get("BasePriceInclVAT", "0") not in ("", "0"), {}
-    if taxed and any(not c.get("VATCode") and c.get("Group") for c in cards.values()):
-        found = read("ITVc", "Code VATCodeDom")
-        groups = None if found is None else {r.get("Code"): r.get("VATCodeDom") for r in found}
-    prices = {}
+    taxed = setting.get("BasePriceInclVAT", "0") not in ("", "0")
+    codes, prices = vat_codes(read, cards, setting) if taxed else {}, {}
     for code, card in cards.items():
         price = _value(card, "UPrice1") / (_value(card, "PriceFactor") or 1)
         if taxed:
-            code_vat = card.get("VATCode")
-            if not code_vat and not (groups is None and card.get("Group")):       # an unread group can have a rate of its own
-                code_vat = (groups or {}).get(card.get("Group")) or setting.get("VATCodeDom")
-            price = _net(price, code_vat, today.isoformat(), vat_rates())
+            price = _net(price, codes[code], today.isoformat(), vat_rates())
         prices[code] = price if price and price > 0 else None
     return prices
 
@@ -207,41 +229,40 @@ def _rounded(price):
     return price.quantize(Decimal("0.01") if price >= 1 else Decimal("0.0001"), ROUND_HALF_UP)
 
 
-def run(reader, spec, language, hr_gate, today):
+def compared(reader, spec, language, hr_gate, today, card_fields=""):
+    """What was bought in both periods, the rises and the item cards of the listed items. The answer for new sales prices starts here too."""
     from . import comparisons as cmp
 
-    text = partial(_text, language)
     least, days = _percent(spec), _days(spec.get("days", _DAYS))
     supplier, item = (str(spec.get(k, "")).strip() for k in ("supplier", "item"))
     start = today - timedelta(days=days - 1)
-    first, title, unread, kept = start - _YEAR, text("name"), [], {}
-    names_of = {"PUVc": "cmp.goods.PUVc.plural", "BaseCurBlock": "cmp.month.base", "INVc": "cmp.confirm.check_items"}
+    first, unread, kept = start - _YEAR, [], {}
 
     def read(register, fields, span=None, lines="", filters={}, codes=None):        # {}: no filter of the other answers
         rows = _read(reader, register, fields, {}, language, hr_gate, span, lines=lines, filters=filters, codes=codes)
         if rows is None and register != "PUVc":
-            unread.append(say(language, names_of.get(register, "cmp.rise.read_" + register)))
+            unread.append(say(language, _NAMES.get(register, "cmp.rise.read_" + register)))
         return rows
 
     def vat_rates():
         if "rates" not in kept:
-            kept["rates"] = read("VATCodeBlock", "VATCode IncVatpr ExVatpr ValidFrom ValidUntil")
+            kept["rates"] = read("VATCodeBlock", VAT_FIELDS)
         return kept["rates"]
 
     base = next((r["BaseCur1"] for r in read("BaseCurBlock", "BaseCur1") or [] if r.get("BaseCur1")), "")
     parts = _receipts(read, reader, first, start, today, {"filter.VECode": supplier} if supplier else {})
     pairs, last, names, out, covered = _prices(parts, start, base, item, vat_rates)
     if covered is None or covered >= start:
-        return title, [], [text("no_table", names=say(language, names_of["PUVc"]))]
+        return None
 
-    table, fell, new, compared = [], 0, 0, 0
+    table, fell, new, both = [], 0, 0, 0
     for key, (before, now) in pairs.items():
         if not now.receipts:
             continue
         if not before.receipts:
             new += 1
             continue
-        compared += 1
+        both += 1
         percent = (now.price / before.price - 1) * 100
         fell += percent < 0 and -percent >= least
         up = percent > 0 and percent >= least
@@ -255,11 +276,49 @@ def run(reader, spec, language, hr_gate, today):
         if at and reader.remaining() < _RESERVE / 2:
             unlooked = len(codes) - at
             break
-        found = read("INVc", "Code Name UPrice1 PriceFactor VATCode Group", codes=set(codes[at:at + cmp.EXACT_CARDS]))
+        found = read("INVc", "Code Name UPrice1 PriceFactor VATCode Group" + card_fields, codes=set(codes[at:at + cmp.EXACT_CARDS]))
         if found is None:
             break
         cards |= {r.get("Code", "").upper(): r for r in found}
-    sales = _sale_prices(read, cards, today, vat_rates) if cards else {}
+    return SimpleNamespace(read=read, vat_rates=vat_rates, unread=unread, base=base, least=least, start=start, first=first, covered=covered, today=today,
+                           pairs=pairs, last=last, names=names, out=out, table=table, fell=fell, new=new, both=both, cards=cards, unlooked=unlooked)
+
+
+def doubts(f, language):
+    """What was not compared or not read, for the notes."""
+    notes = []
+    if f.new:
+        notes.append(_text(language, "new", day=_show(f.start.isoformat()), n=f.new))
+    if f.covered > f.first:
+        notes.append(_text(language, "cut", day=_show(f.covered.isoformat())))
+    if f.unread:
+        notes.append(say(language, "cmp.deliver.unread", names=", ".join(dict.fromkeys(f.unread))))
+    return notes
+
+
+def basis(f, language):
+    notes = []
+    if f.out:
+        notes.append(_text(language, "left_out", items="; ".join(f"{say(language, _OUT.get(key, 'cmp.rise.out.' + key))}: {n}" for key, n in f.out.most_common())))
+    return [*notes, _text(language, "basis", start=_show(f.start.isoformat()), end=_show(f.today.isoformat()), first=_show(f.covered.isoformat()),
+                          last=_show((f.start - timedelta(days=1)).isoformat()))]
+
+
+def nothing(f, language):
+    return _text(language, "nothing", start=_show(f.start.isoformat()), end=_show(f.today.isoformat()))
+
+
+def last_price(language, day, price):
+    return _text(language, "last", price=decimal_sign(language, str(_rounded(price))), day=_show(day))
+
+
+def run(reader, spec, language, hr_gate, today):
+    text, title = partial(_text, language), _text(language, "name")
+    f = compared(reader, spec, language, hr_gate, today)
+    if f is None:
+        return title, [], [text("no_table", names=say(language, _NAMES["PUVc"]))]
+    least, table, cards, base = f.least, f.table, f.cards, f.base
+    sales = _sale_prices(f.read, cards, today, f.vat_rates) if cards else {}
 
     def money(value):
         return f"{amount_text(language, value)} {base}".rstrip()
@@ -276,9 +335,9 @@ def run(reader, spec, language, hr_gate, today):
         shown = card.get("Code", code)
         if len(now.receipts) == 1:
             remarks.append(text("one"))
-        day, _, price = last[code, who]
+        day, _, price = f.last[code, who]
         if abs(price / now.price - 1) * 100 >= max(least, _PERCENT):
-            remarks.append(text("last", price=decimal_sign(language, str(_rounded(price))), day=_show(day)))
+            remarks.append(last_price(language, day, price))
         margins = [sale and number((sale - side.price) / sale * 100) for side in (before, now)]
         if sale and sale < now.price:
             below.append(shown)
@@ -287,39 +346,33 @@ def run(reader, spec, language, hr_gate, today):
             thin.append(shown)
             remarks.append(text("thin", n=_THIN))
         unit = now.price - before.price
-        rows.append((shown, card.get("Name", ""), f"{names[who]} ({who})" if names[who] else who, float(_rounded(before.price)),
+        rows.append((shown, card.get("Name", ""), f"{f.names[who]} ({who})" if f.names[who] else who, float(_rounded(before.price)),
                      float(_rounded(now.price)), float(number(unit, "0.01" if now.price >= 1 else "0.0001")), float(number(percent)),
                      float(now.quantity), len(now.receipts), float(number(extra, "0.01")),
                      *("" if v is None else float(v) for v in (sale and _rounded(sale), *margins)), "; ".join(remarks)))
 
-    since, risen = _show(start.isoformat()), [r for r in table if r[5]]
+    since, risen = _show(f.start.isoformat()), [r for r in table if r[5]]
     limit = decimal_sign(language, f"{least.normalize():f}")
-    if not compared:
-        notes = [text("nothing", start=since, end=_show(today.isoformat()))]
+    if not f.both:
+        notes = [nothing(f, language)]
     elif risen:
-        notes = [text("sum", percent=limit, n=len(risen), all=compared, day=since, amount=money(sum(r[4] for r in risen))),
+        notes = [text("sum", percent=limit, n=len(risen), all=f.both, day=since, amount=money(sum(r[4] for r in risen))),
                  text("biggest", names="; ".join(f"{cards.get(code, {}).get('Name') or code} ({code}), +{decimal_sign(language, str(number(percent)))} %, "
                                                  f"{money(extra)}" for (code, _), _, _, percent, extra, _ in risen[:3]))]
     else:
-        notes = [text("none", percent=limit, all=compared)]
+        notes = [text("none", percent=limit, all=f.both)]
     if below or thin:
         notes.append(text("low", below=named(below), thin=named(thin), n=_THIN))
-    if fell and not item:
-        notes.append(text("fell", percent=limit, n=fell))
-    if new:
-        notes.append(text("new", day=since, n=new))
-    if covered > first:
-        notes.append(text("cut", day=_show(covered.isoformat())))
-    if unread:
-        notes.append(say(language, "cmp.deliver.unread", names=", ".join(dict.fromkeys(unread))))
-    if unlooked:
-        notes.append(text("cards_cut", n=unlooked))
+    if f.fell and not str(spec.get("item", "")).strip():
+        notes.append(text("fell", percent=limit, n=f.fell))
+    notes += doubts(f, language)
+    if f.unlooked:
+        notes.append(text("cards_cut", n=f.unlooked))
     if sales and (unpriced := sum(v is None for v in sales.values())):
         notes.append(text("no_sale", n=unpriced))
-    if out:
-        notes.append(text("left_out", items="; ".join(f"{say(language, _OUT.get(key, 'cmp.rise.out.' + key))}: {n}" for key, n in out.most_common())))
-    return title, rows, [*notes, text("basis", start=since, end=_show(today.isoformat()), first=_show(covered.isoformat()),
-                                      last=_show((start - timedelta(days=1)).isoformat())), text("limits")]
+    return title, rows, [*notes, *basis(f, language), text("limits")]
 
 
+_NAMES = {"PUVc": "cmp.goods.PUVc.plural", "BaseCurBlock": "cmp.month.base", "INVc": "cmp.confirm.check_items",
+          "PLDefVc": "cmp.newprice.read_PLDefVc", "PLVc": "cmp.newprice.read_PLVc"}
 _OUT = {"unconfirmed": "cmp.serial.read_drafts_PUVc"}

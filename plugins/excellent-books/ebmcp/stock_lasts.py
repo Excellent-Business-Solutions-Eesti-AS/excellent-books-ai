@@ -20,7 +20,7 @@ _NUMBERS = dict(days=30, period=90)
 _CODES = ("item", "supplier", "warehouse")
 _LONGEST = 731
 _PART = timedelta(days=30)      # one read of the history covers so many days and the day before them
-_RESERVE = 60                   # of 120 seconds: the history of a busy company gets the first half
+_RESERVE = 60                   # of 120 seconds, and half of a shorter time: the history of a busy company gets the first half
 _WEEK = 7                       # a new item: one good first day is not the pace of every day
 _FEW = 3                        # days with sales: fewer prove little
 _CHECKED = 200                  # items to look at one by one, the soonest first
@@ -134,6 +134,7 @@ def run(reader, spec, language, hr_gate, today):
     item, supplier, warehouse = (str(spec.get(k, "")).strip() for k in _CODES)
     until, start = today + timedelta(days=ahead), today - timedelta(days=period - 1)
     title, unread = text("name"), []
+    reader.unread = unread
 
     def read(name, register, fields, span=None, lines="", filters={}, codes=None, **more):      # {}: no filter of the other answers
         rows = _read(reader, register, fields, {}, language, hr_gate, span, lines=lines, filters=filters, codes=codes, **more)
@@ -157,7 +158,8 @@ def run(reader, spec, language, hr_gate, today):
         if not choices:
             return title, [], [text("no_items", supplier=supplier)]
 
-    sold, sale_days, covered = _sold(read, reader, start, today, item, warehouse)
+    reserve = _RESERVE * min(1, reader.remaining() / 120)
+    sold, sale_days, covered = _sold(read, reader, start, today, item, warehouse, reserve)
     if covered is None:
         return failed()
     unread.clear()              # an older part of the history that did not fit has its own sentence
@@ -166,6 +168,7 @@ def run(reader, spec, language, hr_gate, today):
     sold = {code: q for code, q in sold.items() if q > 0}
     since = dict(start=_show(covered.isoformat()), end=_show(today.isoformat()))
     cut = [text("cut", start=since["start"], n=(today - covered).days + 1)] if covered > start else []
+    reader.cut = bool(cut)
     if not sold:
         return title, [], [text("no_sales", **since), *cut]
 
@@ -215,11 +218,14 @@ def run(reader, spec, language, hr_gate, today):
             checks.append((day, code, young))
     checks.sort()
     skipped = max(0, len(checks) - _CHECKED)
+    reader.cut |= bool(skipped)
     for _, code, young in checks[:_CHECKED]:
-        if reader.remaining() <= _RESERVE / 4:
+        if reader.remaining() <= reserve / 4:
             skipped += 1
+            reader.cut = True
         elif not (oldest := _oldest(reader, code, language, hr_gate)):
             skipped += 1
+            reader.cut = True
         elif oldest >= covered.isoformat():
             over[code] = young
 
@@ -322,14 +328,14 @@ def _calls(ready, warehouse, language):
     return dict(why=why, calls=[dict(register="POVc", **({"records": first} if len(first) > 1 else first[0]), language=language)])
 
 
-def _sold(read, reader, start, today, item, warehouse):
+def _sold(read, reader, start, today, item, warehouse, reserve):
     """{item: quantity that left by sales}, {item: its days with sales} and the first day that was read. The newest days come
     first: a busy company gets a shorter period, never a wrong pace."""
     sold, days, covered, end, spent = Counter(), defaultdict(set), None, today, 0
     while end >= start:
         begin = max(start, end - _PART)
         left = reader.remaining()
-        if covered and left - spent < _RESERVE:         # the next part takes about as long as the last one
+        if covered and left - spent < reserve:         # the next part takes about as long as the last one
             break
         fields = "TransDate ArtCode Location FileName Qty StockAffectf Invalid ItemType"
         # One item is read by date too: a read by item takes its whole life, and one code can fill more than a page.

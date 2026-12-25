@@ -10,11 +10,11 @@ NAMES = {"en": "English", "et": "Eesti", "fi": "Suomi", "lv": "Latviešu", "lt":
 
 # Group -> its questions. The ready answer that must come first in find_report, or None for a record or product help.
 GROUPS = {
-    "month": {"month": "month-overview", "sales": "sales-by-month", "sales_customers": "sales-by-month",
+    "month": {"today": "today", "month": "month-overview", "sales": "sales-by-month", "sales_customers": "sales-by-month",
               "profit": "gross-profit-by-month", "suppliers": "purchases-by-month"},
     "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
-    "stock": {"deliver": "deliver-today", "order": "order-status", "late": "order-status", "free": "item-stock",
+    "stock": {"deliver": "deliver-today", "to_invoice": "orders-to-invoice", "order": "order-status", "late": "order-status", "free": "item-stock",
               "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
               "documents": "unconfirmed-stock-documents", "confirm": "confirm-check", "twice": "stock-twice",
               "settings": "stock-settings", "counters": "order-counters",
@@ -23,7 +23,8 @@ GROUPS = {
     "purchases": {"arrive": "goods-on-the-way", "arrive_order": "goods-on-the-way",
                   "pay": None, "einvoices": "e-invoices-not-entered",
                   "payments": "invoices-on-unconfirmed-payments", "enough": "money-ahead",
-                  "dearer": "purchase-price-rises"},
+                  "dearer": "purchase-price-rises",
+                  "new_prices": "new-sales-prices"},
     "books": {"trial": None, "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
               "vat_check": "vat-check", "after_vat": "late-entries",
               "accruals": "accruals-due", "locked": "invoice-change-check", "year": "new-year-check"},
@@ -42,6 +43,7 @@ TEXTS = {
         "The answers show only what your own Excellent Books user may see.",
         "Vastused näitavad ainult seda, mida teie enda Excellent Booksi kasutaja näha tohib."),
     "ask.group.month": ("How is the business doing", "Kuidas ettevõttel läheb"),
+    "ask.today": ("What needs my attention today?", "Mida pean täna tegema?"),
     "ask.month": ("How did last month go?", "Kuidas eelmine kuu läks?"),
     "ask.sales": ("Compare this year's sales with last year by month.", "Võrdle selle aasta müüki eelmise aastaga kuude kaupa."),
     "ask.sales_customers": (
@@ -66,6 +68,7 @@ TEXTS = {
     "ask.contracts": ("Which contracts are due for an invoice?", "Millised lepingud on arveldamata?"),
     "ask.group.stock": ("Orders and stock", "Tellimused ja ladu"),
     "ask.deliver": ("What can I deliver today?", "Mida saan täna välja saata?"),
+    "ask.to_invoice": ("Which delivered orders are not invoiced?", "Millised lähetatud tellimused on arveldamata?"),
     "ask.order": ("Where is sales order 301 stuck?", "Kus on müügitellimus 301 kinni?"),
     "ask.late": ("Which sales orders are late?", "Millised müügitellimused on hiljaks jäänud?"),
     "ask.free": ("How many of item 2007 are free to sell?", "Kui palju artiklit 2007 saab veel müüa?"),
@@ -96,6 +99,7 @@ TEXTS = {
         "Millised tasumata arved on juba kinnitamata laekumisel või tasumisel?"),
     "ask.enough": ("Will we have enough money in the next weeks?", "Kas meil on lähinädalatel piisavalt raha?"),
     "ask.dearer": ("Which purchase prices went up?", "Millised ostuhinnad on tõusnud?"),
+    "ask.new_prices": ("Suggest new sales prices for the items that became dearer.", "Paku kallinenud kaubale uued müügihinnad."),
     "ask.group.books": ("Bookkeeping", "Raamatupidamine"),
     "ask.trial": ("Show the trial balance for last month.", "Näita eelmise kuu saldoaruannet."),
     "ask.ledger": (

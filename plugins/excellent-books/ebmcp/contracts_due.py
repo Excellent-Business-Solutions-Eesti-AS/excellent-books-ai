@@ -14,6 +14,8 @@ from .year_check import _show, _valid
 
 ID = "MCP/contracts-due"
 _CONTRACT = re.compile(r"\b(contracts?\b|leping\w*\b)")
+# The person's own word for a contract. The AI gives the rest in English.
+_ABROAD = re.compile(r"\b(sopimu\w*|līgum\w*|sutar(?:t|č)\w*|avtal\w*)\b")
 _BILLING = re.compile(r"^(?:contracts? due|due contracts?)[?.!\s]*$|\bare due[?.!\s]*$|"
                       r"\b(due\b.*\b(invoic|bill)|(?:invoice|billing) due\b|never (?:been )?(invoic|bill)|"
                       r"(?:not(?: yet)?|yet to be) (?:invoiced|billed)|uninvoiced|invoicing\b.*\bskip|skip\b.*\binvoic|"
@@ -38,7 +40,7 @@ def matches(question, keywords):
     question, keywords = (text.casefold() for text in (question or "", keywords or ""))
     if _NOT_FOR.search(question):
         return False
-    if question and not _CONTRACT.search(question):
+    if question and not (_CONTRACT.search(question) or _ABROAD.search(question)):
         return False
     return any(_CONTRACT.search(text) and _BILLING.search(text) and not _NOT_FOR.search(text)
                for text in (question, keywords))
@@ -182,7 +184,7 @@ def _classify(head, lines, customers, calendar_months, cutoff):
 def run(reader, spec, language, hr_gate, today):
     text = partial(_text, language)
     title = text("title")
-    warnings = {}
+    warnings = reader.unread = {}
 
     def read(register, fields, *, sort="", span=""):
         rows = _read(reader, hr_gate, register, fields, sort=sort, span=span)

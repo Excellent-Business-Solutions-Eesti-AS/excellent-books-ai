@@ -158,6 +158,7 @@ def _give(parts, orders):
 def run(reader, spec, language, hr_gate, today):
     text = partial(_text, language)
     title, unread = text("name"), []
+    reader.unread = unread
 
     def read(name, register, fields, period=None, lines="", filters={}, codes=None):      # {}: no filter of the other answers
         rows = _read(reader, register, fields, {}, language, hr_gate, period, lines=lines, filters=filters, codes=codes)

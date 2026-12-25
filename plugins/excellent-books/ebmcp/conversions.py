@@ -1,6 +1,7 @@
 """Approved, one-shot Books conversions. Only a read-back can establish what was made."""
 
 import re
+from decimal import Decimal
 from xml.etree import ElementTree
 
 from . import approval, audit, changes, control, customer_lines, documents, erp, unfinished_write, write_outcome
@@ -137,7 +138,28 @@ def _customer_lines(session, source, number, register, header, preview):
                                 total=None if started else customer_lines.document_total(header), preview=preview)
 
 
+def _part(header, rows):
+    """The rows of an order that the invoice will not have whole: (item, on the invoice, ordered). Measured on 1381 (orders 430 to 434 and
+    their invoices): the delivered goods not yet invoiced, or all the ordered ones with "Invoice Before Delivery"."""
+    every = header.get("InvBeforeShip", "0") == "1" and header.get("ShipFlag", "0") != "1"
+    out = []
+    for row in rows.values():
+        ordered, delivered, invoiced = (Decimal(row.get(k) or 0) for k in ("Quant", "Shipd2", "Invd"))
+        left = (ordered if every else delivered) - invoiced
+        if row.get("ArtCode") and left != ordered:
+            out.append((row["ArtCode"], f"{left.normalize():f}", f"{ordered.normalize():f}"))
+    return out
+
+
 def plan(session, store, register, from_record, language):
+    drawn = draft(session, register, from_record, language)
+    if isinstance(drawn, dict):
+        return drawn                            # stopped by the control file
+    return changes._issue_change(session, store, *drawn[:3], None, drawn.before, approving=False)
+
+
+def draft(session, register, from_record, language):
+    """One checked conversion, not issued yet."""
     source, _, number = from_record.partition(":")
     if (source, register) == ("QTVc", "IVVc"):
         raise changes.ChangeError("Books can make duplicate invoices from a quotation. Make the order "
@@ -173,6 +195,10 @@ def plan(session, store, register, from_record, language):
     warnings = [message("conversion_credit" if source == "IVVc" else "conversion")]
     if source == "IVVc":
         warnings += changes.credit_stock_warning(session, number, header.get("TransDate", ""))
+    if (source, register) == ("ORVc", "IVVc") and (part := _part(header, rows)):
+        warnings.append(message("conversion_part", rows="; ".join(f"{code}: {left} / {ordered}" for code, left, ordered in part))
+                        if any(left != "0" for _, left, _ in part) or len(part) < sum("ArtCode" in r for r in rows.values())
+                        else message("conversion_empty"))
     if source == "ORVc":
         warnings.append(message("conversion_links", **{
             name: "?" if links[reg] is None else ", ".join(links[reg]) or "–"
@@ -190,8 +216,7 @@ def plan(session, store, register, from_record, language):
                "links": links, "preview_language": language, "system_version": build,
                **unfinished_write.plan_identity(session)}
     path = erp.conversion_url(session.cfg, source, register, number).removeprefix(session.cfg.origin)
-    return changes._issue_change(session, store, preview, payload, (("GET", path, ""),),
-                                 None, digest, approving=False)
+    return changes.Draft(preview, payload, (("GET", path, ""),), digest, False)
 
 
 def _reply(response):
@@ -270,31 +295,34 @@ def _verify(session, source, number, target, original, before, sequence, respons
             "note": "The new document was read back from Excellent Books. It is not confirmed."}
 
 
-def _unverified(session, source, number, target, before):
+def _unverified(session, source, number, target, before, response):
     """Name what is new on the source, so the person knows where to look. It proves nothing."""
     result = {"status": "unverified", "note": _UNCERTAIN}
     try:
         found = sorted(set(_links_now(session, source, number, target)).difference(before))
     except Exception:
-        return result
+        try:
+            found = [key] if _NUMBER.fullmatch(key := _reply(response)[0]) and key not in before else []    # the number that Books itself returned
+        except Exception:
+            found = []
     return {**result, "conversion_found": found} if found else result
 
 
 def _convert(session, approved, plan, target):
     source, number = plan.payload["from_record"].split(":")
-    method, path, _ = approved.envelope.writes[0]
+    method, path, _ = plan.envelope.writes[0]       # one of several records has its own slice of the approval
     try:
         changes._check_write_crash(session, target)
+        sequence = changes._server_sequence(session, target)    # before the last look: nothing slow between that and the request
         header, _, digest, links = _snapshot(session, source, number, target)
     except Exception as exc:
         if source == "IVVc" and isinstance(exc, changes.ChangeError):
             return {"status": "not_attempted", "note": f"{exc} Nothing was sent."}
         return {"status": "not_attempted", "note": "The source or its links could not be verified. "
                 "Nothing was sent. Plan the change again."}
-    if digest != approved.envelope.before or links[target] != plan.payload["links"][target]:
+    if digest != plan.envelope.before or links[target] != plan.payload["links"][target]:
         return {"status": "not_attempted", "note": "The source or its links changed. "
                 "Nothing was sent. Plan the change again."}
-    sequence = changes._server_sequence(session, target)
     try:
         reply = session.request(session.cfg.origin + path, method=method, approved=approved)
     except erp.NotSent as exc:
@@ -304,7 +332,7 @@ def _convert(session, approved, plan, target):
     try:
         return _verify(session, source, number, target, header, links[target], sequence, reply)
     except Exception:
-        return _unverified(session, source, number, target, links[target])
+        return _unverified(session, source, number, target, links[target], reply)
 
 
 def execute(session, approved, plan):

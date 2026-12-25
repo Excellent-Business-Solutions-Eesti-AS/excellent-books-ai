@@ -18,7 +18,7 @@ _HEADER = "SerNr QTDate CustCode Addr0 SalesMan ValidUntilDate OrderNr Rejected 
 _LINES = "Quant Invd Invoiced"
 _QUOTE = r"\b(quotations?|quotes?|(?:müügi|hinna)?pakkum\w*)\b"
 _FOLLOW = (r"\b(open|outstanding|chase|follow[ -]?up|expir\w*|valid[ -]until|overdue|"
-           r"avatud|aegu\w*|kehti\w*|järeltegev\w*|järelkontroll\w*)\b")
+           r"avatud|aegu\w*|kehti\w*|järeltegev\w*|järelkontroll\w*|üle küsi\w*)\b")
 _WON = r"\b(won(?!['’]t)|wins?|võit(?:s|nud)\w*)\b"
 _RESULTS = (r"\b(win rates?|conversion rates?|võidumäär\w*|edukuse määr\w*)\b|"
             r"(?:bec[ao]me|becom\w*|turn\w* into|convert\w* (?:to|into)|(?:have|got) (?:an? )?).*\borders?\b|"
@@ -368,6 +368,7 @@ def run(reader, rid, spec, language, hr_gate, day):
     follow = rid == FOLLOW
     title = text("title.follow" if follow else "title.results")
     bounds = _period(spec, day)
+    warnings = reader.unread = []
     sort, span = ("Rejected", "0:0") if follow else ("QTDate", ":".join(bounds))
     try:
         rows = _read_quotations(reader, sort, span, hr_gate, follow)
@@ -375,9 +376,11 @@ def run(reader, rid, spec, language, hr_gate, day):
         note = text("cap", register=_REG)
         if not follow:
             note += " " + text("narrow_results")
-        return title, [], [note]
+        warnings.append(note)
+        return title, [], warnings
     if rows is None:
-        return title, [], [text("unread", register=_REG)]
+        warnings.append(text("unread", register=_REG))
+        return title, [], warnings
     try:
         if sort == "QTDate":
             quoted_dates = (group[0].get("QTDate") for group in rows)
@@ -385,9 +388,9 @@ def run(reader, rid, spec, language, hr_gate, day):
                 raise ValueError("Quotation outside the requested period")
         quotes = _quotations(rows, spec, follow)
     except (ValueError, ArithmeticError):
-        return title, [], [text("unread", register=_REG)]
+        warnings.append(text("unread", register=_REG))
+        return title, [], warnings
 
-    warnings = []
     read_setting = partial(_read, reader, spec=spec, language=language, hr_gate=hr_gate)
     base = ""
     if quotes:

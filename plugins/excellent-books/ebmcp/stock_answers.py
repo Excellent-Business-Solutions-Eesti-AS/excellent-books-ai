@@ -441,6 +441,7 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
     if item and not history and sums:
         raise reports.SpecError(text("no_sum"))
     today, missing, window = comparisons.date.today(), {}, []
+    reader.unread = missing
     labels = {"INVc": "item", "MainStockBlock": "warehouse", "StockReservVc": "reserved", "ItemStatusVc": "stock",
               "SHVc": "deliveries", "ORVc": "sales", "POVc": "purchases", "ItemHistVc": "history_name", "SerBalVc": "numbers"}
 

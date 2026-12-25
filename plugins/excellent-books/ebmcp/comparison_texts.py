@@ -99,6 +99,135 @@ TEXTS = {
     "cmp.accrual.menu": ("To book them: Nominal Ledger > Registers > Simulations > Create > Create Transaction, or Nominal Ledger > Functions > Maintenance > Generate N/L Accrual Transactions.",
         "Kandmiseks vali Finants > Registrid > Simulatsioonid > Koosta > Finantskanne või Finants > Funktsioonid > Hooldus > Koosta perioodilised kanded."),
 
+    "cmp.today.name": (
+        "What needs me today",
+        "Mis vajab täna tähelepanu"),
+    "cmp.today.question": (
+        "What needs my attention today? What is urgent?",
+        "Mida pean täna tegema? Mis on kiire?"),
+    "cmp.today.examples": (
+        "Morning overview\nWhat should I do first today?\nWhat needs attention in sales, purchases, stock or money today?",
+        "Hommikune ülevaade\nMis vajab täna minu tähelepanu?\nMis on täna kõige kiirem?\nMis vajab täna tähelepanu müügis, ostus, laos või rahaasjades?"),
+    "cmp.today.spec.area": (
+        "Only one part: sales, purchases, stock or money (default: all)",
+        "Ainult üks osa: sales (müük), purchases (ostud), stock (ladu) või money (raha). Vaikimisi kõik"),
+    "cmp.today.bad": (
+        "Set area to sales, purchases, stock or money.",
+        "Pane area väärtuseks sales, purchases, stock või money."),
+    "cmp.today.what": (
+        "What",
+        "Teema"),
+    "cmp.today.count": (
+        "How many",
+        "Mitu"),
+    "cmp.today.sum": (
+        "Sum",
+        "Summa"),
+    "cmp.today.urgent": (
+        "Most urgent",
+        "Kõige kiiremad"),
+    "cmp.today.ask": (
+        "Ask next",
+        "Küsi edasi"),
+    "cmp.today.topic.money": (
+        "Money runs short",
+        "Raha ei jätku"),
+    "cmp.today.topic.bills": (
+        "Purchase invoices overdue or due in 7 days",
+        "Ostuarved, mille maksetähtaeg on möödas või saabub 7 päeva jooksul"),
+    "cmp.today.topic.deliver": (
+        "Orders that can go out today",
+        "Tellimused, mille saab täna välja saata"),
+    "cmp.today.topic.invoice": (
+        "Orders delivered and not invoiced",
+        "Lähetatud ja arveldamata tellimused"),
+    "cmp.today.topic.lasts": (
+        "Items that run out in the next 30 days",
+        "Kaup, mis saab 30 päeva jooksul otsa"),
+    "cmp.today.topic.late": (
+        "Late purchase orders",
+        "Hilinenud ostutellimused"),
+    "cmp.today.topic.remind": (
+        "Customers to remind about overdue invoices",
+        "Kliendid, kellele saata meeldetuletus arvete kohta, mille maksetähtaeg on möödas"),
+    "cmp.today.topic.receipts": (
+        "Unpaid sales invoices on unconfirmed receipts",
+        "Tasumata müügiarved kinnitamata laekumistel"),
+    "cmp.today.topic.payments": (
+        "Unpaid purchase invoices on unconfirmed payments",
+        "Tasumata ostuarved kinnitamata tasumistel"),
+    "cmp.today.topic.contracts": (
+        "Contracts to invoice",
+        "Arveldamata lepingud"),
+    "cmp.today.topic.einvoices": (
+        "E-invoices without a purchase invoice",
+        "E-arved, millest pole veel ostuarvet tehtud"),
+    "cmp.today.topic.quotations": (
+        "Quotations to follow up",
+        "Pakkumised, mille kohta kliendilt üle küsida"),
+    "cmp.today.topic.documents": (
+        "Stock documents not confirmed for more than 7 days",
+        "Üle 7 päeva kinnitamata laodokumendid"),
+    "cmp.today.ask.bills": (
+        "Which purchase invoices are overdue or due in the next 7 days?",
+        "Millised tasumata ostuarved on üle tähtaja või tuleb maksta 7 päeva jooksul?"),
+    "cmp.today.ask.receipts": (
+        "Which unpaid sales invoices are on an unconfirmed receipt?",
+        "Millised tasumata müügiarved on kinnitamata laekumisel?"),
+    "cmp.today.ask.payments": (
+        "Which unpaid purchase invoices are on an unconfirmed payment?",
+        "Millised tasumata ostuarved on kinnitamata tasumisel?"),
+    "cmp.today.due": (
+        "due {day}",
+        "tähtaeg {day}"),
+    "cmp.today.no_due": (
+        "no due date",
+        "tähtaeg puudub"),
+    "cmp.today.overdue": (
+        "overdue already: {n}",
+        "tähtaeg juba möödas: {n}"),
+    "cmp.today.ordered": (
+        "ordered {day}",
+        "tellitud {day}"),
+    "cmp.today.waits": (
+        "a customer waits",
+        "klient ootab"),
+    "cmp.today.days": (
+        "days overdue: {n}",
+        "päevi üle tähtaja: {n}"),
+    "cmp.today.since": (
+        "since {day}",
+        "alates {day}"),
+    "cmp.today.slower": (
+        "if customers pay as late as usual",
+        "kui kliendid maksavad sama hilja kui tavaliselt"),
+    "cmp.today.unpaid": (
+        "if customers do not pay their overdue invoices",
+        "kui kliendid ei maksa arveid, mille tähtaeg on möödas"),
+    "cmp.today.rows": (
+        "Topics that need you: {n}. The most urgent comes first. The question at the end of a row opens the full list.",
+        "Teemasid, mis vajavad tähelepanu: {n}. Kõige kiirem on esimene. Rea lõpus olev küsimus avab kogu loendi."),
+    "cmp.today.none": (
+        "Nothing is urgent today. I checked: {names}.",
+        "Täna ei ole midagi kiiret. Kontrollisin: {names}."),
+    "cmp.today.none_read": (
+        "I found nothing urgent, but I could not check everything.",
+        "Ma ei leidnud midagi kiiret, aga kõike ma kontrollida ei saanud."),
+    "cmp.today.slow": (
+        "I ran out of time for: {names}. Ask about each of them separately.",
+        "Aega ei jätkunud: {names}. Küsi nende kohta eraldi."),
+    "cmp.today.unread": (
+        "I could not read everything for: {names}. A row can be missing or incomplete.",
+        "Kõiki andmeid ei õnnestunud lugeda: {names}. Rida võib puududa või olla poolik."),
+    "cmp.today.denied": (
+        "Books gave no access to all the data for: {names}. A row can be missing or incomplete.",
+        "Booksis puudub õigus kõiki andmeid näha: {names}. Rida võib puududa või olla poolik."),
+    "cmp.today.basis": (
+        "Sums are in {base}. If a row also has amounts in other currencies, it has no sum.",
+        "Summad on valuutas {base}. Kui teemas on ka teiste valuutade summasid, jääb summa tühjaks."),
+    "cmp.today.limits": (
+        "Not here: activities, e-mails and salaries. I changed nothing in Books.",
+        "Siin ei ole tegevusi, e-kirju ega palku. Booksis ma midagi ei muutnud."),
     "cmp.deliver.name": ("What can be delivered today", "Mida saab täna välja saata"),
     "cmp.deliver.question": (
         "What can I deliver today? Which orders can we ship now?",
@@ -242,6 +371,74 @@ TEXTS = {
     "cmp.rise.limits": (
         "The sales price is the base price on the item card without VAT. The margin does not know price lists, discounts, freight and customs. For price lists, ask which items have a price below cost.",
         "Müügihind on artiklikaardi baashind ilma käibemaksuta. Kate ei arvesta hinnakirju, allahindlusi, transpordi- ega tollikulu. Hinnakirjade kohta küsi, milliste artiklite hind on alla omahinna."),
+
+    "cmp.newprice.name": ("New sales prices", "Uued müügihinnad"),
+    "cmp.newprice.question": (
+        "Suggest new sales prices for the items whose purchase price went up.",
+        "Paku uued müügihinnad artiklitele, mille ostuhind on tõusnud."),
+    "cmp.newprice.spec.margin": (
+        "Margin in percent that every price must have, for example 30. Without it each price keeps the margin it had before the rise",
+        "Kate protsentides, mis igal hinnal peab olema, näiteks 30. Ilma selleta jääb igale hinnale tõusueelne kate"),
+    "cmp.newprice.spec.item": ("Item code: only this item", "Artiklikood: ainult see artikkel"),
+    "cmp.newprice.bad_margin": (
+        "Give the margin as a percent from 0 to under 100, for example 30.", "Anna kate protsentides: vähemalt 0 ja alla 100, näiteks 30."),
+    "cmp.newprice.price": ("Sales price now", "Müügihind praegu"),
+    "cmp.newprice.cost_before": ("Purchase price before", "Ostuhind enne"),
+    "cmp.newprice.cost_now": ("Purchase price now", "Ostuhind nüüd"),
+    "cmp.newprice.new": ("Suggested price", "Soovitatav hind"),
+    "cmp.newprice.after": ("Margin % after", "Kate % pärast"),
+    "cmp.newprice.base": ("base price", "baashind"),
+    "cmp.newprice.below": ("was below the purchase price already before the rise", "oli juba enne tõusu ostuhinnast madalam"),
+    "cmp.newprice.changed": ("the base price was changed on {day}", "baashinda muudeti {day}"),
+    "cmp.newprice.suppliers": ("average purchase price of {n} suppliers", "{n} tarnija keskmine ostuhind"),
+    "cmp.newprice.cheaper": (
+        "check first: the last purchase price was only {price} on {day}, not higher than before", "kontrolli enne: viimane ostuhind oli ainult {price} ({day}), mitte kõrgem kui varem"),
+    "cmp.newprice.sum": (
+        "Items whose purchase price went up by {percent} % or more: {items}. Suggested new prices: {n}.",
+        "Artikleid, mille ostuhind on tõusnud vähemalt {percent} %: {items}. Uute hindade soovitusi: {n}."),
+    "cmp.newprice.keep": (
+        "These are suggestions, you decide. A suggested price keeps the margin % that the price had with the old purchase price. It is rounded up.",
+        "Need on soovitused, otsustad sina. Soovitatav hind hoiab sama kateprotsendi, mis hinnal oli vana ostuhinna juures. Hind on ümardatud ülespoole."),
+    "cmp.newprice.rule_margin": (
+        "These are suggestions, you decide. A suggested price gives a margin of {margin} %. It is rounded up.",
+        "Need on soovitused, otsustad sina. Soovitatava hinnaga on kate {margin} %. Hind on ümardatud ülespoole."),
+    "cmp.newprice.again": (
+        "I cannot see when a price on a price list was last changed. If you have raised it already after the purchase price rise, do not raise it again.",
+        "Ma ei näe, millal hinnakirja hinda viimati muudeti. Kui oled seda pärast ostuhinna tõusu juba tõstnud, ära tõsta uuesti."),
+    "cmp.newprice.no_margin": (
+        "Prices without a suggestion: {n}. I do not know their right margin, the remark says why. Tell me the margin % that you want.",
+        "Soovituseta hindu: {n}. Ma ei tea, milline kate neil olema peaks, põhjus on märkuses. Ütle, millist kateprotsenti soovid."),
+    "cmp.newprice.good": (
+        "Prices that already have a margin of {margin} % or more: {n}. They are not in the table.",
+        "Hindu, millel on juba vähemalt {margin} % katet: {n}. Neid tabelis ei ole."),
+    "cmp.newprice.left_out": ("Left out: {items}.", "Välja on jäänud: {items}."),
+    "cmp.newprice.out.formula": ("prices that a price formula calculates", "hinnavalemiga arvutatavad hinnad"),
+    "cmp.newprice.out.customer": ("customers' own prices", "kliendi erihinnad"),
+    "cmp.newprice.out.ended": ("prices on price lists that are not in use today", "hinnad hinnakirjades, mis täna ei kehti"),
+    "cmp.newprice.out.currency": ("prices in another currency", "hinnad teises valuutas"),
+    "cmp.newprice.out.empty": ("price list rows without a price", "hinnakirja read, millel puudub hind"),
+    "cmp.newprice.out.unknown": ("prices on price lists that do not exist", "hinnad hinnakirjades, mida ei ole olemas"),
+    "cmp.newprice.out.item_formula": ("items whose price an item formula calculates", "artiklid, mille hind tuleb arvutusvalemist"),
+    "cmp.newprice.out.no_base": ("items without a base price", "baashinnata artiklid"),
+    "cmp.newprice.out.average": (
+        "items whose average purchase price from all suppliers did not go up that much", "artiklid, mille kõigi tarnijate keskmine ostuhind nii palju ei tõusnud"),
+    "cmp.newprice.formula": (
+        "Do not change the prices of a price formula by hand. Change the base price or the formula, then run the maintenance Calculate Prices in Books.",
+        "Hinnavalemiga hindu ära muuda käsitsi. Muuda baashinda või valemit ja käivita siis Booksis hooldus „Arvuta hinnad ümber“."),
+    "cmp.newprice.formula_low": (
+        "Formula prices that are now below the new purchase price (item / price list): {names}.",
+        "Valemiga hinnad, mis on nüüd uuest ostuhinnast madalamad (artikkel / hinnakiri): {names}."),
+    "cmp.newprice.others": (
+        "I did not check price lists with quantity-dependent prices or buyback prices: {names}.",
+        "Ma ei kontrollinud hinnakirju, kus on kogusest sõltuvad hinnad või tagasiostuhinnad: {names}."),
+    "cmp.newprice.unchecked": (
+        "Items whose prices I could not check in full: {n} ({names}). Ask about them one by one.",
+        "Artikleid, mille kõiki hindu kontrollida ei õnnestunud: {n} ({names}). Küsi nende kohta ükshaaval."),
+    "cmp.newprice.read_PLDefVc": ("price lists", "hinnakirjad"),
+    "cmp.newprice.read_PLVc": ("prices on price lists", "hinnakirjade hinnad"),
+    "cmp.newprice.limits": (
+        "I calculate with exact purchase prices, the table shows them rounded. The margin does not count VAT, discounts, freight and customs.",
+        "Arvutan täpsete ostuhindadega, tabelis on need ümardatud. Kate ei arvesta käibemaksu, allahindlusi, transpordi- ega tollikulu."),
 
     "cmp.pays.name": ("How customers pay", "Kuidas kliendid maksavad"),
     "cmp.pays.question": (
@@ -388,6 +585,123 @@ TEXTS = {
     "cmp.remind.limits": (
         "I sent nothing and changed nothing in Books. The last reminder comes from the invoice. A reminder sent in another way, or without raising the reminder level, is not visible here, and the customer stays in this list.",
         "Ma ei saatnud midagi ega muutnud Booksis midagi. Viimane meeldetuletus on võetud arvelt. Kui meeldetuletus saadeti muul viisil või märgukirjataset ei suurendatud, ei ole seda siin näha ja klient jääb loendisse."),
+    "cmp.toinvoice.name": (
+        "Delivered orders that are not invoiced",
+        "Lähetatud tellimused, mis on arveldamata"),
+    "cmp.toinvoice.question": (
+        "Which delivered sales orders are not invoiced yet? With the sum, how long they wait, and what stops the invoice. The invoices are ready to make with one yes.",
+        "Millised lähetatud müügitellimused on arveldamata? Näitab summat, ootamise aega ja arvet takistavaid põhjuseid. Arved saab koostada ühe kinnitusega."),
+    "cmp.toinvoice.spec.customer": (
+        "Customer code",
+        "Kliendi kood"),
+    "cmp.toinvoice.spec.days": (
+        "Only orders waiting at least so many days (default 0)",
+        "Ainult tellimused, mis on oodanud vähemalt nii mitu päeva (vaikimisi 0)"),
+    "cmp.toinvoice.bad": (
+        "Give a whole number of days, 0 or more.",
+        "Sisesta päevade arv täisarvuna, 0 või rohkem."),
+    "cmp.toinvoice.first": (
+        "First delivery not invoiced",
+        "Esimene arveldamata lähetus"),
+    "cmp.toinvoice.waiting": (
+        "Days waiting",
+        "Ootab päevi"),
+    "cmp.toinvoice.delivered": (
+        "Delivered and not invoiced, without VAT",
+        "Lähetatud ja arveldamata, käibemaksuta"),
+    "cmp.toinvoice.invoice": (
+        "On the invoice from the order, without VAT",
+        "Tellimusest koostatud arvel, käibemaksuta"),
+    "cmp.toinvoice.project": (
+        "the order belongs to project {code}: make the invoice from the project",
+        "tellimus kuulub projekti {code} alla: koosta arve projektist"),
+    "cmp.toinvoice.hold": (
+        "the customer or the payer is on hold: Books makes no invoice",
+        "klient või maksja on ootel: Books arvet ei koosta"),
+    "cmp.toinvoice.closed": (
+        "the customer is closed: Books makes no invoice",
+        "klient on suletud: Books arvet ei koosta"),
+    "cmp.toinvoice.group": (
+        "the payer has the tick “Group Inv. Only”: use the maintenance function “Group Invoicing”",
+        "maksjal on märge „Ainult koondarved“: kasuta hooldusfunktsiooni „Koosta koondarved“"),
+    "cmp.toinvoice.edi": (
+        "EDI customer: Books can take the quantities from another document, make the invoice in Books",
+        "EDI klient: Books võib võtta kogused teiselt dokumendilt, koosta arve Booksis"),
+    "cmp.toinvoice.draft": (
+        "already on an unconfirmed invoice: {numbers}. Check and confirm it first",
+        "juba kinnitamata arvel: {numbers}. Kontrolli ja kinnita see enne"),
+    "cmp.toinvoice.undelivered": (
+        "the invoice would also have goods that are not delivered, because “Invoice Before Delivery” is ticked on the order",
+        "arvele läheks ka lähetamata kaup, sest tellimusel on märge „Arve enne lähetust“"),
+    "cmp.toinvoice.over": (
+        "more is delivered than ordered: check the quantities first",
+        "lähetatud on rohkem kui tellitud: kontrolli enne koguseid"),
+    "cmp.toinvoice.returned": (
+        "goods that are invoiced came back: the invoice would have a minus row",
+        "arveldatud kaupa on tagastatud: arvele tuleks miinusega rida"),
+    "cmp.toinvoice.services": (
+        "only services or plain items, which Books counts as delivered at once: is the work done?",
+        "ainult teenused või tavaartiklid, mille Books loeb kohe lähetatuks: kas töö on tehtud?"),
+    "cmp.toinvoice.goods_left": (
+        "the goods are not delivered yet, only services or plain items count as delivered",
+        "kaup on veel lähetamata, lähetatuks loetakse ainult teenused või tavaartiklid"),
+    "cmp.toinvoice.no_delivery": (
+        "I found no confirmed delivery of this order: check the order first",
+        "ma ei leidnud selle tellimuse kinnitatud lähetust: kontrolli enne tellimust"),
+    "cmp.toinvoice.no_rate": (
+        "no rate for {currency} on the order",
+        "tellimusel puudub valuuta {currency} kurss"),
+    "cmp.toinvoice.part": (
+        "partly delivered: the invoice has only what is delivered",
+        "osaliselt lähetatud: arvele läheb ainult lähetatu"),
+    "cmp.toinvoice.overdue": (
+        "the payer has overdue invoices: {amount}",
+        "maksjal on arveid üle tähtaja: {amount}"),
+    "cmp.toinvoice.currency": (
+        "on the invoice {amount}, here at the rate of the order",
+        "arvel {amount}, siin tellimuse kursiga"),
+    "cmp.toinvoice.prepaid": (
+        "the prepayment of the order, {amount}, is taken off on the invoice",
+        "tellimuse ettemaks {amount} arvestatakse arvel maha"),
+    "cmp.toinvoice.old": (
+        "old order, from {day}",
+        "vana tellimus, kuupäevaga {day}"),
+    "cmp.toinvoice.sum": (
+        "Orders delivered and not invoiced: {n}. Delivered value without VAT: {amount}.",
+        "Lähetatud ja arveldamata tellimusi: {n}. Lähetatud kauba väärtus käibemaksuta: {amount}."),
+    "cmp.toinvoice.ready": (
+        "Ready to invoice now: {n}. Invoices without VAT: {amount}.",
+        "Kohe saab arveldada: {n}. Arvete kogusumma käibemaksuta: {amount}."),
+    "cmp.toinvoice.look": (
+        "Look at these first: {n}. The remark says why.",
+        "Vaata need enne üle: {n}. Põhjus on märkuses."),
+    "cmp.toinvoice.undone": (
+        "Other open orders with something to deliver or invoice later: {n}. They are not in this table.",
+        "Muid avatud tellimusi, millel on veel midagi lähetada või hiljem arveldada: {n}. Neid tabelis ei ole."),
+    "cmp.toinvoice.none": (
+        "I found no open order with delivered goods that are not invoiced.",
+        "Ma ei leidnud ühtegi avatud tellimust, millel oleks lähetatud, aga arveldamata kaupa."),
+    "cmp.toinvoice.unreadable": (
+        "I cannot say which orders wait for an invoice, because I could not read: {names}.",
+        "Ma ei saa öelda, millised tellimused ootavad arvet, sest lugeda ei õnnestunud: {names}."),
+    "cmp.toinvoice.basis": (
+        "The invoice from an order has the delivered goods that are not invoiced yet. One exception: with the tick “Invoice Before Delivery” on an order that is not fully delivered, the invoice has all the ordered goods.",
+        "Tellimusest koostatud arvele läheb lähetatud ja veel arveldamata kaup. Üks erand: kui tellimusel on märge „Arve enne lähetust“ ja kaup ei ole täielikult lähetatud, läheb arvele kogu tellitud kaup."),
+    "cmp.toinvoice.by_delivery": (
+        "This company makes invoices from the deliveries. Then the invoice can differ from this table, so I prepared no invoices. Make them in Books.",
+        "Selles ettevõttes koostatakse arved lähetuste põhjal. Siis võib arve sellest tabelist erineda, seepärast ma arveid ette ei valmistanud. Koosta need Booksis."),
+    "cmp.toinvoice.credited": (
+        "Closed orders are not here. An order whose invoice was credited is not here either: Books still counts it as invoiced.",
+        "Suletud tellimusi siin ei ole. Siin ei ole ka tellimusi, mille arve on krediteeritud: Books loeb need endiselt arveldatuks."),
+    "cmp.toinvoice.read_drafts": (
+        "unconfirmed sales invoices",
+        "kinnitamata müügiarved"),
+    "cmp.toinvoice.read_deliveries": (
+        "confirmed deliveries",
+        "kinnitatud lähetused"),
+    "cmp.toinvoice.read_setting": (
+        "settings for orders",
+        "tellimuste seadistused"),
     "cmp.vat.name": ("VAT check before filing", "Käibemaksu kontroll enne deklaratsiooni esitamist"),
     "cmp.vat.question": (
         "Which documents of the month look unusual before we file the VAT return? VAT errors, missing VAT codes, VAT numbers.",

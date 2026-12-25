@@ -157,6 +157,7 @@ def ready(letters, codes, spec, receipts_read=True):
 def run(reader, spec, language, hr_gate, today):
     text = partial(_text, language)
     title, unread = text("name"), []
+    reader.unread = unread
     names = {"ARPayVc": "cmp.year.prepayments", "BaseCurBlock": "cmp.month.base", "IPVc": "cmp.pays.out.unconfirmed"}
 
     def read(register, fields, span=None, lines="", codes=None):
@@ -212,7 +213,8 @@ def run(reader, spec, language, hr_gate, today):
     on, loose = _waiting(waiting or [], base)
 
     paid = defaultdict(list)            # an extra: the answer does not wait long for it
-    if by:
+    slow = False
+    if by and not reader.brief:
         before = len(unread)
         with time_limit(reader, _HABIT_SECONDS):
             found = payment_habits.payments(read, payment_habits._year_before(today), today, base, customer)

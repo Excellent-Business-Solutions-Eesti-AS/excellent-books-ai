@@ -23,7 +23,7 @@ _COMMON = {
     "acttype": ("Activity type", "Tegevuse tüüp"),
     "plcode": ("Price list", "Hinnakiri"),
     "artcode": ("Item code", "Artikli kood"),
-    "exvatprice": ("Price excluding VAT", "Hind ilma käibemaksuta"),
+    "exvatprice": ("Price on the price list", "Hind hinnakirjas"),
     "code": ("Code", "Kood"),
     "accnumber": ("Account number", "Konto number"),
     "name": ("Name", "Nimi"),
@@ -34,6 +34,7 @@ _COMMON = {
     "regnr1": ("Registration number", "Registrikood"),
     "regnr2": ("Reg. no. 2", "Reg.nr. 2"),
     "custname": ("Customer name", "Kliendi nimi"),
+    "inclvat": ("Prices include VAT", "Hinnad sisaldavad käibemaksu"),
     # Additional fields shown by the supported workflows.
     "vecode": ("Supplier code", "Tarnija kood"),
     "vename": ("Supplier name", "Tarnija nimi"),
@@ -221,7 +222,7 @@ _ALIASES = {
     },
 }
 
-_CHECKBOXES = frozenset({"okflag", "doneflag", "orderedflag", "terminated"})
+_CHECKBOXES = frozenset({"okflag", "doneflag", "orderedflag", "terminated", "inclvat"})
 # CUType and VEType are the Customer and Supplier ticks only on a contact card; elsewhere they hold
 # other values and stay as they are.
 _REGISTER_CHECKBOXES = frozenset({("cuvc", "cutype"), ("cuvc", "vetype"), ("puvc", "closed_in_books"),
@@ -517,7 +518,7 @@ def write_result(outcome, register, language, *, person=False):
     for key in ("erp_said", "not_saved"):
         if isinstance(rows := result.get(key), list):
             result[key] = [evidence(row) for row in rows]
-    for key in ("created", "refused", "unverified", "not_found_after_create", "outcome"):
+    for key in ("created", "updated", "not_as_planned", "refused", "unverified", "not_found_after_create", "outcome"):
         if isinstance(nested := result.get(key), dict):
             result[key] = write_result(nested, register, language, person=person)
         elif isinstance(nested, list):
@@ -539,7 +540,8 @@ def write_result(outcome, register, language, *, person=False):
 
 
 _SUMMARY_BUCKETS = {
-    "created": "saved", "roles_added": "saved", "refused": "unsaved",
+    "created": "saved", "updated": "saved", "roles_added": "saved", "not_as_planned": "partial",
+    "changed_after_preview": "changed", "refused": "unsaved",
     "not_found_after_create": "unsaved", "not_attempted": "unsaved",
     "flags_not_set": "partial", "unverified": "uncertain", "already": "already",
 }
@@ -549,13 +551,8 @@ def outcome_summary(outcome, register, language, *, record_id=None):
     """Describe the verified outcome and identify records without exposing result internals."""
     outcome = outcome.get("outcome", outcome)
     summary = _record_summary(outcome, register, language, record_id)
-    if found := outcome.get("conversion_found"):
-        summary += "\n" + render(message("conversion_found", numbers=", ".join(found)), language)
-    elif contact := outcome.get("conversion_hold"):
-        summary += "\n" + render(message("conversion_hold", contact=contact), language)
-    elif outcome.get("conversion_nothing"):
-        key = "credit_nothing" if outcome.get("credit_note") else "conversion_nothing"
-        summary += "\n" + render(message(key), language)
+    if why := _conversion_reason(outcome, language):
+        summary += "\n" + why
     if not outcome.get("attachments"):
         return summary
     labels = [(key, translated(language, "preview." + key))
@@ -570,28 +567,44 @@ def outcome_summary(outcome, register, language, *, record_id=None):
     return summary
 
 
+def _conversion_reason(outcome, language):
+    """Why Books made no document from the source, or what is new on it after a lost reply."""
+    if found := outcome.get("conversion_found"):
+        return render(message("conversion_found", numbers=", ".join(found)), language)
+    if contact := outcome.get("conversion_hold"):
+        return render(message("conversion_hold", contact=contact), language)
+    if outcome.get("conversion_nothing"):
+        return render(message("credit_nothing" if outcome.get("credit_note") else "conversion_nothing"), language)
+    return None
+
+
 def record_place(number, planned):
     """"2/3": the place of a record in the preview. It is never read as the record's own number."""
     return f"{number}/{planned}"
 
 
-def _records_summary(outcome, name, copy):
+def _records_summary(outcome, name, copy, language):
     """Several records of one plan: the saved ones by number, the others by their place in the preview."""
     from . import write_outcome
 
-    lines = {}
+    lines, reasons = {}, []
     for bucket, key in _SUMMARY_BUCKETS.items():
         for row in outcome.get(bucket) or ():
+            place, saved = record_place(row["record"], outcome["records_planned"]), bucket in ("created", "updated")
             said = copy[key]
             if bucket == "created":
                 said = copy["unconfirmed"] if row.get("confirmed") is False else said
-                if row.get("not_saved"):
-                    said += f" {copy['partial']} {copy['check']}"
             elif bucket == "refused" and row.get("proof") != write_outcome.WRITE_SEQUENCE_PROOF:
                 said = copy["uncertain"]
-            number = row.get("record_id") if bucket == "created" else record_place(row["record"], outcome["records_planned"])
-            lines.setdefault(said, []).append(f"{number} ({row['contact']})" if row.get("contact") else str(number))
-    return "\n".join(f"{name} {', '.join(numbers)}. {said}" for said, numbers in lines.items())
+            if bucket == "not_as_planned" or saved and row.get("not_saved"):
+                said = " ".join(dict.fromkeys((said, copy["partial"], copy["check"])))
+            source, _, number = row.get("from_record", "").partition(":")
+            known = (f"{record_type(source, {}, language)} {number}" if source else
+                     row.get("contact") or (None if saved else row.get("record_id")))
+            lines.setdefault(said, []).append(f"{row['record_id'] if saved else place}" + (f" ({known})" if known else ""))
+            if why := _conversion_reason(row, language):
+                reasons.append(f"{place}: {why}")
+    return "\n".join([f"{name} {', '.join(numbers)}. {said}" for said, numbers in lines.items()] + reasons)
 
 
 def _record_summary(outcome, register, language, record_id):
@@ -606,7 +619,7 @@ def _record_summary(outcome, register, language, record_id):
     if status in ("awaiting_approval", "approved", "executing"):
         return copy[status]
     if outcome.get("records_planned"):
-        return _records_summary(outcome, name, copy)
+        return _records_summary(outcome, name, copy, language)
     if isinstance(outcome.get("created"), list):
         sentences = []
         for bucket, key in _SUMMARY_BUCKETS.items():
@@ -849,6 +862,12 @@ _MESSAGES = {
         "Excellent Books koostab kogu arve kohta tänase kuupäevaga kinnitamata kreeditarve. "
         "Kui kinnitate kreeditarve hiljem, väheneb kliendi saldo."),
     "credit_nothing": ("Books made no credit note.", "Books ei koostanud kreeditarvet."),
+    "conversion_part": (
+        "The invoice will not have the whole order, so it is smaller than the total shown here. Expected quantities: {rows}.",
+        "Arvele ei lähe kogu tellimus, seega on arve summa siin näidatust väiksem. Eeldatavad kogused: {rows}."),
+    "conversion_empty": (
+        "Nothing on this order is left to invoice: it is already on invoices, or not delivered yet. Excellent Books would probably make no invoice.",
+        "Sellel tellimusel ei ole midagi arveldada: kaup on juba arvetel või lähetamata. Tõenäoliselt Excellent Books arvet ei koosta."),
     "conversion_links": (
         "Existing deliveries: {deliveries}. Existing invoices: {invoices}. "
         "Check the quantities on the new document before you confirm it.",
@@ -925,6 +944,21 @@ _MESSAGES = {
     "orders_title_one": (
         "{orders} purchase orders for one supplier will be created.",
         "Luuakse {orders} ostutellimust ühele tarnijale."),
+    "prices_title": (
+        "{prices} prices on {lists} price lists will be changed.",
+        "Muudetakse {prices} hinda {lists} hinnakirjas."),
+    "prices_title_one": (
+        "{prices} prices on price list {list} will be changed.",
+        "Muudetakse {prices} hinda hinnakirjas {list}."),
+    "item_prices_title": (
+        "The sales price on {items} item cards will be changed.",
+        "Muudetakse müügihinda {items} artiklikaardil."),
+    "price_list_edits": (
+        "These are the prices of the price list for everybody. A customer with an own price for an item keeps that price.",
+        "Need on hinnakirja üldised hinnad. Kui kliendil on artiklile oma hind, jääb see kehtima."),
+    "invoices_title": (
+        "{invoices} unconfirmed sales invoices will be made from sales orders.",
+        "Müügitellimustest koostatakse {invoices} kinnitamata müügiarvet."),
     "contact_missing": (
         "There is no contact card with the code {code}. Excellent Books will not save this document.",
         "Kontaktikaarti koodiga {code} ei ole. Excellent Books seda dokumenti ei salvesta."),

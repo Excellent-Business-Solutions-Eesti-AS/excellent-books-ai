@@ -15,10 +15,13 @@ from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today,
                late_entries, month_overview, order_status, quotations, stock_answers, stock_ledger, stock_settings, stock_twice,
                unconfirmed_payments)
 from . import goods_way, money_ahead, order_counters, stock_lasts
+from . import orders_to_invoice
 from . import payment_habits
 from . import payment_reminders
 from . import purchase_rises
+from . import new_sales_prices
 from . import vat_check
+from . import today
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -43,7 +46,10 @@ _CLOSE[COUNTERS] = order_counters
 _CLOSE[payment_habits.ID] = payment_habits
 _CLOSE[payment_reminders.ID] = payment_reminders
 _CLOSE[purchase_rises.ID] = purchase_rises
+_CLOSE[new_sales_prices.ID] = new_sales_prices
 _CLOSE[vat_check.ID] = vat_check
+_CLOSE[orders_to_invoice.ID] = orders_to_invoice
+_CLOSE[today.ID] = today
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -262,6 +268,10 @@ _HOW_TO = re.compile(
 
 def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
+    if rid != today.ID and question and today.matches(question, ""):
+        return False            # the AI's keywords name one topic, the person asked for all of them
+    if rid in (purchase_rises.ID, GROSS_PROFIT, PRICES) and new_sales_prices.matches(question, keywords):
+        return False            # "new prices with a margin of 30 %" asks for prices
     if rid in _CLOSE:
         return _CLOSE[rid].matches(question, keywords)
     if rid in _QUOTATIONS:
@@ -271,7 +281,7 @@ def matches(rid, question, keywords):
     if rid in _WAITING:
         return _WAITING[rid].matches(question, keywords)
     if rid == ORDER_STATUS:
-        if any(_CLOSE[other].matches(question, keywords) for other in (CONFIRM, INVOICE_CHANGE, DELIVER, GOODS_WAY)):
+        if any(_CLOSE[other].matches(question, keywords) for other in (CONFIRM, INVOICE_CHANGE, DELIVER, GOODS_WAY, orders_to_invoice.ID)):
             return False
         text = f"{question or ''} {keywords or ''}".casefold()
         if matches(ORDERS, question, keywords) or re.search(
@@ -495,11 +505,19 @@ class _Reader(records._PageReads):
     """Reject an error or substituted range even on the first or an empty page."""
 
     pages = 0
+    # For an answer made of several ready answers (today.py): the replies that its parts share, no extras that take long,
+    # and what a part says about itself: a read without the right, what it could not read, what it cut.
+    kept, brief, denied, unread, cut = None, False, False, (), False
 
     def rest_get(self, path, **params):
+        same = (path, *sorted((k, str(v)) for k, v in params.items() if k != "timeout"))
+        if self.kept and same in self.kept:
+            self.last_status = 200
+            return self.kept[same]
         self.last_status = None
         reply = super().rest_get(path, **params)
         self.last_status = reply.status
+        self.denied |= reply.status in (401, 403)
         echo = erp.data_attrs(reply.body)
         body = reply.body.strip()
         root = erp._ROOT_DATA.match(body)
@@ -513,6 +531,8 @@ class _Reader(records._PageReads):
             raise OSError("Incomplete register response")
         if not path.endswith("Block"):
             self.pages += 1
+        if self.kept is not None and len(reply.body) + sum(len(r.body) for r in self.kept.values()) <= today.KEPT_BYTES:
+            self.kept[same] = reply
         return reply
 
 
@@ -684,7 +704,8 @@ _READY = {
 }
 # The blind test of 2026-12-25: this answer lists items, and the AI looked for the orders and the arrival dates in 14 more calls.
 AFTER = {ORDERS: f"These rows are items. One row for each open order, with what can go out today and what is missing: "
-                 f"run_report {DELIVER}. When the missing goods arrive, and who waits: run_report {GOODS_WAY}."}
+                 f"run_report {DELIVER}. When the missing goods arrive, and who waits: run_report {GOODS_WAY}.",
+         purchase_rises.ID: f"New sales prices that keep the margin, with ready plan calls: run_report {new_sales_prices.ID}."}
 
 
 def ready_answer(session, register, now):
@@ -920,7 +941,7 @@ def excel_spec(rid, field, value, language):
 
 
 def _waiting(reader, rid, spec, language, hr_gate):
-    failures = {}
+    failures = reader.unread = {}
 
     def read(reg, fields, span="", lines="", *, exists=False):
         head, matrix = fields.split(), lines.split()
@@ -1005,6 +1026,19 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                     orders = dict(calls=[], why="The ready purchase orders are left out, because this table does not show every item. "
                                                 f"For them run this answer without a filter for one supplier at a time, supplier: {suppliers}.")
                 answer["next"] = orders
+            if (invoices := getattr(reader, "order_invoices", None)) and not full_table:
+                shown = {row[header[0]] for row in rows[:len(answer["rows"])]}
+                if where or group_by or not all(record["from_record"].partition(":")[2] in shown
+                                                for call in invoices["calls"] for record in call.get("records", [call])):
+                    invoices = dict(calls=[], why="The ready invoices are left out, because this table does not show every order. For them run "
+                                                  "this answer again without a filter, or with customer for one customer.")
+                answer["next"] = invoices
+            if (changes := getattr(reader, "price_changes", None)) and not full_table:
+                if where or group_by or answer["truncated"]:        # no change of a price that is not shown
+                    items = ", ".join(dict.fromkeys(str(row[header[0]]) for row in rows if row[header[9]] != ""))
+                    changes = dict(calls=[], why="The ready price changes are left out, because this table does not show every price. For them run this answer "
+                                                 f"without a filter and with a high max_rows, for one item at a time, item: {items}.")
+                answer["next"] = changes
             if (letters := getattr(reader, "reminders", None)) and not full_table:
                 shows = reports._prepare_where(where)
                 if ready := payment_reminders.ready(letters, {row[header[0]] for row in rows if shows(row)}, spec, reader.receipts_read):

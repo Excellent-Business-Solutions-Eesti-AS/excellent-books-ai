@@ -202,7 +202,9 @@ def run(reader, spec, language, hr_gate, today):
         return title, [], [text("no_table", names=", ".join(unread))]
     paid, out, waiting = found
     ours = lambda r: not customer or r.get("CustCode", "").casefold() == customer.casefold()
-    sales = read("ARVc", "InvoiceNr CustCode CustName DueDate BookRVal")
+    plain = customer if re.fullmatch(r"[^:,%]+", customer) else ""         # one customer: only their open invoices are read
+    sales = read("ARVc", ("CustCode InvoiceNr" if plain else "InvoiceNr CustCode") + " CustName DueDate BookRVal",
+                 f"{plain}:{plain}" if plain else None)
     prepaid = Counter()
     for r in read("ARPayVc", "CUPNr CustCode BookRVal") or []:
         prepaid[r.get("CustCode", "")] += _value(r, "BookRVal")

@@ -97,11 +97,11 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: how a month went; money ahead; late payers, reminders; sales/purchases/gross profit by month; ledger/stock vs account; year change;
-VAT check, entries after filing; invoices on draft payments; e-invoices to enter; prices below cost, purchase price rises;
-customers not invoiced; orders: status, not invoiced, to deliver; goods on the way; stock: free, unsold,
-to buy, runs out (`next` = ready orders), order counters, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
-contracts to invoice; card gaps.
+find_report first for: what needs me today; how a month went; money ahead; late payers, reminders; sales/purchases/gross profit by month; ledger/stock vs account; year change;
+VAT check, entries after filing; invoices on draft payments; e-invoices to enter; prices below cost, purchase rises, new prices;
+orders: status, to invoice, to deliver; goods on the way; stock: free, unsold,
+to buy, runs out, order counters, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
+contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
 Unknown field: describe_register.
 
@@ -1652,12 +1652,13 @@ async def find_report(question: Annotated[str, Field(description=(
                       company: str | int | None = None) -> dict:
     """Search the Excellent Books report catalogue and return matching entries with call and run cards.
 
-    One report answers each of these, so search here before reading registers: how a month went for the
-    owner; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
+    One report answers each of these, so search here before reading registers: what needs the person today (a morning
+    overview); how a month went for the owner; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
     remind about unpaid invoices today (`reminders` holds the data for the texts); sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
     match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
-    Deficiency List are right; prices below cost; which purchase prices went up and what it costs; customers not invoiced; where an order is stuck, a customer's open or late
+    Deficiency List are right; prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
+    not invoiced; which delivered orders are not invoiced, with the invoices ready to plan; where an order is stuck, a customer's open or late
     orders; which orders can be delivered today; how much of an item is free to sell; goods that left stock twice
     or not at all; what is late or on the way from suppliers and when goods for a sales order arrive; where a serial or
     batch number is, who bought it, which batches expire soon; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods
@@ -2220,10 +2221,13 @@ async def run_report(id: Annotated[str, Field(description=(
             company=company, expected_connection=connection, discover=False, hosted_read_seconds=comparisons.SECONDS)
         if not download and result.get("rows") and id in comparisons.AFTER:
             result["ready_answer"] = comparisons.AFTER[id]
-        if "next" in result and await asyncio.to_thread(_no_purchase_orders):
-            del result["next"]
-        elif "next" in result and company:
-            for call in result["next"]["calls"]:
+        if "next" in result:            # a register that cannot be written takes only its own calls away
+            ready = result["next"]["calls"]
+            closed = {reg for reg in {call["register"] for call in ready} if await asyncio.to_thread(_no_plan, {reg})}
+            result["next"]["calls"] = [call for call in ready if call["register"] not in closed]
+            if closed and not result["next"]["calls"] or not ready and await asyncio.to_thread(_no_plan, set()):
+                del result["next"]
+            for call in ready if company else ():
                 call["company"] = company
         return result
 
@@ -2592,9 +2596,9 @@ def _plan_refusal(register=None):
     return _hr_gate(register=register)
 
 
-def _no_purchase_orders():
+def _no_plan(registers):
     """An answer offers a ready plan only where the plan tool would take it."""
-    return _writes_off() or _plan_refusal("POVc") or control.register_refusal("POVc", write=True)
+    return _writes_off() or next(filter(None, (_plan_refusal(r) or control.register_refusal(r, write=True) for r in sorted(registers))), None)
 
 
 def _hosted_plan_connection():
@@ -2997,9 +3001,12 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     a purchase invoice (VIVc), a supplier payment (OPVc), an incoming payment,
     or a field on a contact or item. Books enforces the user's own rights.
     A purchase order needs VECode and rows of ArtCode and Quant: Books adds terms and prices.
-    Several new purchase orders with ONE approval: register="POVc", records=[{"fields": {...}, "rows": [...]}, ...],
-    2 to 10 of them, without fields, rows and record_id. They are saved unconfirmed, one after the other. The first
-    that is not proven saved stops the rest, and the result names the orders that exist.
+    Several records with ONE approval: records=[...], all of one kind, without fields, rows and record_id:
+    register="POVc", {"fields": {...}, "rows": [...]}: new purchase orders, up to 10.
+    register="IVVc", {"from_record": "ORVc:336"}: unconfirmed invoices from sales orders, up to 10.
+    register="PLVc", {"record_id": "<price list>/<item>", "fields": {"ExVatPrice": "12.90"}} or register="INVc",
+    {"record_id": "<item>", "fields": {"UPrice1": "12.90"}}: new sales prices, up to 50.
+    They are saved one after the other. The first that is refused or uncertain stops the rest.
 
     from_record makes a linked, unconfirmed document. With it, omit fields, rows, record_id and attach.
     Order: register="ORVc", from_record="QTVc:322". Invoice a quotation through an order.
@@ -3065,7 +3072,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
             Field names are Books' own; values are text or numbers, a tick box is 1 or 0.
         rows: lines, one entry each, {"ArtCode": "2011", "Quant": 2}. On a change, give each
         line its number as "line": N, from 1. The preview shows that line as it is now.
-        records: several new purchase orders for one approval, each {"fields": {...}, "rows": [...]}
+        records: several records for one approval, see above
         record_id: empty to create a record. To change one, give its number or code, or
             "<year code>/<number>" for TRVc, "<price list>/<item>[/<customer>]" for PLVc.
         company: the configured Books company code or name (required when several are configured)
@@ -3293,7 +3300,7 @@ def _local_write_outcome(live, outcome: dict, budget: Optional[erp_mod.DesktopWr
         if outcome.get("status") == "not_attempted":
             outcome["next"] = "Plan the change again."
         if unsent:
-            verified = sum(len(outcome.get(bucket, ())) for bucket in ("created", "roles_added"))
+            verified = sum(len(outcome.get(bucket, ())) for bucket in ("created", "updated", "roles_added"))
             outcome["note"] += (
                 f" Of the records, {verified} were written and read back. Another {len(unsent)} "
                 "were not sent because this call was running out of time.")
@@ -3307,9 +3314,9 @@ def _local_write_outcome(live, outcome: dict, budget: Optional[erp_mod.DesktopWr
         outcome["next"] = ("Check the records listed in unverified first. " + reason
                            if unverified else reason)
     if outcome.get("records_planned"):
-        # Books numbers these: a saved one planned again is saved twice, also when only the last one is uncertain.
+        # A saved document planned again is saved twice, also when only the last one is uncertain. A price is not.
         if reason:
-            outcome["next"] += " After writing resumes: " + changes.RECORDS_NEXT
+            outcome["next"] += " After writing resumes: " + changes.records_next(outcome.get("register"))
         return
     if unsent and (budget_stopped or reason):
         start = f"{outcome['next']} After writing resumes, plan" if reason else "Plan"
@@ -3825,7 +3832,7 @@ def _writes_applied(result):
     result = result.get("outcome", result)
     if not isinstance(result, dict) or result.get("already_applied"):
         return 0
-    saved = [result.get(write_outcome.CREATED), result.get("roles_added")]
+    saved = [result.get(write_outcome.CREATED), result.get("updated"), result.get("roles_added")]
     if any(isinstance(bucket, list) for bucket in saved):
         return sum(len(bucket) for bucket in saved if isinstance(bucket, list))
     # Single-document changes and goods receipts have no batch buckets. A receipt
