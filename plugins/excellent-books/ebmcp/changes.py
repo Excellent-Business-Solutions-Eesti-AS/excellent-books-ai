@@ -1032,6 +1032,72 @@ def _merged_lines(lines: list, current_lines: dict | None) -> list:
     return list(merged.values())
 
 
+def _waiting_warnings(session, register, header, lines, record_id, current_lines):
+    from . import comparisons, records, unconfirmed_payments
+
+    warnings = []
+    reader = comparisons._Reader(session, records._now(), seconds=1)
+
+    def read(reg, fields, span, matrix=""):
+        head, rows = fields.split(), matrix.split()
+        names = head + rows
+        if reader.remaining() <= 0 or records._read_refusal(reg, head[0], names):
+            return
+        declared = register_fields.declared(session, reg, fetch=False)
+        if declared and records._not_declared(reg, declared, names):
+            return
+        data = comparisons._read(reader, comparisons.PAYMENTS, reg, head, rows, {}, "en",
+                                 period=span, record_cap=records.READ_CAP)
+        return data if isinstance(data, list) else None
+
+    def identifiers(code):
+        if not code or ":" in code:
+            return set()
+        cards = read("CUVc", "Code RegNr1 VATNr", f"{code}:{code}")
+        return {(k, r[k].casefold()) for r in cards or [] if r.get("Code", "").casefold() == code.casefold()
+                for k in ("RegNr1", "VATNr") if r.get(k)}
+
+    try:
+        if register == "VIVc":
+            nr, code = header.get("InvoiceNr", "").strip(), header.get("VECode", "").strip()
+            if not nr or not code or ":" in nr:
+                return []
+            bills = read("VIVc", "InvoiceNr SerNr VECode", f"{nr}:{nr}")
+            others = {}
+            for r in bills or []:
+                if r.get("InvoiceNr", "").casefold() != nr.casefold() or not r.get("SerNr"):
+                    continue
+                if r.get("VECode", "").casefold() == code.casefold():
+                    warnings.append(message("bill_exists", invoice=r["SerNr"], number=nr))
+                elif r.get("VECode"):
+                    others[r["SerNr"]] = r["VECode"]
+            ours = identifiers(code) if others else set()
+            for invoice, other in others.items():
+                if ours and ours & identifiers(other):
+                    warnings.append(message("bill_contact", invoice=invoice, number=nr, contact=other))
+        else:
+            buy = register == "OPVc"
+            key, value, currency = ("VISerNr", "PInvVal", "PInvCurncy") if buy else ("InvoiceNr", "InvVal", "InvCurncy")
+            numbers = {str(r[key]).strip().lstrip("0") for r in _merged_lines(lines, current_lines) if r.get(key)}
+            if not numbers:
+                return []
+            amounts = {}
+            for r in unconfirmed_payments.documents(read, buy) or []:
+                if r["SerNr"] == record_id or r.get(key) not in numbers:
+                    continue
+                kind = ("also_ordered" if r.get("OrderedFlag") == "1" else "also_draft") if buy else "also_receipt"
+                group = kind, r[key], r["SerNr"], r.get(currency, "")
+                amounts[group] = amounts.get(group, 0) + Decimal(r.get(value) or 0)
+            for (kind, invoice, document, unit), amount in amounts.items():
+                warnings.append(message(kind, invoice=invoice, document=document,
+                                        amount=unconfirmed_payments.amount("en", amount, unit)))
+    except Exception:
+        pass  # An optional check cannot stop the plan or erase an earlier warning.
+    if len(warnings) > 10:
+        warnings[10:] = [message("also_more", n=len(warnings) - 10)]
+    return warnings
+
+
 def _expense_warnings(lines: list, current_lines: dict | None) -> list:
     """Check the resulting lines the plan writes, including their unchanged fields."""
     warnings = []
@@ -2112,6 +2178,8 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
         _preview_rows(session, preview, lines, warnings)
     day = header.get("TransDate", (current or {}).get("TransDate") if approving else None)
     warnings += year_check.plan_warnings(session, register, day, approving, years=years)
+    if register in ("IPVc", "OPVc") or register == "VIVc" and not record_id:
+        warnings += _waiting_warnings(session, register, header, lines, record_id, current_lines)
     if warnings:
         preview["warnings"] = warnings
     if approving:

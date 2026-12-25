@@ -210,11 +210,15 @@ def parse_report(source, *, ledger: bool = False, statement: bool = False) -> Re
         def data_rows_below(i: int) -> int:     # rows of its width with a digit; label rows never count
             return sum(1 for r in rows[i + 1:] if len(r) == len(rows[i]) and any(_HAS_DIGIT.search(c) for c in r))
         outvoting = sum(1 for r in rows if len(r) == width)
+        # Directly under the title block (its rows are two equal halves) one data row is enough:
+        # Sales Ledger Checking for a single day (1.0.81).
+        halves = [_percent_widths(tr) == (50, 50) for tr, row in zip(trs, raw_rows) if any(row)]
         wider = next((i for i in range(len(rows) - 1)
                       if len(rows[i]) >= 3 and len(rows[i]) > width and _looks_like_header(rows[i])
                       and len(rows[i + 1]) == len(rows[i])
                       and any(_HAS_DIGIT.search(c) for c in rows[i + 1])
-                      and 2 * data_rows_below(i) >= outvoting), None)
+                      and (all(halves[:i]) and not any(to_amount(c) is not None for r in rows[:i] for c in r)
+                           or 2 * data_rows_below(i) >= outvoting)), None)
         if wider is not None:
             header_at = wider
             width = len(rows[wider])

@@ -1,8 +1,12 @@
 """Read the company's settings and documents at a fiscal year boundary."""
+import re
+from collections import defaultdict
 from datetime import date, timedelta
+from decimal import Decimal
 
-from . import dates, preview_texts, records, register_fields, reports
-from .comparison_texts import plural, say
+from . import dates, money, preview_texts, records, register_fields, reports
+from .comparison_texts import amount_text, plural, say
+from .ledger_check import _value
 from .preview_texts import message
 
 _GUIDE = "https://www.excellent.ee/kasutajatugi/majandusaasta-lopetamise-toimingud-programmis/"
@@ -61,7 +65,8 @@ def _boundary(rows, today, wanted):
     current = [y for y in years if y[0] <= day <= y[1]]
     if current:
         start, end, _ = current[-1]
-        target = start if wanted or end == date.max or day - start <= end - day + _DAY else end + _DAY
+        # The last day of a year asks about the change after it.
+        target = start if wanted and day != end or end == date.max or day - start <= end - day + _DAY else end + _DAY
     else:
         last = max((y[1] for y in years if y[1] < day), default=None)
         if not last:
@@ -85,10 +90,11 @@ def _active(rows, day, start="StartDate", end="EndDate"):
     return [r for r in rows if (r.get(start) or "") <= day <= (r.get(end) or "~")]
 
 
-def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, optional=False, existing=None):
+def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, optional=False, existing=None,
+          lines="", record_cap=None):
     from . import comparisons as cmp
 
-    names = fields.split()
+    names = fields.split() + lines.split()
     if (reader.remaining() <= 0 or (hr_gate and hr_gate(register=reg))
             or records._read_refusal(reg, names[0], names)):
         return
@@ -106,9 +112,24 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
         if reader.remaining() > 0 and all(r.get("OKFlag", "0") == "0" for r in rows):
             return rows
         return
-    rows = existing if existing is not None else cmp._read(reader, cmp.YEAR, reg, names, [], spec, language, period=period)
+    rows = existing if existing is not None else cmp._read(
+        reader, cmp.YEAR, reg, fields.split(), lines.split(), spec, language, period=period, record_cap=record_cap)
     if isinstance(rows, list):
-        rows = [r for r in rows if r]  # An empty block has just its empty header.
+        if reg.endswith("Block") or not record_cap:
+            rows = [r for r in rows if r]  # An empty block has just its empty header.
+        if record_cap:
+            if len(rows) > record_cap:
+                return
+            amounts = {"DSum", "DebVal", "CredVal", "FrRate", "ToRate1", "ToRate2", "Rate1", "Rate2", "RVal"}
+            values = (line for group in rows for line in group) if lines else rows
+            try:
+                for row in values:
+                    if any(not _value(row, k).is_finite() for k in amounts.intersection(row)):
+                        return
+                    if reg == "ERVc" and not (row.get("CurncyCode") and _valid(row.get("Date"))):
+                        return
+            except ArithmeticError:
+                return
         if _readable(reg, rows, names):
             return rows
 
@@ -171,6 +192,102 @@ def refusal_fact(session, register, fields, fiscal):
                       and r.get("TSerStart", "").isdigit() and r.get("TSerEnd", "").isdigit()]
             if end and ranges:
                 return message("series_end", prefix=prefix, day=_show(end), ranges=", ".join(ranges))
+
+
+def rate_question(question, keywords):
+    for text in (question, keywords):
+        text = (text or "").casefold()
+        if re.search(r"gain|loss|convert|market|difference|import|kursivahe|turukurss|teisenda|kasum|kahjum", text):
+            return False
+        if (re.search(r"31[./]12|31 december|year[- ]end|aastalõpu|aasta lõpu", text)
+                and re.search(r"\brates?\b|valuutakurs|kurss", text)
+                and re.search(r"entered|missing|available|sisesta|puudu|olemas", text)):
+            return True
+    return False
+
+
+_OPEN = (("ARVc", "InvoiceNr ARCurncyCode RVal", "sales"),
+         ("APVc", "VECode CurncyCode RVal", "purchases"),
+         ("ARPayVc", "CUPNr CurncyCode RVal", "prepayments"),
+         ("AccVc", "AccNumber Curncy", "accounts"))
+_RATES = "Date CurncyCode FrRate ToRate1 ToRate2"
+_FAQ = ("https://www.excellent.ee/kasutajatugi/kuidas-tehakse-vaelisvaluuta-uemberhindamisi-"
+        "aasta-lopu-seisu-euroopa-panga-kursi-jaergi/")
+
+
+def _rates(reader, spec, language, hr_gate, end, today, add, notes, text):
+    def read(reg, fields, name, span=None):
+        rows = _read(reader, reg, fields, spec, language, hr_gate, span, record_cap=records.READ_CAP)
+        if rows is None:
+            notes.append(text("rate_unread", name=text(name)))
+        return rows
+
+    items = defaultdict(list)
+    for reg, fields, name in _OPEN:
+        currency = fields.split()[1]
+        amounts = defaultdict(list)
+        for r in read(reg, fields, name) or []:
+            if code := r.get(currency):
+                amounts[code].append(_value(r, "RVal"))
+        for code, values in amounts.items():
+            detail = f"{text(name)} ({len(values)})"
+            if name != "accounts":
+                detail += " " + amount_text(language, money.total(values)) + " " + code
+            items[code].append(detail)
+    if not items:
+        return
+    base = read("BaseCurBlock", "BaseCur1 BaseCur2", "base")
+    if not base or not (first := base[0].get("BaseCur1")):
+        if base is not None:
+            notes.append(text("rate_unread", name=text("base")))
+        return
+    second = base[0].get("BaseCur2")
+    items.pop(first, None)
+    items.pop(second, None)
+    if not items:
+        return
+    day, show = end.isoformat(), _show(end.isoformat())
+    action = text("rate_action")
+    if second:
+        pair = read("BaseERVc", "Date Rate1 Rate2", "base_rates", f"{day}:{day}")
+        valid = pair and pair[0].get("Date") == day and all(_value(pair[0], k) > 0 for k in ("Rate1", "Rate2"))
+        detail = f"{pair[0]['Rate1']} {first} = {pair[0]['Rate2']} {second}" if valid else text("base_rates")
+        add(text("rate", day=show, code=f"{first}/{second}"), "rate_ok" if valid else "check",
+            detail, text("base_action"))
+    entered = []
+    window = read("ERVc", _RATES, "rates", f"{end - 31 * _DAY}:{day}")
+    for code, parts in sorted(items.items()):
+        rates = [r for r in window or [] if r.get("CurncyCode") == code]
+        if len(rates) < 2 and window is not None and re.fullmatch(r"[\w.-]+", code):
+            older = read("ERVc", "CurncyCode Date FrRate ToRate1 ToRate2", "rates", f"{code}:{code}")
+            rates = rates if older is None and rates else older
+        state = "check"
+        if rates is None or window is None:
+            detail = text("rate_unread", name=text("rates"))
+        elif not (past := sorted((r for r in rates if r["Date"] <= day and r.get("CurncyCode") == code),
+                                 key=lambda r: r["Date"])):
+            detail = text("no_rate")
+        else:
+            last = past[-1]
+            age = (end - date.fromisoformat(last["Date"])).days
+            pairs = [(_value(r, "FrRate"), _value(r, "ToRate1")) for r in past[-2:]]
+            a, b = pairs[-1]
+            detail = f"{a} {code} = {b} {first} ({_show(last['Date'])})"
+            if age:
+                detail += " " + plural(language, "cmp.year.age", age)
+            if any(min(pair) <= 0 for pair in pairs):
+                detail = text("rate_unread", name=text("rates"))
+            elif second and _value(last, "ToRate2") <= 0:
+                detail += " " + text("rate_unread", name=text("base_rates"))
+            elif len(pairs) == 2 and abs(a * pairs[0][1] - b * pairs[0][0]) > Decimal(".08") * b * pairs[0][0]:
+                detail += " " + text("jump")
+            elif age > 7:
+                detail += " " + text("old")
+            else:
+                state = "rate_ok" if not age else "missing" if today > end else "not_yet"
+        entered.append(bool(rates) and any(r["Date"] == day and r.get("CurncyCode") == code for r in rates))
+        add(text("rate", day=show, code=code), state, ". ".join([detail, *parts]), action)
+    return entered
 
 
 def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows, full_table):
@@ -262,7 +379,11 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
 
     if calendar is None and reader.remaining() <= 0:
         return cmp._incomplete("YearBlock", 0, None, language, slow=True)
-    count = sum(state in _TODO for state, _ in findings)
+    rate_start = len(findings)
+    if target and problem not in ("gap", "overlap") and any(y["EndDate"] == old for y in calendar):
+        entered = _rates(reader, spec, language, hr_gate, before, cmp.date.today(), add, notes, text)
+    rates = findings[rate_start:]
+    count = sum(state in _TODO for state, _ in findings) + sum(state == "check" for state, _ in rates)
     unread = len(notes)
     if target and count:
         notes.insert(0, plural(language, "cmp.year.todo", count, day=_show(day)))
@@ -275,8 +396,11 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
         if problem in _NO_YEAR:
             notes.append(text("bank"))
     notes.append(text("scope", link=_GUIDE))
+    if rates:
+        notes.insert(1, text("rate_count", day=_show(old), n=sum(entered), total=len(entered)))
+        notes.append(text("rate_note", link=_FAQ))
     order = {"check": 1, "info": 2, "ok": 3}
-    rows = [row for state, row in sorted(findings, key=lambda item: order.get(item[0], 0))]
+    rows = [row for state, row in sorted(findings[:rate_start], key=lambda item: order.get(item[0], 0)) + rates]
     answer = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows)
     if not full_table and "budget_note" in reports.fit_budget(answer):
         notes.append(answer.pop("budget_note"))

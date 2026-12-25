@@ -59,6 +59,7 @@ _hosted_success = erp_fields._HostedListings()  # same entries as _memory
 _refresh_lock = threading.Lock()
 _attempts: dict[tuple, float] = {}
 REFRESH_INTERVAL = 600
+READS = 4                   # of a listing that comes back damaged
 _STANDARD = object()        # session entry from the signed listing, never a customer report
 _CRASHED = object()         # a listing that reset the connection, scoped to its hosted session
 
@@ -407,6 +408,13 @@ def _write_disk(path: Path, version: str, registers: dict) -> None:
             pass
 
 
+def _damaged(registers) -> bool:
+    """Books mixes the cells of two reports that run at the same moment (ESTSTD-2070). Such a listing
+    lacks registers and refuses good fields. It shows in the codes: measured 450 to 880 that are
+    field names, against 3 in a good listing."""
+    return sum(not code.endswith(("Vc", "Block")) for code in registers) > 20
+
+
 def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
     """The listing, through the same two calls run_report makes (Session.run_report, which wires
     the spec with erp._wire_spec, and report_html.parse_report) — not reports.run, whose gate
@@ -430,15 +438,21 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
     allowed = erp_fields.allowed(session, doc)
     if allowed is None or not set(SPEC) <= set(allowed):
         return erp_fields.listing_failure(session)
-    # Asked again right before the dispatch: a stop may have arrived with the field list.
-    if control.report_dispatch(doc) or reports.crash_refusal(doc, session):
-        return None
     try:
-        response = session.run_report(doc["window_class"], doc["repname"], dict(SPEC),
-                                      timeout=timeout)
-        if getattr(response, "status", 200) != 200:
-            return None
-        return parse(report_html.parse_report(response.body).rows) or None
+        previous, deadline = None, time.time() + timeout
+        for _ in range(READS):
+            # Asked again right before each dispatch: a stop may have arrived meanwhile.
+            if control.report_dispatch(doc) or reports.crash_refusal(doc, session) or time.time() > deadline:
+                return None
+            response = session.run_report(doc["window_class"], doc["repname"], dict(SPEC),
+                                          timeout=timeout)
+            if getattr(response, "status", 200) != 200:
+                return None
+            registers = parse(report_html.parse_report(response.body).rows) or None
+            if registers is None or registers == previous or not _damaged(registers):
+                return registers
+            previous = registers
+        return None
     except control.Stopped:
         raise
     except Exception as exc:    # a timeout, an error envelope, a version change, a dropped line

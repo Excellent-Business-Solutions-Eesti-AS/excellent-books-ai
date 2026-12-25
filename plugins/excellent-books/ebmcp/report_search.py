@@ -180,6 +180,10 @@ def search(catalogue: remote_catalog.Catalogue, ranked: tuple, question: str, mo
     if absent:
         result["not_in_books"] = absent
     _with_run_cards(matches, catalogue)
+    for match in matches:
+        if (match["id"] == comparisons.PAYMENTS and "run" in match
+                and comparisons.unconfirmed_payments.suppliers(question, keywords)):
+            match["run"]["example_spec"]["side"] = "suppliers"
     return result
 
 

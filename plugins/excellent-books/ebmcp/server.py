@@ -97,11 +97,12 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first, one report answers: how a month went; sales/purchases/gross profit by month; ledger vs
-account; new year check; unsold stock; short orders, what to buy; prices below cost; customers not invoiced;
+find_report first, one answers: how a month went; sales/purchases/gross profit by month; ledger vs
+account; new year check, year-end rates; entries after filing; unbooked accruals; invoices on unconfirmed payments;
+e-invoices not entered; unsold stock; short orders, what to buy; prices below cost; customers not invoiced;
 order status; an item's free stock; unconfirmed stock documents.
 Answer known record and document questions directly with find_records or show_documents.
-Unsure of a register or field: describe_register first, never guess.
+Unsure of a register or field: describe_register first.
 
 FINDING AND RUNNING:
 - find_report(question): add English keywords for other languages; never guess a report id.
@@ -110,9 +111,9 @@ FINDING AND RUNNING:
   `catalogue_unavailable`: tell the person, no retry. Use report filters for slow runs.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): current balances and record details. Open receivables
   ARVc, payables APVc (by DueDate); RVal is OUTSTANDING, never turnover.
-- show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related documents: links=true.
-  Asked for a file: download="pdf" or the attached file name. Relay `printed`.
-For Excel: download="excel" with run_report or find_records and give the link/path.
+- show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related: links=true.
+  For a file: download="pdf" or the attached file name. Relay `printed`.
+For Excel: download="excel" in run_report/find_records; give the link/path.
 Translate headings by position.
 """
 
@@ -121,8 +122,8 @@ Translate headings by position.
 _GUIDE_LINE = """ Rules for the person: resource
   guide://excellent-books-mcp, https://booksmcp.excellent.ee/guide."""
 _HOSTED_REPORTS_LINE = (
-    "- On this connector a report can answer not_runnable (MyStandard sign-in): "
-    "pass the reason on and use find_records.\n"
+    "- A report can answer not_runnable (MyStandard sign-in): "
+    "pass the reason on, use find_records.\n"
 )
 
 # The CREDENTIALS rule, per package (Task 51; spec 2026-11-16 section 6.1 row 10): a plugin
@@ -236,12 +237,14 @@ def _instructions(writes: bool, mode: str = "local") -> str:
     if mode == "plugin":
         credentials_text = apps.format_text(credentials_text)
         writes_text = apps.format_text(writes_text)
-    return (_INSTRUCTIONS.replace("@@TOOLS@@", tools)
+    text = (_INSTRUCTIONS.replace("@@TOOLS@@", tools)
             .replace("@@CREDENTIALS@@", credentials_text)
             .replace("@@ACCEPTED@@", _ACCEPTED[mode])
             .replace("@@GUIDE@@", "" if mode == "plugin" else _GUIDE_LINE)
             .replace("@@HOSTED_REPORTS@@", _HOSTED_REPORTS_LINE if mode == "hosted" else "")
             .replace("@@WRITES@@", writes_text))
+    # Clients cut at 4096 characters: the source's line wrapping must not use them up.
+    return re.sub(r"\n  +", " ", text)
 
 
 WRITES_OFF = ("This connector's write tools are switched off: it reads, and writes nothing to the "
@@ -1653,7 +1656,9 @@ async def find_report(question: Annotated[str, Field(description=(
     owner; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
     match its account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
-    orders; how much of an item is free to sell; which stock documents are unconfirmed.
+    orders; how much of an item is free to sell; which stock documents are unconfirmed; what was entered into a
+    month after its VAT return; accruals not booked; year-end exchange rates; unpaid invoices already on an
+    unconfirmed receipt or payment (before reminders); received e-invoices that are not purchase invoices yet.
 
     Args:
         question: the report question, up to 300 characters.

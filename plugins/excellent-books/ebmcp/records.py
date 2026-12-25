@@ -729,8 +729,11 @@ _ISO_DATE = re.compile(r"^\d{4}-\d\d-\d\d$")
 def _count_by_key(session, register: str, sort: str, cap: int, timeout) -> Optional[tuple]:
     """(records in the register up to cap + 1, seconds), read by the key field alone, or None when
     Books did not answer that question."""
-    response = session.rest_get("/%s" % register, timeout=timeout or TIMEOUT, sort=sort,
-                                fields=sort, limit=cap + 1)
+    try:
+        response = _whole(session.rest_get("/%s" % register, timeout=timeout or TIMEOUT, sort=sort,
+                                           fields=sort, limit=cap + 1))
+    except (OSError, HTTPException):
+        return None                             # cut short or too slow: the full read decides
     if getattr(response, "status", 200) >= 400:
         return None
     echo = data_attrs(response.body)
@@ -1681,8 +1684,11 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # private key stored one line per record: the mask needs to see that key's marker. A sort key
     # with a secret's name may order a read but is never asked for as a field.
     page = PAGE_ROWS if max_rows is None else max_rows
-    short = (not full_table and entry is None
-             and not (fields or by_line or span or where or match or sums or group_by)
+    # Named header fields too (1.0.81): ten fields of every item took 1.9 s to show one page.
+    header_page = bool(fields) and set(fields) <= declared_header | header_fields and not calculated
+    short = (not full_table and not (rule or crule)
+             and (header_page or (entry is None and not fields))
+             and not (by_line or span or where or match or sums or group_by)
              and 0 < page < cap and not privacy.is_secret_field(sort, register=register))
     if short:
         params["limit"] = page + 1

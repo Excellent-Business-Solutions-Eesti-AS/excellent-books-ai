@@ -854,6 +854,29 @@ _MESSAGES = {
         "Dokument kinnitatakse. Arve kohta tehakse raamatupidamiskanne, lähetus vähendab "
         "laoseisu ja tellimus muudab tellitud koguseid. " + _CORRECT_IN_BOOKS_ET,
     ),
+    "bill_exists": (
+        "Purchase invoice {invoice} already has the number {number} for this supplier. "
+        "Books refuses a second one when the company's setting forbids it.",
+        "Selle tarnija ostuarvel {invoice} on juba number {number}. "
+        "Kui ettevõtte seadistus keelab sama numbri kasutamise, ei salvesta Books teist arvet.",
+    ),
+    "bill_contact": (
+        "Purchase invoice {invoice} with the number {number} exists under contact {contact}, the same company.",
+        "Sama ettevõtte kontaktil {contact} on juba ostuarve {invoice} numbriga {number}.",
+    ),
+    "also_receipt": (
+        "Invoice {invoice} is already on unconfirmed receipt {document} for {amount}.",
+        "Arve {invoice} on juba kinnitamata laekumisel {document} summas {amount}.",
+    ),
+    "also_draft": (
+        "Purchase invoice {invoice} is already on draft payment {document} for {amount}.",
+        "Ostuarve {invoice} on juba tasumise mustandil {document} summas {amount}.",
+    ),
+    "also_more": ("There are {n} more lines like this.", "Selliseid ridu on veel {n}."),
+    "also_ordered": (
+        "Purchase invoice {invoice} is already on ordered payment {document} for {amount}. It awaits confirmation.",
+        "Ostuarve {invoice} on juba tellitud tasumisel {document} summas {amount}. Tasumine on kinnitamata.",
+    ),
     "payment_draft": (
         "This saves a payment draft. Nothing is sent to the bank. Order it in Excellent Books.",
         "Salvestatakse tasumise mustand. Panka ei saadeta midagi. Tasumise märgite tellituks Excellent Booksis.",

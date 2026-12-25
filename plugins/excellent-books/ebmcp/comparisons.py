@@ -2,7 +2,7 @@
 import re
 from calendar import monthrange
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from functools import partial
 from itertools import islice
@@ -10,7 +10,15 @@ from itertools import islice
 from . import (control, dates, erp, ledger_check, page_texts, privacy, records, register_fields, remote_catalog,
                reports, year_check)
 from .comparison_texts import plural, say
-from . import month_overview, order_status, stock_answers
+from . import (accruals, incoming_einvoices, late_entries, month_overview, order_status, stock_answers,
+               unconfirmed_payments)
+
+LATE = "MCP/late-entries"
+ACCRUALS = "MCP/accruals-due"
+_CLOSE = {LATE: late_entries, ACCRUALS: accruals}
+PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
+EINVOICES = "MCP/e-invoices-not-entered"
+_WAITING = {PAYMENTS: unconfirmed_payments, EINVOICES: incoming_einvoices}
 
 STOCK = "MCP/stock-without-sales"
 ORDERS = "MCP/open-orders-against-stock"
@@ -51,6 +59,12 @@ def _monthly_spec(groupings):
 
 
 ENTRIES = {
+    **{rid: module.entry(_entry, rid) for rid, module in _CLOSE.items()},
+    **{rid: _entry(rid, mod.MODULE, say("en", mod.PREFIX + "title"), say("et", mod.PREFIX + "title"),
+                   say("en", mod.PREFIX + "question"), say("et", mod.PREFIX + "question"), mod.KEYWORDS,
+                   {k: {"type": "date" if k == "since" else "string",
+                        "label": " / ".join(say(lang, mod.PREFIX + "spec." + k) for lang in ("en", "et"))}
+                    for k in mod.SPEC}) for rid, mod in _WAITING.items()},
     ORDER_STATUS: _entry(ORDER_STATUS, "modSO", say("en", "cmp.order.title"), say("et", "cmp.order.title"),
                          say("en", "cmp.order.question"), say("et", "cmp.order.question"),
                          r"^(?=.*\b(orders?\b|(müügi)?tellimus))(?=.*\b(stuck\b|stages?\b|status\b|late\b|overdue\b|"
@@ -205,6 +219,12 @@ def _purchases_match(text):
 
 def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
+    if rid in _CLOSE:
+        return _CLOSE[rid].matches(question, keywords)
+    if rid == YEAR and year_check.rate_question(question, keywords):
+        return True
+    if rid in _WAITING:
+        return _WAITING[rid].matches(question, keywords)
     if rid == ORDER_STATUS:
         text = f"{question or ''} {keywords or ''}".casefold()
         if matches(ORDERS, question, keywords) or re.search(
@@ -288,12 +308,14 @@ def _code(spec):
 
 
 def _sources(rid, spec):
+    if rid in _WAITING:
+        return
     if rid == ORDER_STATUS:
         yield order_status.source(spec)
         return
     if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
         return  # Check each register at its read so the others can still answer.
-    if rid == YEAR:
+    if rid == YEAR or rid in _CLOSE:
         return  # Each read is optional. Name unavailable registers in the answer.
     if rid == LEDGER:
         yield from ledger_check.sources(spec)
@@ -371,6 +393,10 @@ def _listing(session, reg, fields, *, unchecked=None):
 def check_spec(doc, spec, language="en"):
     prefix = "cmp.purchases.spec." if doc["id"] == PURCHASES else "cmp.spec."
     reports.check_given(doc, spec)
+    if doc["id"] in _CLOSE:
+        return _CLOSE[doc["id"]].check_spec(spec, language, date.today())
+    if doc["id"] in _WAITING:
+        return _WAITING[doc["id"]].check_spec(spec, language)
     if doc["id"] == ORDER_STATUS:
         return order_status.check_spec(spec, language)
     if doc["id"] in (ITEM_STOCK, UNCONFIRMED_STOCK):
@@ -451,6 +477,8 @@ def _card_span(rid, reg, spec):
 
 
 def _narrower(rid, reg, spec, language, prior, reason):
+    if rid in _WAITING:
+        return ""
     if rid == ORDER_STATUS:
         return "" if "order" in spec else say(language, "cmp.order.narrow")
     if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
@@ -609,6 +637,7 @@ def _last_year(day, *, end=False):
 
 
 _TITLES = {ORDER_STATUS: "cmp.order.title", STOCK: "cmp.stock.title", PRICES: "cmp.prices.title",
+           **{rid: mod.PREFIX + "title" for rid, mod in _WAITING.items()},
            CUSTOMERS: "cmp.customers.title",
            GROSS_PROFIT: "cmp.gp.title", LEDGER: "cmp.ledger.title", YEAR: "cmp.year.title",
            ORDERS: "cmp.orders.title", SALES: "cmp.sales.title", PURCHASES: "cmp.purchases.title"}
@@ -622,6 +651,10 @@ _COLUMNS = {
 
 
 def _headings(rid, language, *, split=False, monthly=True, previous=False, months=()):
+    if rid in _CLOSE:
+        return _CLOSE[rid].headings(language, split)
+    if rid in _WAITING:
+        return _WAITING[rid].headings(language, split)
     if rid == ORDER_STATUS:
         return order_status.headings(language, split)
     if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
@@ -660,8 +693,12 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
         return select, where, sums, group_by
     split = "order" in spec if rid == ORDER_STATUS else rid == ORDERS and _per_warehouse(spec)
     options = dict(split=split, monthly=_month_rows(rid, spec), previous=rid in _MONTHLY_BY and _previous(spec))
+    if rid in _CLOSE:
+        options["split"] = spec
     if rid == ITEM_STOCK:
         options["split"] = spec.get("history") == "yes"
+    if rid == PAYMENTS:
+        options["split"] = spec.get("side") == "suppliers"
     printed = _headings(rid, language, **options)
     aliases = {en: local for en, local in zip(_headings(rid, "en", **options), printed) if en not in printed}
 
@@ -675,6 +712,12 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
 
 def excel_spec(rid, field, value, language):
     """Localise comparison options in the workbook. Keep codes and the AI's run card intact."""
+    if rid in _CLOSE:
+        return _CLOSE[rid].excel_spec(field, value, language)
+    if rid in _WAITING:
+        if field == "side":
+            value = say(language, "cmp.wait." + value)
+        return say(language, _WAITING[rid].PREFIX + "spec." + field), value
     if rid == ORDER_STATUS:
         return say(language, "cmp.order.spec." + field), reports._typed(value, "boolean") if field == "late" else value
     if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
@@ -694,6 +737,46 @@ def excel_spec(rid, field, value, language):
     return say(language, "cmp.excel." + label), value
 
 
+def _waiting(reader, rid, spec, language, hr_gate):
+    failures = {}
+
+    def read(reg, fields, span="", lines="", *, exists=False):
+        head, matrix = fields.split(), lines.split()
+        names = head + matrix
+        reason = "unread"
+        if reg in failures:
+            return None
+        try:
+            if reader.remaining() > 0 and not (hr_gate(register=reg) or records._read_refusal(reg, head[0], names)
+                                                or _listing(reader.session, reg, names)):
+                if exists:
+                    reply = reader.rest_get("/" + reg, sort=head[0], fields=",".join(names), limit=1,
+                                            timeout=records.TIMEOUT)
+                    result = records.list_records(reply.body, reg)
+                else:
+                    result = _read(reader, rid, reg, head, matrix, {}, language, period=span, record_cap=records.READ_CAP)
+                if isinstance(result, list) and reader.remaining() > 0:
+                    return result
+                if result is None:
+                    reason = "cap"
+        except (erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
+            raise
+        except (OSError, erp.HTTPException, erp.ErpError):
+            pass
+        if reader.remaining() <= 0:
+            reason = "time"
+        failures[reg] = say(language, "cmp.wait." + reason, source=say(language, "cmp.wait." + reg))
+
+    today = date.today()
+    table, notes = _WAITING[rid].run(read, spec, language, today)
+    if failures:
+        notes[:0] = failures.values()
+    notes.append(say(language, "cmp.wait.read", day=year_check._show(today.isoformat()),
+                     time=datetime.now().strftime("%H:%M")))
+    headings = _headings(rid, language, split=spec.get("side") == "suppliers")
+    return headings, [dict(zip(headings, map(ledger_check._printed, row))) for row in table], notes
+
+
 def run(doc, session, spec, select, where, sums, group_by, max_rows, language, hr_gate, *,
         full_table=False, report_offered=None):
     rid = doc["id"]
@@ -702,6 +785,16 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
     reader = _Reader(session, records._now(), seconds=SECONDS)
     token = erp.desktop_read_remaining.set(reader.remaining)
     try:
+        if rid in _CLOSE:
+            module = _CLOSE[rid]
+            header = module.headings(language, spec)
+            title, values, notes = module.run(reader, spec, language, hr_gate, date.today())
+            rows = [dict(zip(header, row)) for row in values]
+            answer = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows)
+            if not full_table and "budget_note" in reports.fit_budget(answer):
+                notes.append(answer.pop("budget_note"))
+            answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
+            return reports.table_answer(answer, max_rows, full_table=full_table, language=language)
         if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
             return stock_answers.run(reader, rid, spec, language, hr_gate, select, where, sums, group_by,
                                      max_rows, full_table)
@@ -788,6 +881,11 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
                 margin = (defaults[0], total, headings[start + 3])
             sums = list(dict.fromkeys([*(sums or []), *defaults]))
             code_fields = (headings[0],)
+        elif rid in _WAITING:
+            headings, rows, notes = _waiting(reader, rid, spec, language, hr_gate)
+            code_fields = tuple(headings[:3])
+            if sums and len({row[headings[-3]] for row in rows}) > 1:
+                raise reports.SpecError(say(language, "cmp.wait.no_sum"))
         elif rid == ORDER_STATUS:
             if "order" in spec and not data[reg]:
                 return dict(id=rid, spec=spec, empty=True, notes=[say(language, "cmp.order.missing", n=spec["order"])])
@@ -838,7 +936,7 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
         if rows and not shaped["row_count_total"]:
             notes.insert(int("cutoff" in data) + (rid == PURCHASES),
                          say(language, "cmp.no_rows"))
-        if reader.remaining() <= 0:
+        if rid not in _WAITING and reader.remaining() <= 0:
             return _incomplete(reg, len(data.get(reg, [])), None, language, slow=True, pages=reader.pages,
                                advice=_in_time(rid, spec, language))
         shaped.update(id=rid, spec=spec, title=say(language, _TITLES[rid]),
