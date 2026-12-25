@@ -7,7 +7,7 @@ from decimal import Decimal
 from functools import cache, partial
 
 from . import control, dates, erp, money, privacy, records, reports
-from .comparison_texts import amount_text, say
+from .comparison_texts import amount_text, decimal_sign, say
 from .ledger_check import _value
 from .year_check import _read, _show, _valid
 
@@ -339,7 +339,7 @@ def _results(quotes, spec, day, text, base, read_date, language):
                       _cents(q.in_base(base) for q in group), _cents(ordered)))
     counts = Counter(q.state for q in quotes)
     def share(count, total):
-        return f"{_share(count, total):.1f}".replace(".", "," if language == "et" else ".")
+        return decimal_sign(language, f"{_share(count, total):.1f}")
 
     notes = [text("results_summary", n=len(quotes), ordered=counts["ordered"], share=share(counts["ordered"], len(quotes)),
                   start=_show(start), end=_show(end))]

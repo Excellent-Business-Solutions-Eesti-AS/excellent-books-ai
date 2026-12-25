@@ -21,7 +21,7 @@ def source(spec):
     head = "SerNr OSFlag" if "order" in spec else "OSFlag SerNr"
     head += " Closed CustCode Addr0 OrdDate PlanShip PlanShipDate"
     if "order" in spec:
-        head += " InvoiceToCode"
+        head += " InvoiceToCode PRCode"
     return "ORVc", head.split(), "ArtCode Spec Quant Shipd1 Shipd2 Invd PlanShipRow PlanShipRowDate".split()
 
 
@@ -178,6 +178,25 @@ def _documents(o, rows, read, unread, update):
     o.update(docs=docs, sales=sales, excluded=excluded, drift=drift, credit_adjusted=adjusted)
 
 
+def _to_invoice(o, read, unread, setting):
+    """Why this order makes no invoice though something is left to invoice, or that a closed one still does."""
+    h = o["h"]
+    if all(r["inv"] >= r["q"] for r in o["items"]):
+        return []
+    if h.get("PRCode"):
+        return ["project"]
+    customer, payer = h.get("CustCode", ""), h.get("InvoiceToCode") or h.get("CustCode", "")
+    cards = {code: next(iter(read("CUVc", ["Code", "OnHoldFlag", "GroupInv"], span=code)), {})
+             for code in dict.fromkeys((customer, payer)) if code and ":" not in code}
+    why = ["onhold"] if any(card.get("OnHoldFlag") == "1" for card in cards.values()) else []
+    if cards.get(payer, {}).get("GroupInv") == "1":
+        why.append("group")
+    if why or o["stage"] != "closed" or "CUVc" in unread or not all(c.get("Code") for c in cards.values()):
+        return why
+    # Undelivered goods are invoiced only when the setting allows an invoice before the delivery.
+    return ["still"] if any(r["done"] > r["inv"] for r in o["items"]) or setting("MainStockBlock", "AllowInvBeforeShip") else []
+
+
 def _overview(orders, today, dated, only_late, language, update):
     orders.sort(key=lambda o: (-o["late"], _STAGES.index(o["stage"]), o["h"].get("OrdDate", ""), int(o["n"])))
     counts, steps, shown = Counter(), set(), []
@@ -247,6 +266,7 @@ def run(reader, orders, spec, language, hr_gate, today):
     if single:
         o = results[0]
         _documents(o, orders[0], read, unread, update)
+        o["to_invoice"] = _to_invoice(o, read, unread, setting)
         notes = order_notes(language, o, unread, update)
         table = [[r["code"], r["name"], *(float(r[k]) for k in ("q", "on", "done", "inv", "left"))]
                  for r in o["items"]]

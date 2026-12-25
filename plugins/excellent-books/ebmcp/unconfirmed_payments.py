@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from . import money, reports
-from .comparison_texts import plural, say
+from .comparison_texts import decimal_sign, plural, say
 from .ledger_check import _value
 from .year_check import _show, _valid
 
@@ -65,8 +65,7 @@ def documents(read, buy):
 
 
 def amount(language, value, currency):
-    number = money.pad(str(value))
-    return ((number.replace(".", ",") if language == "et" else number) + " " + currency).strip()
+    return (decimal_sign(language, money.pad(str(value))) + " " + currency).strip()
 
 
 def totals(language, amounts):

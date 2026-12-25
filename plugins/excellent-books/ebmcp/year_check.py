@@ -91,7 +91,7 @@ def _active(rows, day, start="StartDate", end="EndDate"):
 
 
 def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, optional=False, existing=None,
-          lines="", record_cap=None):
+          lines="", record_cap=None, filters=None):
     from . import comparisons as cmp
 
     names = fields.split() + lines.split()
@@ -113,7 +113,8 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
             return rows
         return
     rows = existing if existing is not None else cmp._read(
-        reader, cmp.YEAR, reg, fields.split(), lines.split(), spec, language, period=period, record_cap=record_cap)
+        reader, cmp.YEAR, reg, fields.split(), lines.split(), spec, language, period=period, record_cap=record_cap,
+        filters=filters)
     if isinstance(rows, list):
         if reg.endswith("Block") or not record_cap:
             rows = [r for r in rows if r]  # An empty block has just its empty header.

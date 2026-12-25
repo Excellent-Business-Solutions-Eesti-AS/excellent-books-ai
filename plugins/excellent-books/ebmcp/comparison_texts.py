@@ -99,6 +99,95 @@ TEXTS = {
     "cmp.accrual.menu": ("To book them: Nominal Ledger > Registers > Simulations > Create > Create Transaction, or Nominal Ledger > Functions > Maintenance > Generate N/L Accrual Transactions.",
         "Kandmiseks vali Finants > Registrid > Simulatsioonid > Koosta > Finantskanne või Finants > Funktsioonid > Hooldus > Koosta perioodilised kanded."),
 
+    "cmp.confirm.name": ("Why can't this stock document be confirmed", "Miks seda laodokumenti ei saa kinnitada"),
+    "cmp.confirm.question": ("Why can't I confirm delivery 176? What date can I use to confirm it?",
+                             "Miks ma ei saa lähetust 176 kinnitada? Mis kuupäevaga saab seda kinnitada?"),
+    "cmp.confirm.spec.document": ("delivery, receipt (goods receipt) or movement (stock movement)",
+                                  "delivery (lähetus), receipt (laosissetulek) või movement (laoliikumine)"),
+    "cmp.confirm.spec.number": ("Document number", "Dokumendi number"),
+    "cmp.confirm.bad": ("Give document = delivery, receipt or movement, and one document number.",
+                        "Anna document = delivery, receipt või movement ja ühe dokumendi number."),
+    "cmp.confirm.title": ("{document}: why it cannot be confirmed", "{document}: miks ei saa kinnitada"),
+    "cmp.confirm.cause": ("Reason", "Põhjus"),
+    "cmp.confirm.where": ("Where", "Kus"),
+    "cmp.confirm.missing": ("I did not find this document: {document}.", "Sellist dokumenti ei leitud: {document}."),
+    "cmp.confirm.unreadable": ("I could not read this document: {document}.", "Seda dokumenti ei õnnestunud lugeda: {document}."),
+    "cmp.confirm.confirmed": ("{document} is already confirmed.", "{document} on juba kinnitatud."),
+    "cmp.confirm.stopped": ("{document}: Books does not confirm it now. Reason: {reason}.",
+                            "{document}: Books praegu seda ei kinnita. Põhjus: {reason}."),
+    "cmp.confirm.setting": ("{document}: Your settings do not allow this confirmation. Reason: {reason}.",
+                            "{document}: seadistused ei luba seda praegu kinnitada. Põhjus: {reason}."),
+    "cmp.confirm.more": ("The table has more reasons. Books shows one at a time, so correct them all.",
+                         "Tabelis on veel põhjuseid. Books näitab neid ühekaupa, seega paranda kõik."),
+    "cmp.confirm.unsure": ("{document}: I cannot tell why it cannot be confirmed. I could not check: {names}.",
+                           "{document}: ma ei saa öelda, miks seda kinnitada ei saa. Kontrollimata jäi: {names}."),
+    "cmp.confirm.nothing": ("{document}: I found no reason that stops the confirmation. I checked: {names}.",
+                            "{document}: ma ei leidnud põhjust, mis kinnitamist takistab. Kontrollisin: {names}."),
+    "cmp.confirm.checked_delivery": ("the customer, locations, serial and batch numbers, quantities, the date",
+                                     "klient, laod, seeria- ja partiinumbrid, kogused, kuupäev"),
+    "cmp.confirm.checked_receipt": ("the supplier, items, the purchase order, locations, serial and batch numbers, quantities, the date",
+                                    "tarnija, artiklid, ostutellimus, laod, seeria- ja partiinumbrid, kogused, kuupäev"),
+    "cmp.confirm.checked_movement": ("if the goods are sent, quantities, the date", "kas kaup on saadetud, kogused, kuupäev"),
+    "cmp.confirm.earliest": ("The earliest date that works is {day}.", "Varaseim sobiv kuupäev on {day}."),
+    "cmp.confirm.today": (
+        "At confirmation Books puts today's date on this document. Your setting “Set Delivery and Stock Movement Date to Day of OK” is on.",
+        "Kinnitamisel paneb Books sellele dokumendile tänase kuupäeva. Sees on seadistus „Lähetuse ja laoliikumise kuupäevaks kinnitamise kuupäev“."),
+    "cmp.confirm.earlier": (
+        "Your setting “Ignore UnOKed Records” is off. Then an earlier unconfirmed stock document can stop this one too. Ask me which stock documents are not confirmed.",
+        "Seadistus „Ignoreeri kinnitamata kaarte“ on väljas. Siis võib kinnitamist takistada ka varasem kinnitamata laodokument. Küsi minult, millised laodokumendid on kinnitamata."),
+    "cmp.confirm.rights": (
+        "I cannot see user rights or what stops the ledger posting. If Books shows a message, copy its text here.",
+        "Kasutajaõigusi ja kande koostamise takistusi ma ei näe. Kui Books näitab teadet, kopeeri selle tekst siia."),
+    "cmp.confirm.check_settings": ("stock settings", "laoseadistused"),
+    "cmp.confirm.check_contact": ("contact card", "kontaktikaart"),
+    "cmp.confirm.check_items": ("item cards", "artiklikaardid"),
+    "cmp.confirm.check_order": ("order", "tellimus"),
+    "cmp.confirm.check_history": ("item history", "artikli ajalugu"),
+    "cmp.confirm.check_location": ("location card", "laokaart"),
+    "cmp.confirm.check_stock": ("quantity in stock", "laoseis"),
+    "cmp.confirm.check_earlier": ("earlier unconfirmed stock documents", "varasemad kinnitamata laodokumendid"),
+    "cmp.confirm.sales_order": ("Sales order {number}", "Müügitellimus {number}"),
+    "cmp.confirm.purchase_order": ("Purchase order {number}", "Ostutellimus {number}"),
+    "cmp.confirm.all_items": ("all items", "kõik artiklid"),
+    "cmp.confirm.closed": ("The contact is closed", "Kontakt on suletud"),
+    "cmp.confirm.closed_do": ("Check why the contact is closed. If it must be open, take the tick “Closed” off the contact card.",
+                              "Uuri, miks kontakt on suletud. Kui see peab avatud olema, võta kontaktikaardilt maha märge „Suletud“."),
+    "cmp.confirm.hold": ("The contact is on hold", "Kontakt on ootel"),
+    "cmp.confirm.hold_receipt": ("The contact is on hold. Books says that it is closed", "Kontakt on ootel. Booksi teates on, et see on suletud"),
+    "cmp.confirm.hold_do": ("Ask who put the contact on hold. Then take the tick “On Hold” off the contact card.",
+                            "Uuri, kes pani kontakti ootele. Seejärel võta kontaktikaardilt maha märge „Ootel“."),
+    "cmp.confirm.item": ("The item is closed", "Artikkel on suletud"),
+    "cmp.confirm.item_do": ("Take the tick “Closed” off the item card. You can close the item again after the goods receipt.",
+                            "Võta artiklikaardilt maha märge „Suletud“. Pärast laosissetulekut saad artikli uuesti sulgeda."),
+    "cmp.confirm.order_date": ("The date {date} is before the date of the purchase order, {day}",
+                               "Kuupäev {date} on varasem kui ostutellimuse kuupäev {day}"),
+    "cmp.confirm.date_do": ("Set the date to {day} or later.", "Pane kuupäevaks {day} või hilisem."),
+    "cmp.confirm.place": ("The row is in location {row}, the document in {head}", "Rea ladu on {row}, dokumendi ladu {head}"),
+    "cmp.confirm.place_do": ("Use one location on one document. Make a separate document for the other location.",
+                             "Kasuta ühel dokumendil ühte ladu. Teise lao jaoks tee eraldi dokument."),
+    "cmp.confirm.serial": ("The serial or batch number is missing", "Seeria- või partiinumber puudub"),
+    "cmp.confirm.serial_do": ("Enter the number on the row.", "Sisesta number reale."),
+    "cmp.confirm.later": ("There is a later stock record: {document}, {day}", "On olemas hilisem laokanne: {document}, {day}"),
+    "cmp.confirm.future": ("A stock record has a date in the future, probably by mistake: {document}, {day}",
+                           "Ühe laokande kuupäev on tulevikus, tõenäoliselt ekslikult: {document}, {day}"),
+    "cmp.confirm.future_do": ("Check the date of that document. It blocks confirmation until {day} for: {place}.",
+                              "Kontrolli selle dokumendi kuupäeva. Kuni {day} takistab see kinnitamist: {place}."),
+    "cmp.confirm.unsent": ("The goods are not marked as sent", "Kaup ei ole saadetuks märgitud"),
+    "cmp.confirm.unsent_do": ("Tick “Sent” first. Then confirm the stock movement.", "Pane enne märge „Saadetud“. Seejärel kinnita laoliikumine."),
+    "cmp.confirm.location": ("The location is missing. Your setting “Require Location” is on", "Ladu on puudu. Sees on seadistus „Nõua ladu“"),
+    "cmp.confirm.location_do": ("Enter the location on the document.", "Sisesta dokumendile ladu."),
+    "cmp.confirm.stock": (
+        "Your setting “Over Delivery” does not allow taking out more than is in stock. In stock: {have}. On the document: {need}",
+        "Seadistus „Miinusesse lähetamine“ ei luba laost välja võtta rohkem, kui seal on. Laos: {have}. Dokumendil: {need}"),
+    "cmp.confirm.stock_do": ("Receive the goods first or lower the quantity.", "Võta enne kaup lattu või vähenda kogust."),
+    "cmp.confirm.over_delivery": (
+        "Your setting “Allow Delivered Qty greater than Ordered” is off. Left on the order: {have}. On the document: {need}",
+        "Seadistus „Luba lähetada rohkem, kui oli tellitud“ on väljas. Tellimusel lähetamata: {have}. Dokumendil: {need}"),
+    "cmp.confirm.over_receipt": (
+        "Your setting “Over Receive” does not allow this. Left on the order: {have}. On the document: {need}",
+        "Seadistus „Rohkem kui ostutellitud“ ei luba seda. Tellimusel saabumata: {have}. Dokumendil: {need}"),
+    "cmp.confirm.over_do": ("Lower the quantity or correct the order.", "Vähenda kogust või paranda tellimust."),
+
     "cmp.change.name": ("Why can't this invoice be changed", "Miks seda arvet ei saa muuta"),
     "cmp.change.question": ("Why can't I change invoice 1023? Can I un-confirm it?",
                             "Miks ma ei saa arvet 1023 muuta? Kas kinnitust saab maha võtta?"),
@@ -513,6 +602,14 @@ TEXTS = {
     "cmp.order.all": ("Fully invoiced", "Täielikult arveldatud"),
     "cmp.order.start.closed": ("Order {n} is closed. Books makes no delivery from a closed order.",
                                "Tellimus {n} on suletud. Suletud tellimusest Books lähetust ei koosta."),
+    "cmp.order.group": (
+        "The contact card of the payer has the tick “Group Inv. Only”. Books makes no invoice from this order and gives no reason. Use the maintenance function “Group Invoicing”.",
+        "Maksja kontaktikaardil on märge „Ainult koondarved“. Books sellest tellimusest arvet ei koosta ega ütle põhjust. Kasuta hooldusfunktsiooni „Koosta koondarved“."),
+    "cmp.order.project": ("The order belongs to project {code}. Books makes no invoice from the order. Make the invoice from the project.",
+                          "Tellimus kuulub projekti {code} alla. Books tellimusest arvet ei koosta. Koosta arve projektist."),
+    "cmp.order.onhold": ("The customer or the payer is on hold. Books makes no invoice from this order and gives no reason.",
+                       "Klient või maksja on ootel. Books sellest tellimusest arvet ei koosta ega ütle põhjust."),
+    "cmp.order.still": ("You can still make an invoice from it.", "Arve saab sellest siiski koostada."),
     "cmp.order.start.empty": ("Order {n} has no row with a quantity above 0.",
                               "Tellimusel {n} ei ole ühtegi rida, mille kogus on suurem kui 0."),
     "cmp.order.start.none": ("No delivery is made for order {n}: {left} on {rows} wait.",
@@ -1186,7 +1283,7 @@ TEXTS = {
         "Gross profit and margin are unavailable because Books could not verify the invoice profit (TotGP).",
         "Müügikate ja katte protsent jäid välja, sest Books ei saanud kontrollida arve müügikatet (TotGP)."),
     "cmp.month.draft_rate": (
-        "The net amount of unconfirmed purchases is unknown because an exchange rate is missing.",
+        "The net amount of unconfirmed purchase invoices is unknown because an exchange rate is missing.",
         "Kinnitamata ostuarvete käibemaksuta summa ei ole teada, sest valuutakurss puudub."),
     "cmp.month.zero": ("{part} was zero and is omitted.", "{part} jäi välja, sest väärtus oli null."),
     "cmp.month.skip": ("{part} omitted. {why}", "{part} jäi välja. {why}"),
@@ -1974,7 +2071,7 @@ def order_notes(language, o, unread, update):
 
     def quantity(value):
         value = format(value, "f") if not isinstance(value, int) else str(value)
-        return value.rstrip("0").rstrip(".") if "." in value else value
+        return decimal_sign(language, value.rstrip("0").rstrip(".") if "." in value else value)
 
     stage, docs = o["stage"], o["docs"]
     deliveries = [d for d in docs if d["kind"] == "delivery"]
@@ -2008,9 +2105,11 @@ def order_notes(language, o, unread, update):
         first = text("start." + step, **values)
     if (step in ("none", "partial", "pending", "zero", "some", "confirm") and not returns
             and not (step == "partial" and pending)
+            and not (step in ("zero", "some") and o["to_invoice"])
             and not unread.intersection(("RetVc", "SHVc", "IVVc")) and (stage != "pending" or pending)):
         first += " " + text("step." + step)
     notes = [first]
+    notes += [text(key, code=o["h"].get("PRCode")) for key in o["to_invoice"]]
     if stage == "none" and deliveries and not returns and "RetVc" not in unread:
         notes.append(text("link" if len(deliveries) == 1 else "links", n=inline([d["n"] for d in deliveries])))
     if o["ahead"] and stage != "full":
@@ -2090,8 +2189,13 @@ def order_overview(language, orders, counts, steps, total, no_late):
     return table, notes
 
 
+def decimal_sign(language, number):
+    """Every supported language except English writes a decimal comma."""
+    return number if language == "en" else number.replace(".", ",")
+
+
 def amount_text(language, value):
-    return format(value, ".2f").replace(".", "," if language == "et" else ".")
+    return decimal_sign(language, format(value, ".2f"))
 
 
 def ledger_row(language, finding, names, sales):

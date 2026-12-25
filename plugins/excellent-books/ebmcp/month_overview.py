@@ -7,7 +7,7 @@ from decimal import Decimal
 from functools import partial
 
 from . import control, erp, records, remote_catalog, reports
-from .comparison_texts import plural, say
+from .comparison_texts import amount_text, plural, say
 
 
 _PERIOD = (r"month(?:ly)?|january|february|march|april|may(?!\s+(?:i|we|you)\b)|june|july|august|"
@@ -262,13 +262,13 @@ class _Overview:
         if "TotGP" in unchecked and profit.counted:
             self.notes.append(self.text("no_field"))
             return
-        costs, _ = profit.cost_summary(self.months)
+        costs, _ = profit.cost_summary(self.months, self.language)
         if not costs["costed"] and (costs["positive"] or costs["credits"]):
             self.notes.append(self.text("no_cost"))
             return
         blank, partial_cost = [], []
         for i, month in enumerate(self.months):
-            costs, net = profit.cost_summary([month])
+            costs, net = profit.cost_summary([month], self.language)
             missing, total = costs["missing"], costs["positive"]
             if (total and missing == total) or (not total and costs["credits"] and not costs["costed"]):
                 gross[i] = margins[i] = ""
@@ -308,9 +308,9 @@ class _Overview:
             note = plural(self.language, "cmp.purchases.summary", len(valid)) + " " + self.text("draft_rate")
         else:
             net = sum(draft_amounts, Decimal(0))
-            note = plural(self.language, "cmp.gp.summary", len(valid), net=f"{net:.2f} {self.base}".rstrip())
+            note = plural(self.language, "cmp.gp.summary", len(valid), net=f"{amount_text(self.language, net)} {self.base}".rstrip())
         notes = [self.text("purchase_count", month=self.months[0], drafts=note)]
-        notes.extend(c._purchase_notes(self.language, self.base, True, 0, omitted, require_rate=True)[1:])
+        notes.extend(c._purchase_notes(self.language, self.base, True, omitted, "", require_rate=True)[1:])
         return [Decimal(values[m][m]) for m in self.months], notes
 
     def open_invoices(self, reg):

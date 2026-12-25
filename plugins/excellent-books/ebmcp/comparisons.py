@@ -9,16 +9,17 @@ from itertools import islice
 
 from . import (control, dates, erp, ledger_check, page_texts, privacy, records, register_fields, remote_catalog,
                reports, year_check)
-from .comparison_texts import plural, say
-from . import (accruals, card_gaps, contracts_due, incoming_einvoices, invoice_change, late_entries, month_overview,
-               order_status, quotations, stock_answers, unconfirmed_payments)
+from .comparison_texts import amount_text, plural, say
+from . import (accruals, card_gaps, confirm_check, contracts_due, incoming_einvoices, invoice_change, late_entries,
+               month_overview, order_status, quotations, stock_answers, unconfirmed_payments)
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
 CARD_GAPS = "MCP/card-gaps"
 INVOICE_CHANGE = "MCP/invoice-change-check"
+CONFIRM = "MCP/confirm-check"
 _CLOSE = {LATE: late_entries, ACCRUALS: accruals, CARD_GAPS: card_gaps, INVOICE_CHANGE: invoice_change,
-          contracts_due.ID: contracts_due}
+          CONFIRM: confirm_check, contracts_due.ID: contracts_due}
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -74,7 +75,7 @@ ENTRIES = {
                          say("en", "cmp.order.question"), say("et", "cmp.order.question"),
                          r"^(?=.*\b(orders?\b|(müügi)?tellimus))(?=.*\b(stuck\b|stages?\b|status\b|late\b|overdue\b|"
                          r"where (is|are)|shipped\b|open (sales )?orders? (of|for|by (the |our )?customer) |kliendi avatud|"
-                         r"been invoiced\b|past (their |the )?planned delivery date|"
+                         r"been invoiced\b|(why|can't|cannot|won't)\b.*\b(invoice|deliver)|miks\b.*\b(arve|lähetus)|past (their |the )?planned delivery date|"
                          r"kinni\b|seis|hilj|hiline|kus\b|etap|lähetatud|arve tehtud|lähetuse kuupäeva ületanud))",
                          {k: {"type": "boolean" if k == "late" else "string",
                               "label": " / ".join(say(lang, "cmp.order.spec." + k) for lang in ("en", "et"))}
@@ -233,6 +234,8 @@ def matches(rid, question, keywords):
     if rid in _WAITING:
         return _WAITING[rid].matches(question, keywords)
     if rid == ORDER_STATUS:
+        if any(_CLOSE[other].matches(question, keywords) for other in (CONFIRM, INVOICE_CHANGE)):
+            return False
         text = f"{question or ''} {keywords or ''}".casefold()
         if matches(ORDERS, question, keywords) or re.search(
                 r"\b(value|amount|worth|summa|väärtus|purchas|supplier|vendor|shortage|buy|how (do|to|can)|where (can|do)|customers? (without|not)|"
@@ -550,7 +553,7 @@ def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_
     params = dict(sort=sort, fields=",".join(head + lines))
     # A lookup by order number includes closed orders too.
     if rid != ORDER_STATUS or reg != "ORVc" or "order" not in spec:
-        params.update(filters or _filter(reg, spec))
+        params.update(_filter(reg, spec) if filters is None else filters)
     if span:
         params["range"] = span
     try:
@@ -1125,12 +1128,12 @@ def _shares(shares, total, *, purchases=False):
     return shares
 
 
-def _sale_amount(invoice, rates, currency, *, header_only=False):
+def _sale_amount(invoice, rates, currency):
     net = records._net_sum1(invoice)
     if records._other_currency(net, currency):
         net = records._in_base_currency(net, currency)
     amount = Decimal(net.get("Sum1", 0))
-    if header_only or "matrix" not in invoice:
+    if "matrix" not in invoice:
         return amount, None
     lines = invoice["matrix"]
     head = lines[0]
@@ -1195,14 +1198,6 @@ class _GrossProfit:
         self.counted = False
         self.currency = ""
         self.details = defaultdict(Counter)
-        self.unconfirmed_net = Decimal(0)
-
-    def unconfirmed(self, invoices, count, amount_for):
-        # A draft can also fail the invoice type rule. Apply every rule except confirmation.
-        drafts = (row for row in invoices if row.get("OKFlag") != "1")
-        valid, _, _, _ = records.apply_count_rule(drafts, count, {"OKFlag": []})
-        self.unconfirmed_net = sum((amount_for(row, header_only=True)[0] for row in valid), Decimal(0))
-        return len(valid)
 
     def parts(self, invoice, shares):
         self.counted = True
@@ -1235,21 +1230,21 @@ class _GrossProfit:
         for code, net in amounts:
             yield code, net, Decimal(0), False, False
 
-    def cost_summary(self, selected):
+    def cost_summary(self, selected, language):
         summary = Counter()
         for key in selected:
             summary.update(self.details.get(key, {}))
-        net = f'{summary["net"]:.2f} {self.currency}'.rstrip()
+        net = f'{amount_text(language, summary["net"])} {self.currency}'.rstrip()
         return summary, net
 
     def item_notes(self, selected, language):
-        summary, net = self.cost_summary(selected)
+        summary, net = self.cost_summary(selected, language)
         yield plural(language, "cmp.gp.missing", summary["missing"], net=net)
         if summary["split"]:
             yield say(language, "cmp.gp.split")
 
     def header_notes(self, selected, language):
-        summary, net = self.cost_summary(selected)
+        summary, net = self.cost_summary(selected, language)
         missing, total = summary["missing"], summary["positive"]
         if not missing:
             return
@@ -1261,12 +1256,37 @@ class _GrossProfit:
             yield say(language, "cmp.gp.all_no_cost")
 
 
+def _unconfirmed(invoices, count, amount_for, date_field):
+    """The unconfirmed invoices, their net amount (None when a rate is missing) and the net amount by month."""
+    # A draft can also fail the invoice type rule. Apply every rule except confirmation.
+    drafts = (row for row in invoices if row.get("OKFlag") != "1")
+    valid, _, _, _ = records.apply_count_rule(drafts, count, {"OKFlag": []})
+    amounts = [amount_for(row)[0] for row in valid]
+    if None in amounts:
+        return len(valid), None, {}
+    months = Counter()
+    for row, amount in zip(valid, amounts):
+        months[row[date_field][:7]] += amount
+    return len(valid), sum(amounts, Decimal(0)), months
+
+
+def _left_out(language, unconfirmed, base, prefix="cmp.sales."):
+    n, net, months = unconfirmed
+    if n and net is not None:
+        shown = f"{amount_text(language, net)} {base}".rstrip()
+        if 1 < len(months) <= 12:
+            shown += " (" + "; ".join(f"{m}: {amount_text(language, months[m])}" for m in sorted(months)) + ")"
+        return plural(language, "cmp.gp.summary", n, net=shown)
+    count = plural(language, prefix + "summary", n)
+    return count if net is not None else count + " " + say(language, "cmp.month.draft_rate")
+
+
 def _sales_values(data, by, code, items, language, *, register, date_field, key_field, count, amount_for,
-                  profit=None):
+                  draft_for=None, profit=None):
     no_item = say(language, "cmp.no_item")
     none = say(language, "cmp.none")
     values = defaultdict(Counter)
-    shared = False
+    shared, unconfirmed = False, None
     if profit:
         # apply_count_rule signs a header copy only. Keep both profit fields raw for parts().
         count = dict(count, negative_fields=[f for f in count.get("negative_fields") or []
@@ -1275,11 +1295,9 @@ def _sales_values(data, by, code, items, language, *, register, date_field, key_
         invoices = data.get(source, [])
         if register == "VIVc" or by in ("item", "item_group"):
             invoices = [dict(lines[0], matrix=lines) for lines in invoices]
-        kept, _, _, counts = records.apply_count_rule(invoices, count, {})
-        if source == register:
-            unconfirmed = counts["left_out"].get("unconfirmed", 0)
-            if profit and unconfirmed:
-                unconfirmed = profit.unconfirmed(invoices, count, amount_for)
+        kept, *_ = records.apply_count_rule(invoices, count, {})
+        if source == register and draft_for:
+            unconfirmed = _unconfirmed(invoices, count, draft_for, date_field)
         for invoice in kept:
             amount, parts = amount_for(invoice)
             if amount is None:
@@ -1342,18 +1360,19 @@ def _sales(data, spec, language, rid, *, profit=None):
         omitted = Counter()
         values, unconfirmed, shared = _sales_values(
             data, by, code, items, language, register="VIVc", date_field="TransDate", key_field="VECode",
-            count=_PURCHASE_COUNT, amount_for=partial(_purchase_amount, by=by, base=base, omitted=omitted))
+            count=_PURCHASE_COUNT, amount_for=partial(_purchase_amount, by=by, base=base, omitted=omitted),
+            draft_for=partial(_purchase_amount, by="month", base=base, omitted=Counter(), require_rate=True))
     else:
         rates = defaultdict(list)
         for rate in data.get("VATCodeBlock", []):
             if rate.get("VATCode"):
                 rates[rate["VATCode"]].append(rate)
         entry = records.load("IVVc") or {}
+        amount = partial(_sale_amount, rates=rates, currency=entry.get("currency_rule") or _CURRENCY)
         values, unconfirmed, shared = _sales_values(
             data, by, code, items, language, register="IVVc", date_field="InvDate",
             key_field="SalesMan" if by == "salesperson" else "CustCode", count=entry.get("count_rule") or _COUNT,
-            amount_for=partial(_sale_amount, rates=rates, currency=entry.get("currency_rule") or _CURRENCY),
-            profit=profit)
+            amount_for=amount, draft_for=amount, profit=profit)
     if by == "account":
         cards = _index(data["AccVc"], "AccNumber")
     elif by in ("customer", "supplier"):
@@ -1388,7 +1407,8 @@ def _sales(data, spec, language, rid, *, profit=None):
         rows.append(dict(zip(headings, cells)))
     if not monthly:
         rows.sort(key=lambda row: -row[total_column])
-    notes = _purchase_notes(language, base, monthly, unconfirmed, omitted) if rid == PURCHASES else []
+    notes = (_purchase_notes(language, base, monthly, omitted, _left_out(language, unconfirmed, base, "cmp.purchases."))
+             if rid == PURCHASES else [])
     prefix = "cmp.purchases." if rid == PURCHASES else "cmp.sales."
     if "cutoff" in data:
         notes.insert(int(rid == PURCHASES), say(language, prefix + "cutoff", cutoff=data["cutoff"]))
@@ -1397,12 +1417,7 @@ def _sales(data, spec, language, rid, *, profit=None):
     if rid == PURCHASES:
         return headings, rows, notes, total_column
     label = f" ({base})" if base else ""
-    if profit:
-        net = f"{profit.unconfirmed_net:.2f} {base}".rstrip()
-        summary = plural(language, "cmp.gp.summary", unconfirmed, net=net)
-    else:
-        summary = plural(language, "cmp.sales.summary", unconfirmed)
-    notes.append(say(language, "cmp.sales.basis", label=label) + " " + summary)
+    notes.append(say(language, "cmp.sales.basis", label=label) + " " + _left_out(language, unconfirmed, base))
     if shared:
         notes.append(say(language, "cmp.gp.shared" if profit and code else "cmp.sales.shared"))
     if profit:
@@ -1411,10 +1426,9 @@ def _sales(data, spec, language, rid, *, profit=None):
     return headings, rows, notes, total_column
 
 
-def _purchase_notes(language, base, monthly, unconfirmed, omitted, *, require_rate=False):
+def _purchase_notes(language, base, monthly, omitted, left_out, *, require_rate=False):
     currency = say(language, "cmp.purchases.currency", base=base) if base else say(language, "cmp.purchases.unknown")
-    notes = [say(language, "cmp.purchases.basis", currency=currency) + " " +
-             plural(language, "cmp.purchases.summary", unconfirmed)]
+    notes = [say(language, "cmp.purchases.basis", currency=currency) + " " + left_out]
     if monthly:
         notes.append(say(language, "cmp.purchases.excluded"))
     if not base and not require_rate:

@@ -219,6 +219,8 @@ To change the saved login, ask Claude to open the Excellent Books settings and e
 
 ## What you can ask
 
+The page https://booksmcp.excellent.ee/questions has example questions by topic, in seven languages. You can also ask your AI: “What can I ask you about our Books?”
+
 Examples:
 
 - How much do our customers owe us right now?

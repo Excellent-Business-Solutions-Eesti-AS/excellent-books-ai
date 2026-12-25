@@ -219,6 +219,8 @@ Salvestatud sisselogimise muutmiseks paluge Claude'il avada Excellent Booksi sea
 
 ## Mida küsida
 
+Lehel https://booksmcp.excellent.ee/questions?lang=et on näidisküsimused teemade kaupa, seitsmes keeles. Võite ka oma AI-lt küsida: „Mida ma saan meie Booksi kohta küsida?“
+
 Näiteid:
 
 - Kui palju kliendid meile praegu võlgu on?

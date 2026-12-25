@@ -42,7 +42,7 @@ from pydantic import Field
 from pydantic_core import to_json
 
 from . import (approval, approval_page, apps, attachments, audit, changes, claims, comparisons, contacts, control,
-               credentials, documents, erp_fields, excel, guide, help_search, page_texts, preview_texts, privacy,
+               credentials, documents, erp_fields, excel, guide, help_search, page_texts, preview_texts, privacy, questions,
                receipts, records,
                remote_catalog, report_search, reports, server_log, unfinished_write, usage, write_outcome)
 from . import __version__
@@ -98,11 +98,12 @@ RULES:
 - Answer in the language of the question.@@GUIDE@@
 
 find_report first for: how a month went; sales/purchases/gross profit by month; ledger vs account; new year check,
-rates; entries after filing; unbooked accruals; invoices on unconfirmed payments; e-invoices not entered; unsold stock;
-what to buy; prices below cost; customers not invoiced; order status; free stock; unconfirmed stock documents;
-quotations to chase, win rate; why an invoice can't be changed; contracts to invoice; card gaps.
+rates; entries after filing; accruals; invoices on draft payments; e-invoices to enter; unsold stock;
+what to buy; prices below cost; customers not invoiced; order status, why not invoiced; free stock;
+draft stock documents; quotations to chase, win rate; why a document can't be confirmed/changed;
+contracts to invoice; card gaps.
 Answer known record and document questions directly with find_records or show_documents.
-Unsure of a register or field: describe_register first.
+Unsure of a register/field: describe_register first.
 
 FINDING AND RUNNING:
 - find_report(question): add English keywords for other languages; never guess a report id.
@@ -1655,11 +1656,12 @@ async def find_report(question: Annotated[str, Field(description=(
     owner; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
     match its account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
-    orders; how much of an item is free to sell; which stock documents are unconfirmed; what was entered into a
-    month after its VAT return; accruals not booked; year-end exchange rates; unpaid invoices already on an
-    unconfirmed receipt or payment (before reminders); received e-invoices that are not purchase invoices yet;
+    orders; how much of an item is free to sell; which stock documents are unconfirmed; why a delivery, goods
+    receipt or stock movement cannot be confirmed; what was entered into a month after its VAT return;
+    accruals not booked; year-end exchange rates; unpaid invoices already on an unconfirmed receipt or payment
+    (before reminders); received e-invoices that are not purchase invoices yet;
     which quotations to chase and how many were won; why an invoice cannot be changed or un-confirmed;
-    contracts due for invoicing; what is missing or double on item and customer cards.
+    contracts due for invoicing; what is missing or double on item and customer cards; what the person can ask here.
 
     Args:
         question: the report question, up to 300 characters.
@@ -1675,6 +1677,8 @@ async def find_report(question: Annotated[str, Field(description=(
             return {"error": "invalid_arguments", "why": f"The {name} must be 300 characters or fewer."}
     if not 1 <= limit <= 20:
         return {"error": "invalid_arguments", "why": "The limit must be from 1 to 20."}
+    if questions.asked(question, keywords):
+        return questions.answer()
     selected, connection, refused = await asyncio.to_thread(_company_choice, company)
     if refused:
         return refused
@@ -4254,6 +4258,14 @@ def add_guide(mcp_server) -> None:
         language = guide.page_language(request.query_params.get("lang"),
                                        request.headers.get("accept-language"))
         return HTMLResponse(guide.html(language), headers={"Vary": "Accept-Language"})
+
+    @mcp_server.custom_route("/questions", methods=["GET"])
+    async def questions_page(request):
+        from starlette.responses import HTMLResponse
+        language = page_texts.language_choice(request.query_params.get("lang") or "")
+        if language not in page_texts.LANGUAGES:
+            language = page_texts.language_from_header(request.headers.get("accept-language"))
+        return HTMLResponse(questions.html(language), headers={"Vary": "Accept-Language"})
 
     @mcp_server.custom_route("/health", methods=["GET"])
     async def health(request):

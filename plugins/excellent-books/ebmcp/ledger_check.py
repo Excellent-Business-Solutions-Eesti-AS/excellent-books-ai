@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from . import dates, erp, privacy, records, remote_catalog, report_html, reports
-from .comparison_texts import ledger_row, say
+from .comparison_texts import amount_text, ledger_row, say
 
 
 _ZERO = Decimal(0)
@@ -479,7 +479,7 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
     def text(key, **values):
         for name, value in values.items():
             if isinstance(value, Decimal):
-                values[name] = format(value, ".2f").replace(".", "," if language == "et" else ".")
+                values[name] = amount_text(language, value)
         return _text(language, key, **values)
 
     session, today = reader.session, cmp.date.today().isoformat()
