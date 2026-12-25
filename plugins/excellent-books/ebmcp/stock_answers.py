@@ -320,7 +320,7 @@ def _item(read, card, status, settings, spec, text, missing, window):
             reserved[wh] += q
             extra[wh] += q
             reservations.append(text("reservation", n=row.get("SerNr", ""), wh=wh, q=q))
-    open_purchases = read("POVc", "SerNr Closed OKFlag Location PlanShip TransDate", "ArtCode Quant Shipd2 PlanShipRow")
+    open_purchases = read("POVc", "OSFlag SerNr Closed OKFlag Location PlanShip TransDate", "ArtCode Quant Shipd2 PlanShipRow")
     for reg, target, docs in (("ORVc", sales, open_sales), ("POVc", purchases, open_purchases)):
         sale = reg == "ORVc"
         for doc in docs:
@@ -454,6 +454,9 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
                     data, short = _filtered(reader, reg, names, key, today)
                     if short:
                         window.append(text("long", months=HISTORY_MONTHS))
+                elif reg == "POVc":
+                    data = comparisons._still_open(lambda fields, period, filters: comparisons._read(
+                        reader, rid, reg, fields, matrix, {"warehouse": ""}, language, period=period, filters=filters), reg, head)
                 else:
                     data = comparisons._read(reader, rid, reg, head, matrix, {"warehouse": ""}, language,
                                              period="0" if reg in _DOCS else "1" if reg == "ORVc" else None)

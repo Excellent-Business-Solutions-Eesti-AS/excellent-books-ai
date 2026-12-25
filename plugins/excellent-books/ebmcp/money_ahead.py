@@ -4,18 +4,19 @@ Rules: docs/superpowers/specs/2026-12-25-1.0.86-design.md, part D. Start + every
 """
 import re
 from collections import Counter
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import reports
+from . import control, erp, records, reports
 from .comparison_texts import amount_text, say
 from .ledger_check import _value
 from .quotations import _days
-from .year_check import _read, _show
+from .year_check import _read, _show, _valid, time_limit
 
 ID = "MCP/money-ahead"
 MOST = 13
+_HABIT_SECONDS = 15         # how late customers usually pay is an extra: the answer does not wait long for it
 _ZERO = Decimal(0)
 
 _MONEY = r"\b(money|funds|cash( ?flow)?|liquidity|bank balance|raha(voo\w*|voog\w*)?|likviidsus\w*|panga(saldo|jää[kg]i?))\b"
@@ -125,6 +126,68 @@ def _bank(reader, language, hr_gate):
     return None, " ".join(overview.notes[before:])
 
 
+_SIDES = {"ARVc": "InvoiceNr CustCode CustName DueDate BookRVal ARCurncyCode", "APVc": "VECode VEName DueDate BookRVal CurncyCode"}
+_BY_DUE_DATE = {register: " ".join(["DueDate", *(f for f in fields.split() if f != "DueDate")]) for register, fields in _SIDES.items()}
+_YEAR = timedelta(days=365)
+_OLD_SECONDS = 20       # for the older invoices of each side
+_OLD_MOST = 100_000     # and when there are clearly more of them, the reading does not start
+_SAMPLE = 500
+
+
+def _by_due_date(read, register, today):
+    """(invoices, the first due date they cover): for a company with too many open invoices for one read. What falls due from
+    today on comes first, then the overdue ones of the last year. None: the first part could not be read."""
+    fields = _BY_DUE_DATE[register]
+    rows, day = read(register, fields, period=today.isoformat() + ":"), today
+    if rows is not None:
+        year = read(register, fields, period=f"{(today - _YEAR).isoformat()}:{(today - timedelta(days=1)).isoformat()}")
+        if year is not None:
+            rows, day = rows + year, today - _YEAR
+    return rows, day
+
+
+def _too_many(sample, day):
+    """The pace of the oldest due dates, over the whole time until `day`."""
+    dates = [date.fromisoformat(r["DueDate"]) for r in sample if _valid(r.get("DueDate"))]
+    return bool(dates) and len(dates) * (day - dates[0]).days > _OLD_MOST * ((dates[-1] - dates[0]).days + 1)
+
+
+def _older(reader, read, register, day):
+    """The open invoices due before this day and those without a due date, or None when there is no time for all of them."""
+    span = f":{(day - timedelta(days=1)).isoformat()}"
+    try:
+        with time_limit(reader, _OLD_SECONDS):
+            sample = read(register, _BY_DUE_DATE[register], period=span, first=_SAMPLE)
+            if sample is None or len(sample) < _SAMPLE:
+                return sample
+            return None if _too_many(sample, day) else read(register, _BY_DUE_DATE[register], period=span)
+    except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
+        raise
+    except (OSError, erp.HTTPException, erp.ErpError):
+        return None
+
+
+def _slower(reader, language, hr_gate, today, base, income, points):
+    """The points of the balance when customers pay as late as they usually do, and what could not be read. Nothing comes before
+    its due date. `points`: (balance, when, last day), and the last day is empty before any invoice is paid."""
+    from . import payment_habits
+
+    quick, unread = type(reader)(reader.session, records._now(), seconds=min(_HABIT_SECONDS, reader.remaining())), []
+
+    def read(register, fields, period, lines=""):
+        rows = _read(quick, register, fields, {}, language, hr_gate, period, lines=lines, filters={})
+        if rows is None:
+            unread.append(say(language, "cmp.wait." + register))
+        return rows
+
+    delay = payment_habits.usual_delay(read, today, base)
+    if unread or delay is None:
+        return [], unread
+    comes = [(due, (date.fromisoformat(due) + timedelta(days=delay(r.get("CustCode", "")))).isoformat(), value)
+             for due, _, value, r in income if due]
+    return [(balance - sum(value for due, day, value in comes if due <= last < day), when) for balance, when, last in points], []
+
+
 def run(reader, spec, language, hr_gate, today):
     text = partial(_text, language)
     title, unread = text("name"), []
@@ -140,10 +203,14 @@ def run(reader, spec, language, hr_gate, today):
     def money(value):
         return f"{amount_text(language, value)} {base}".rstrip()
 
-    sales = read("wait.ARVc", "ARVc", "InvoiceNr CustCode CustName DueDate BookRVal ARCurncyCode")
-    bills = read("wait.APVc", "APVc", "VECode VEName DueDate BookRVal CurncyCode")
-    if sales is None or bills is None:          # half of the invoices would give a wrong balance
-        return title, [], [text("no_table", names=", ".join(unread))]
+    quiet = partial(_read, reader, spec={}, language=language, hr_gate=hr_gate, filters={})
+    invoices, since = {}, {}        # since: the first due date read, for a side with too many open invoices
+    for register, fields in _SIDES.items():
+        invoices[register] = quiet(register, fields, record_cap=records.READ_CAP)
+        if invoices[register] is None:
+            invoices[register], since[register] = _by_due_date(quiet, register, today)
+    if None in invoices.values():               # half of the invoices would give a wrong balance
+        return title, [], [text("no_table", names=", ".join(say(language, "cmp.wait." + r) for r, rows in invoices.items() if rows is None))]
     prepaid = Counter()
     for r in read("year.prepayments", "ARPayVc", "CUPNr CustCode BookRVal") or []:
         prepaid[r.get("CustCode", "")] += _value(r, "BookRVal")
@@ -151,6 +218,11 @@ def run(reader, spec, language, hr_gate, today):
                     "VECode BankCurncy BankVal ovst") or []
     bank, why = _bank(reader, language, hr_gate)
     start = Decimal(str(bank["total"])).quantize(Decimal("0.01")) if bank else _ZERO
+    for register in [*since]:                   # last, because it can take long
+        if (older := _older(reader, quiet, register, since[register])) is not None:
+            invoices[register] += older
+            del since[register]
+    sales, bills = invoices.values()
 
     income, in_used, in_unused = _open(sales, "CustCode", "CustName", prepaid)
     costs, out_used, out_unused = _open(bills, "VECode", "VEName", {})
@@ -187,9 +259,18 @@ def run(reader, spec, language, hr_gate, today):
         low, when = min(points, key=lambda p: p[0])
         return dict(low=money(low), when=when)
 
+    ends = [""] * (1 + bool(sent)) + [(today - timedelta(days=1)).isoformat()] + [last for _, last in weeks]
+    slower, slower_unread = _slower(reader, language, hr_gate, today, base, income, [(*p, last) for p, last in zip(points, ends)])
+
     notes = [text("sum", start=money(start), **lowest(points)) if bank else text("no_balance", why=why, **lowest(points)).replace("  ", " ")]
     if late:
         notes.append(text("without", overdue=money(late), **lowest(careful)))
+    if slower:
+        notes.append(text("slower", **lowest(slower)))
+    if slower_unread:
+        notes.append(text("slower_unread", names=", ".join(dict.fromkeys(slower_unread))))
+    for oldest in sorted(set(since.values())):
+        notes.append(text("old", day=_show(oldest.isoformat()), names=", ".join(say(language, "cmp.wait." + r) for r in since if since[r] == oldest)))
     if unread:
         notes.append(say(language, "cmp.deliver.unread", names=", ".join(unread)))
     if bank:

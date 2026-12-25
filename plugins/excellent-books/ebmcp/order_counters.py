@@ -8,10 +8,10 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from functools import partial
 
-from . import reports, stock_answers
+from . import records, reports, stock_answers
 from .comparison_texts import decimal_sign, say
 from .ledger_check import _value
-from .year_check import _read
+from .year_check import _read, time_limit
 
 # The quantity that Books keeps, by the kind of order.
 _KINDS = {"sales": "OrddOut", "purchase": "POUnOKQty", "confirmed": "POQty"}
@@ -21,10 +21,11 @@ _CARD = "Code Name ItemType Recepy"
 _SOURCE = {"ORVc": "deliver.read_orders", "POVc": "way.read_purchase"}
 # The item history keeps one line for each order row that is still to come.
 _HISTORY = {"sales": ("ORVc", "Fut3ORVc"), "purchase": ("POVc", "Fut1POVc"), "confirmed": ("POVc", "Fut1POVc")}
-_REASONS = ("plain", "structured", "variety", "drop", "over", "card", "moving")
+_REASONS = ("plain", "structured", "variety", "drop", "over", "finished", "card", "moving")
 _NAMED = 5
 _ITEMS = 20         # so many items get a look into their history
 _LOOKUPS = 60       # and so many orders are asked for by number
+_LOOK_SECONDS = 20
 
 _PLACE = r"(deficiency list|item status|täiendamisvajadus\w*|artikli hetkeseis\w*)"
 _DOUBT = (r"(right|wrong|correct|incorrect|trust|true|reliable|accurate|old|why|match|agree|too (much|many|little|few)|but|no orders?|"
@@ -120,6 +121,24 @@ def _components(read, recipes, cards):
     return found
 
 
+def _orders(read, quiet):
+    """({register: its open orders, or None when they could not be read}, the registers without their finished orders). A
+    finished order still counts when more was delivered than ordered. Finished orders are seldom ticked as closed, so a long
+    history is not read: only the orders that wait for goods."""
+    from .comparisons import _still_open
+
+    found, thin, whole = {}, set(), {"filter.Closed": "0"}
+    for reg, source in _SOURCE.items():
+        lines = _ORDER_ROWS + (" Location Recepy" if reg == "ORVc" else "")
+        if quiet(reg, "SerNr", filters=whole, record_cap=records.READ_CAP) is not None:
+            found[reg] = read(source, reg, _ORDER, None, lines, whole)
+        else:
+            thin.add(reg)
+            found[reg] = _still_open(lambda fields, period, filters: read(source, reg, " ".join(fields), period, lines, filters),
+                                     reg, _ORDER.split())
+    return found, thin
+
+
 def _missing(read, table, numbers):
     """({(kind, item, warehouse): {order: quantity}}, how many items were looked at, or None for all of them).
     The orders that still have a line in the item history, but are not in their register any more."""
@@ -171,21 +190,31 @@ def run(reader, spec, language, hr_gate, today):
 
     status = read("counter.read_kept", "ItemStatusVc", _KEPT, codes={item} if item else None)
     blocks = read("confirm.check_settings", "MainStockBlock", "MainStock")
-    orders = {reg: read(_SOURCE[reg], reg, _ORDER, lines=_ORDER_ROWS + (" Location Recepy" if reg == "ORVc" else ""),
-                        filters={"filter.Closed": "0"}) for reg in _SOURCE}
-    wanted = {r.get("Code", "") for r in status or []} | {r.get("ArtCode", "") for reg in orders.values() for rows in reg or [] for r in rows}
-    cards = read("confirm.check_items", "INVc", _CARD, codes=wanted)
-    if None in (status, blocks, cards) or not any(reg is not None for reg in orders.values()):
+    if None in (status, blocks):
+        return title, [], [text("unreadable", names=", ".join(unread))]
+    kept, main = _kept(status), (blocks or [{}])[0].get("MainStock", "")
+    orders, thin = _orders(read, partial(_read, reader, spec={}, language=language, hr_gate=hr_gate))
+    ordered = {r.get("ArtCode", "") for reg in orders.values() for rows in reg or [] for r in rows}
+    codes, idle = {r.get("Code", "") for r in status}, set()
+    if len(codes) > records.READ_CAP:       # a big item register: only the cards of items with a quantity
+        idle = codes - ordered - {r.get("Code", "") for r in status if any(_value(r, field) for field in _KINDS.values())}
+    cards = read("confirm.check_items", "INVc", _CARD, codes=(codes | ordered) - idle)
+    if cards is None or not any(reg is not None for reg in orders.values()):
         return title, [], [text("unreadable", names=", ".join(unread))]
     cards = {r.get("Code", "").upper(): r for r in cards}
-    main, doubts, recipes = (blocks or [{}])[0].get("MainStock", ""), {}, set()
+    doubts, recipes = {}, set()
     for r in status:
         if r.get("Variety"):
             doubts.setdefault(r.get("Code", "").upper(), "variety")
     open_orders = {}
     for reg, rows in orders.items():
         if rows is not None:
-            open_orders |= _open(rows, main, cards, doubts, recipes, reg == "ORVc")
+            open_orders |= (counted := _open(rows, main, cards, doubts, recipes, reg == "ORVc"))
+            if reg in thin:         # a finished order with too much delivered would make the sum smaller: not proven
+                for kind, quantities in counted.items():
+                    for key in quantities.keys() | kept[kind].keys():
+                        if kept[kind][key] < quantities[key]:
+                            doubts.setdefault(key[0], "finished")
     if (parts := _components(read, recipes, cards)) is None:
         open_orders.pop("sales", None)          # any item can be a part of a set that is on order
     if not open_orders:
@@ -195,7 +224,7 @@ def run(reader, spec, language, hr_gate, today):
         kind = cards[code].get("ItemType", "0") if code in cards else "card"
         return {"1": doubts.get(code), "2": "structured", "card": "card"}.get(kind, "plain")
 
-    kept, compared, unchecked, table = _kept(status), set(), defaultdict(set), []
+    compared, unchecked, table = set(), defaultdict(set), []
     for kind, quantities in open_orders.items():
         for key in {*kept[kind], *quantities}:
             code = key[0]
@@ -228,13 +257,18 @@ def run(reader, spec, language, hr_gate, today):
     if len(open_orders) < len(_KINDS):
         first.insert(0, text("part", kinds=", ".join(text("kind." + kind) for kind in open_orders)))
     if wrong:
-        effect = {code: sum((1 if row[0] == "sales" else -1) * row[5] for row in table if row[1] == code and (
-            row[0] != "confirmed" or not any(r[0] == "purchase" and r[1] == code for r in table))) for code in wrong}
+        effect, purchased = Counter(), {row[1] for row in table if row[0] == "purchase"}
+        for row in table:
+            if row[0] != "confirmed" or row[1] not in purchased:
+                effect[row[1]] += (1 if row[0] == "sales" else -1) * row[5]
         first.append(text("deficiency"))
         first += [text(key, items=listed(cards[c]["Code"] for c in codes)) for key, codes in (
             ("much", [c for c in effect if effect[c] > 0]), ("little", [c for c in effect if effect[c] < 0])) if codes]
     notes = [" ".join(first)]
-    gone, looked = _missing(read, table, {reg: {rows[0]["SerNr"] for rows in found or []} for reg, found in orders.items()})
+    if idle:
+        notes.append(text("idle", n=len(idle)))
+    with time_limit(reader, _LOOK_SECONDS):         # one item can have millions of lines in its history
+        gone, looked = _missing(read, table, {reg: {rows[0]["SerNr"] for rows in found or []} for reg, found in orders.items()})
 
     def absent(row):
         # The history does not say whether a purchase order was confirmed: name it there only when it fits.

@@ -856,11 +856,10 @@ EXTRA = {**{key: (text, text) for key, text in REPORT_NOTES.items()},
     "file.download": ('Download', 'Laadi alla'),
     "file.unavailable": ('File unavailable.', 'Fail pole saadaval.'),
     "outcome.quotation": (
-        'Excellent Books refused this change with its error 1142 on the ValidUntilDate the QTVc '
-        'already holds (Books reads that date in a form that changes from day to day). Books normally'
-        ' saves nothing in this case, but this connector could not confirm it: check in Excellent '
-        'Books before trying again. Tell the person that the change is made in Excellent Books '
-        'itself.',
+        'Excellent Books refused this change (error 1142), because it reads the present valid-until date '
+        'of the quotation in a form that changes from day to day. Books normally saves nothing in this '
+        'case, but the connector could not confirm it: check in Excellent Books before trying again. '
+        'The change is made in Excellent Books itself.',
         QUOTATION_UPDATE_REFUSED_ET),
     "file.no_date": (
         'Records without this date are not in the file: {fields}.',

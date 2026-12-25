@@ -1,6 +1,7 @@
 """Read the company's settings and documents at a fiscal year boundary."""
 import re
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -89,6 +90,17 @@ def _boundary(rows, today, wanted):
 
 def _active(rows, day, start="StartDate", end="EndDate"):
     return [r for r in rows if (r.get(start) or "") <= day <= (r.get(end) or "~")]
+
+
+@contextmanager
+def time_limit(reader, seconds):
+    """A part that must not take all the time of the answer."""
+    deadline = reader.deadline
+    reader.deadline = min(deadline, records._now() + seconds)
+    try:
+        yield
+    finally:
+        reader.deadline = deadline
 
 
 def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, optional=False, existing=None,
@@ -219,6 +231,10 @@ def refusal_fact(session, register, fields, fiscal):
 def rate_question(question, keywords):
     for text in (question, keywords):
         text = (text or "").casefold()
+        if (re.search(r"31[./]12|31 december|year[- ]end|aastalõpu|aasta lõpu", text) and re.search(
+                r"\bcan (?:i|we) (?:run|calculate|book)\b.*\brate differences?\b|"
+                r"\bkas (?:ma |me )?(?:saan|saame|võin|võime)\b.*\bkursivahe", text)):
+            return True             # the check says which rates are still missing
         if re.search(r"gain|loss|convert|market|difference|import|kursivahe|turukurss|teisenda|kasum|kahjum", text):
             return False
         if (re.search(r"31[./]12|31 december|year[- ]end|aastalõpu|aasta lõpu", text)

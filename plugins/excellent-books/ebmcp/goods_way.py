@@ -40,7 +40,7 @@ _OTHER = (r"\b(e-?invoices?|invoices?|bills?|pay|paid|payments?|e-?mails?|quotat
           r"how (do|to|can|should)|unconfirmed|not confirmed|confirm|why|returns?|sold|sell|prices?|value|vat|contracts?|"
           r"invoiced|receive|can (we |i |be )?(deliver|ship|send|go))\b|"
           r"\b(kuidas|miks|osta\w*|kinnita\w*|müü[abdnt]\w*|tasu\w*|makse?\w*|laeku\w*|hind|hinna\w*|väärtus|lepingu\w*|e-kir\w*|"
-          r"saa(n|me|b|vad)? (välja|teele|lähetada))\b|arve|pakkumi|tagasta|vastu (võt|võe)")
+          r"saa(n|me|b|vad)? (välja|teele|lähetada))\b|\b(saab|saavad|läheb|lähevad)\b[^,?]*\botsa\b|arve|pakkumi|tagasta|vastu (võt|võe)")
 
 
 def matches(question, keywords):

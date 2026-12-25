@@ -93,6 +93,8 @@ _COMMON = {
     "contact_name": ("Contact name", "Kontakti nimi"),
     "item_name": ("Item name", "Artikli nimetus"),
     "rows_total": ("Rows in total (quantity x price)", "Ridade summa (kogus x hind)"),
+    "expected_price": ("Price Books takes", "Hind Booksist"),
+    "expected_total": ("Expected total without VAT", "Eeldatav summa ilma käibemaksuta"),
     "register": ("Register", "Register"),
     "action": ("Action", "Tegevus"),
     "operation": ("Operation", "Toiming"),
@@ -891,6 +893,45 @@ _MESSAGES = {
     "receipt_over_item": (
         "{code} ({left} left, {now} here)",
         "{code} (saada {left}, siin {now})"),
+    "purchase_terms": (
+        "The payment terms {terms} come from the supplier card.",
+        "Tasumistingimus {terms} on võetud tarnija kaardilt."),
+    "purchase_prices": (
+        "Excellent Books puts these prices on the order itself when it saves it. They come from the supplier's purchase items or from the item card.",
+        "Need hinnad paneb Excellent Books tellimusele salvestamisel ise. Hind tuleb tarnija ostuartiklilt või artiklikaardilt."),
+    "purchase_unread": (
+        "I could not read the prices. Excellent Books puts them on the order when it saves it.",
+        "Hindu ei õnnestunud lugeda. Excellent Books paneb need tellimusele salvestamisel."),
+    "purchase_unchecked": (
+        "I could not read all I need from the supplier's card and purchase items, so there are no expected prices and no total here. Excellent Books works them out when it saves the order.",
+        "Kõiki vajalikke andmeid tarnija kaardilt ja ostuartiklitelt ei õnnestunud lugeda, seepärast eeldatavaid hindu ega kogusummat siin ei ole. Excellent Books arvutab need tellimuse salvestamisel."),
+    "purchase_price_none": (
+        "No price: {codes}. Excellent Books saves these rows without one.",
+        "Hind puudub: {codes}. Excellent Books salvestab need read ilma hinnata."),
+    "purchase_price_later": (
+        "These prices are in another currency or for another unit: {codes}. Excellent Books converts them when it saves the order, so there is no total here.",
+        "Need hinnad on teises valuutas või teise ühiku kohta: {codes}. Excellent Books arvutab need tellimuse salvestamisel ümber, seepärast kogusummat siin ei ole."),
+    "purchase_discount": (
+        "The supplier card has the discount matrix {matrix}. Excellent Books works out the prices when it saves the order, so they are not shown here.",
+        "Tarnija kaardil on hinnaalandusmaatriks {matrix}. Excellent Books arvutab hinnad tellimuse salvestamisel, seepärast neid siin ei ole."),
+    "purchase_place": (
+        "The supplier's purchase item is for another warehouse: {items}. Excellent Books takes the cost price from the item card. To get the supplier's price, put that warehouse on the order.",
+        "Tarnija ostuartikkel on teise lao jaoks: {items}. Excellent Books võtab ostuhinna artiklikaardilt. Tarnija hinna saamiseks märkige tellimusele see ladu."),
+    "purchase_place_item": (
+        "{code} (warehouse {place})",
+        "{code} (ladu {place})"),
+    "purchase_minimum": (
+        "Less than the supplier's minimum order quantity: {items}.",
+        "Kogus on väiksem kui tarnija minimaalne tellimiskogus: {items}."),
+    "purchase_minimum_item": (
+        "{code} ({quantity} here, {minimum} at least)",
+        "{code} (siin {quantity}, vähemalt {minimum})"),
+    "purchase_other": (
+        "Another supplier is the usual one for: {items}.",
+        "Nende artiklite vaikimisi tarnija on teine: {items}."),
+    "purchase_other_item": (
+        "{code} (supplier {supplier})",
+        "{code} (tarnija {supplier})"),
     "receipt_open_order": (
         "This supplier has open purchase orders for the same goods: {codes}. To take the goods in against one of them, plan this receipt again with its number. Without it, the order stays open.",
         "Sellel tarnijal on sama kauba kohta avatud ostutellimusi: {codes}. Kui kaup tuli mõne neist järgi, koostage laosissetulek uuesti selle ostutellimuse numbriga. Muidu jääb ostutellimus avatuks."),
@@ -1252,7 +1293,7 @@ def _receipt_args(args, language, tool):
     for name in ("price", "cost"):
         if name in args:
             args[name] = decimal_sign(language, _money(args[name]))
-    for name in ("left", "now"):
+    for name in ("left", "now", "quantity", "minimum"):
         if name in args:
             args[name] = decimal_sign(language, args[name])
     return args
@@ -1285,7 +1326,7 @@ def _render(value, language, *, tool=False):
     elif key == "series_end":
         name = page_texts.TRANSLATIONS.get(language, {}).get("series." + args["prefix"]) if localized else None
         args = dict(args, name=name or _SERIES_NAMES[args["prefix"]][int(language == "et")])
-    elif key == "credit_stock" or key.startswith("receipt_") and key != "receipt_seen":
+    elif key == "credit_stock" or key.startswith(("receipt_", "purchase_")) and key != "receipt_seen":
         args = _receipt_args(args, language, tool)
     elif key == "receipt_seen":
         args = dict(args, receipts=", ".join(f"{r['document']} ({r['date']})" for r in args["receipts"]))

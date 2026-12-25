@@ -27,6 +27,9 @@ _CHECKED = 200                  # items to look at one by one, the soonest first
 _FAR = 366                      # for one item: look so far ahead
 _FIRST = 50                     # lines to look through for the first movement of an item
 _SHOWN = 3
+_NAMED = 10
+_ORDERS = 5                     # ready purchase orders in one answer
+_ORDER_ROWS = 300               # rows in them together: the answer has a size limit
 _PURCHASE_ITEM = "VEName DefaultChoice Location NormPOQty MinPOQty"
 _DEFAULT = {"filter.DefaultChoice": "1"}
 _MOVED = {"filter.StockAffectf": "1"}
@@ -48,7 +51,7 @@ _OTHER = (r"\b(sales orders?|customer orders?|open orders|orders? \d+|for (the |
 
 def matches(question, keywords):
     text, own = (part.casefold().replace("’", "'") for part in (f"{question or ''} {keywords or ''}", question or keywords or ""))
-    own = re.sub(r"\b(before|until|till|enne|kuni) (the |our )?(next|new|järgmis\w*|uut|uue) \w+", "", own)
+    own = re.sub(r"\b(before|until|till|enne|kuni) (the |our )?(next|new|järgmis\w*|uut|uue) \w+|\bostutellimus\w*", "", own)
     return bool(re.search(_RUNS_OUT, text)) and not re.search(_OTHER, own)
 
 
@@ -182,6 +185,11 @@ def run(reader, spec, language, hr_gate, today):
 
     parts, _ = goods_way._parts([[r for r in rows if r.get("ArtCode", "").upper() in sold] for rows in purchases
                                  if rows[0].get("OKFlag") == "1"], {}, today, until)
+    drafts = [rows for rows in purchases if rows[0].get("OKFlag") != "1" and here(rows[0].get("Location"))]
+    drafted = defaultdict(list)         # on a purchase order that nobody confirmed yet: not coming, but not to be ordered twice
+    for p in goods_way._parts(drafts, {}, today, until)[0]:
+        if not p["drop"]:
+            drafted[p["code"].upper()].append(p)
     promised, unchecked = _promised(sales, deliveries, parts, here, sold)
     coming = defaultdict(list)
     for p in parts:
@@ -230,7 +238,7 @@ def run(reader, spec, language, hr_gate, today):
     multiples = any(_value(r, "NormPOQty") > 1 for r in orders) and any(
         r.get("UseNormOrdMult") == "1" for r in read("purchase_settings", "POSettingBlock", "UseNormOrdMult") or [])
 
-    rows, few, late = [], 0, False
+    rows, few, late, ready, homeless = [], 0, False, defaultdict(list), []
     for code in listed:
         card, choice, day = cards.get(code, {}), choices.get(code, {}), result[code]
         counted = sum(p["left"] for p in coming[code] if p["state"] != "later")
@@ -245,6 +253,16 @@ def run(reader, spec, language, hr_gate, today):
             remarks.append(text("few_days", n=len(sale_days[code])))
         if over[code] != whole:
             remarks.append(text("new", n=over[code]))
+        if waits := sum(p["left"] for p in drafted[code]):
+            numbers = [*dict.fromkeys(p["n"] for p in drafted[code])]
+            remarks.append(text("drafted", q=shown(waits), orders=", ".join(numbers[:_SHOWN]) + (" …" if len(numbers) > _SHOWN else "")))
+        if rest := 0 if closed else to_order(need - waits, _value(choice, "NormPOQty"), _value(choice, "MinPOQty"), multiples):
+            if code not in cards:           # it can be closed: the note names the read that failed
+                pass
+            elif choice.get("VECode"):
+                ready[choice["VECode"]].append({"ArtCode": card.get("Code", code), "Quant": int(rest) if rest == int(rest) else float(rest)})
+            else:
+                homeless.append(card.get("Code", code))
         if order > max(0, math.ceil(need)):
             remarks.append(text("raised", q=shown(max(0, math.ceil(need)))))
         if day is not None and day <= ahead and not order and counted > 0 and not closed:
@@ -269,13 +287,35 @@ def run(reader, spec, language, hr_gate, today):
         notes.append(text("unchecked", n=skipped))
     if suppliers_cut:
         notes.append(text("suppliers_cut", n=_CHECKED))
+    if homeless and not suppliers_cut and text("purchase_items") not in unread:
+        notes.append(text("no_supplier", items=", ".join(homeless[:_NAMED]) + (" …" if len(homeless) > _NAMED else "")))
     if unchecked:
         notes.append(text("varieties", orders=", ".join(unchecked[:_SHOWN]) + (" …" if len(unchecked) > _SHOWN else "")))
     shown_codes = set(listed)
-    if drafts := [po[0]["SerNr"] for po in purchases if po[0].get("OKFlag") != "1" and here(po[0].get("Location"))
-                  and any(r.get("ArtCode", "").upper() in shown_codes for r in po)]:
-        notes.append(say(language, "cmp.way.drafts", n=f"{len(drafts)} ({', '.join(drafts[:5])}{' …' if len(drafts) > 5 else ''})"))
+    if left_out := [po[0]["SerNr"] for po in drafts if any(r.get("ArtCode", "").upper() in shown_codes for r in po)]:
+        notes.append(say(language, "cmp.way.drafts", n=f"{len(left_out)} ({', '.join(left_out[:5])}{' …' if len(left_out) > 5 else ''})"))
+    place = next((r["Location"] for r in status if warehouse and r.get("Location", "").casefold() == warehouse.casefold()), warehouse)
+    reader.purchase_orders = _calls(ready, place, language)
     return title, rows, [*notes, text("basis", **since), text("formula", n=ahead)]
+
+
+def _calls(ready, warehouse, language):
+    """One plan_record_change call for each supplier, the one with the most items first. The person approves each order.
+    Quantities on unconfirmed purchase orders are taken off already."""
+    from .changes import MAX_ROWS
+
+    if not ready:
+        return None
+    found = sorted(ready.items(), key=lambda pair: (-len(pair[1]), pair[0]))
+    calls = [dict(register="POVc", fields={"VECode": code} | ({"Location": warehouse} if warehouse else {}), rows=rows[at:at + MAX_ROWS],
+                  language=language) for code, rows in found for at in range(0, len(rows), MAX_ROWS)]
+    why = ("plan_record_change calls, one purchase order for each supplier, unconfirmed. Make them only when the person wants the orders, "
+           "one by one: the person approves each. Quantities on unconfirmed purchase orders are taken off already.")
+    fit = next((n for n in range(1, _ORDERS) if sum(len(c["rows"]) for c in calls[:n + 1]) > _ORDER_ROWS), _ORDERS)
+    if len(calls) > fit:
+        why += f" These are the first {fit} of {len(calls)}. For the others run this answer with supplier: " + ", ".join(
+            dict.fromkeys(c["fields"]["VECode"] for c in calls[fit:][:50])) + "."
+    return dict(why=why, calls=calls[:fit])
 
 
 def _sold(read, reader, start, today, item, warehouse):

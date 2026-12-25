@@ -42,6 +42,19 @@ NOT_IN_BOOKS = [
              "Excellent Books itself.")},
 ]
 
+# Short questions where words shared with other entries outweigh the right one. A ready answer still goes before these.
+_INVOICE_NUMBER = r"(?:no\.? |nr\.? |number )?(?=[\w/-]*\d)[\w/-]+"
+_FIRST = (
+    ("SO/outstanding-orders",
+     r"^\W*(?:(?:show|list|give)(?: me| us)? |what are )?(?:all |the |our )*(?:open|outstanding) sales orders\W*$|"
+     r"^\W*(?:(?:näita|loetle) )?(?:mulle |meile |kõi(?:k|ki) |meie )*(?:avatud|täitmata) müügitellimus(?:i|ed|te nimekir\w*)\W*$"),
+    ("IPVc", r"\bwhen (?:was|did)\b(?!.*\b(?:purchase|supplier|vendor|we|our)\b).*\binvoice " + _INVOICE_NUMBER + r"\b.*\bpaid\b|"
+             r"\bmillal\b(?!.*\b(?:tarnija\w*|me|meie)\b).*\b(?:müügi)?arve " + _INVOICE_NUMBER + r" (?:tasu(?:ti|tud|s)|maks(?:ti|tud|is)|laekus)\b"),
+    ("VIVc", r"^\W*(?:is|was) (?:(?:the )?(?:purchase |supplier )?invoice )?" + _INVOICE_NUMBER + r" already (?:entered|registered|in books)\b|"
+             r"^\W*kas (?:(?:ostu|tarnija )?arve )?" + _INVOICE_NUMBER + r" on juba (?:sisestatud|registreeritud|booksis)\b"),
+    ("ERVc", r"\b(?:last|latest|newest) (?!vat\b|tax\b)(?:[a-z]{3}|\w+ (?:dollar|krona|krone|zloty|pound)) (?:exchange )?rate\b(?! (?:change|difference))"),
+)
+
 _ELSEWHERE = "For questions about how Excellent Books works, use the optional Excellent Knowledge connector if available."
 _MODULES = ("Nominal Ledger answers account-level questions; sales by customer or item live in "
             "the Sales Ledger module.")
@@ -146,8 +159,15 @@ def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywor
             if row_id not in best or score > best[row_id][0]:
                 best[row_id] = (score, wanted)
 
+    first = next((rid for text in (question, keywords) for rid, asked in _FIRST
+                  if rid in eligible and re.search(asked, (text or "").casefold())), None)
+    if first and not any(best[row_id][0] > 0 for row_id in comparisons.ENTRIES.keys() & eligible.keys()):
+        best[first] = max(best[row_id][0] for row_id in eligible) or 1.0, best[first][1]
+    else:
+        first = None
+
     scored = [(row, *best[row_id]) for row_id, row in eligible.items() if best[row_id][0] > 0]
-    scored.sort(key=lambda t: (-t[1], -_precision(t[0], t[2]), t[0]["id"]))
+    scored.sort(key=lambda t: (t[0]["id"] != first, -t[1], -_precision(t[0], t[2]), t[0]["id"]))
     return scored, eligible
 
 

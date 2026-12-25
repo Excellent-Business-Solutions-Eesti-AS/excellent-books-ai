@@ -65,7 +65,7 @@ from typing import Optional
 from xml.etree import ElementTree
 
 from . import (approval, apps, attachments, audit, config, control, credentials, customer_lines, dates, erp,
-               preview_texts, privacy, register_fields, remote_catalog, report_html, unfinished_write, write_outcome, year_check)
+               preview_texts, privacy, purchase_lines, receipt_warnings, register_fields, remote_catalog, report_html, unfinished_write, write_outcome, year_check)
 from .attachments import AttachedFile
 from .money import pad as pad_money, total as money_total
 from .preview_texts import message
@@ -1651,15 +1651,18 @@ def _read_card(session, register, code, fields="Code,Name", *, timeout=None):
 
 
 def _preview_rows(session, preview, lines, warnings):
+    """Names, warnings and the total. Returns the item cards it read."""
     codes = dict.fromkeys(line["ArtCode"] for line in lines if line.get("ArtCode"))
     cards = {}
+    fields = "Code,Name,PriceFactor" + (receipt_warnings.extra_fields(session, "INVc", "InPrice")
+                                        if preview["register"].casefold() == "povc" else "")
     if len(codes) <= 30:
         deadline = monotonic() + 10
         for code in codes:
             remaining = deadline - monotonic()
             if remaining <= 0:
                 break
-            cards[code] = _read_card(session, "INVc", code, "Code,Name,PriceFactor", timeout=remaining)
+            cards[code] = _read_card(session, "INVc", code, fields, timeout=remaining)
         missing = [code for code, card in cards.items() if card == {} and re.fullmatch(r"[\w ./-]+", code)]
         if len(missing) == 1:
             warnings.append(message("unknown_item_code", code=missing[0]))
@@ -1677,17 +1680,21 @@ def _preview_rows(session, preview, lines, warnings):
     if preview["register"].casefold() in ("ivvc", "orvc", "qtvc") and any(
             line.get("ArtCode") and not line.get("Price") for line in items):
         preview["price_note"] = message("row_without_price")
-        return
+        return cards
     # A discount, or a price for several units (PriceFactor), makes quantity x price another sum.
     if not items or any(word in key.casefold() for line in items for key in line
                         for word in ("reb", "disc", "pricefactor")):
-        return
+        return cards
     if any(not cards.get(code) or _amount(cards[code].get("PriceFactor") or 1) not in (0, 1) for code in codes):
-        return
+        return cards
     if all(_WIRE_NUMBER.fullmatch(line.get(key, "")) for line in items for key in ("Quant", "Price")):
-        total = money_total(Decimal(line["Quant"]) * Decimal(line["Price"]) for line in items)
+        sums = (Decimal(line["Quant"]) * Decimal(line["Price"]) for line in items)
+        if preview["register"].casefold() == "povc":        # Books adds the rounded rows (order 114, recipes section 5)
+            sums = (row.quantize(Decimal("0.01"), ROUND_HALF_UP) for row in sums)
+        total = money_total(sums)
         if total.adjusted() < AMOUNT_DIGITS:
             preview["rows_total"] = str(total.quantize(Decimal("0.01"), ROUND_HALF_UP))
+    return cards
 
 
 def _code_key(header: dict) -> Optional[str]:
@@ -2074,7 +2081,10 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
             raise ChangeError("Give CredInv as the credited invoice number in digits and plan again.")
     zero_checks = _check_numbers_and_times(entry, header, lines)
     _check_price_decimals(register, header, lines)
+    supplier, terms = None, []
     if not record_id:
+        if register.casefold() == "povc":
+            supplier, terms = purchase_lines.supplier(session, header)
         _check_required(register, header, lines, record_id)
     header, lines, shown, date_format, variants, date_checks = _dates(
         session, entry, register, header, lines, record_id)
@@ -2212,14 +2222,17 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     contact = {"orvc": "custcode", "qtvc": "custcode", "povc": "vecode", "vivc": "vecode"}.get(register.casefold())
     code = next((v for k, v in header.items() if k.casefold() == contact), "")
     if not record_id and code:
-        card = _read_card(session, "CUVc", code, ",".join(("Code", "Name", *more)))
+        card = supplier if supplier is not None else _read_card(session, "CUVc", code, ",".join(("Code", "Name", *more)))
         if more and not card:
             card = _read_card(session, "CUVc", code)
         card = card or {}
         if name := _preview_name(card):
             preview["contact_name"] = name
+    warnings += terms
     if not record_id and lines and register.casefold() in ("ivvc", "orvc", "qtvc", "povc"):
-        _preview_rows(session, preview, lines, warnings)
+        cards = _preview_rows(session, preview, lines, warnings)
+        if supplier is not None:
+            warnings += purchase_lines.show(session, preview, header, lines, supplier, cards)
     day = header.get("TransDate", (current or {}).get("TransDate") if approving else None)
     warnings += year_check.plan_warnings(session, register, day, approving, years=years)
     if about_customer:

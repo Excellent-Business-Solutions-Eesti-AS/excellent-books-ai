@@ -15,6 +15,7 @@ from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today,
                late_entries, month_overview, order_status, quotations, stock_answers, stock_ledger, stock_settings, stock_twice,
                unconfirmed_payments)
 from . import goods_way, money_ahead, order_counters, stock_lasts
+from . import payment_habits
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -36,6 +37,7 @@ STOCK_LASTS = "MCP/stock-lasts"
 _CLOSE[STOCK_LASTS] = stock_lasts
 COUNTERS = "MCP/order-counters"
 _CLOSE[COUNTERS] = order_counters
+_CLOSE[payment_habits.ID] = payment_habits
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -246,6 +248,11 @@ def _purchases_match(text):
     return bool(_PURCHASE_COMPARISON.search(text) or _OUR_PURCHASES.search(text))
 
 
+_HOW_TO = re.compile(
+    r"\bhow (?:do|to|can|should|must)\b(?: (?:i|we|you|one))? (?:make|create|enter|add|write|register|change|copy|delete|confirm|turn|convert)\b|"
+    r"\bkuidas\b.*\b(?:teha|teen|teeme|luua|loon|sisestada|sisestan|lisada|lisan|koostada|koostan|muuta|muudan|kustutada|kinnitada)\b")
+
+
 def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
     if rid in _CLOSE:
@@ -270,6 +277,8 @@ def matches(rid, question, keywords):
         if re.search(r"\b(stock|lao)", text) and not re.search(
                 r"\b(order|(?:müügi)?tellimus)\s+\d+\b.*\b(for|customer|klient|kliendile)\s+.*\b(stock|lao)", text):
             return False
+    if rid == ORDERS and _HOW_TO.search((question or keywords or "").casefold()):
+        return False            # product help, whatever the AI's own keywords say
     if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
         return stock_answers.matches(rid == ITEM_STOCK, question, keywords)
     if rid == MONTH:
@@ -313,7 +322,7 @@ _SOURCES = {
     STOCK: {"INVc": "Code Name Unittext Terminated", "IVVc": _INVOICES + " InvType",
             "ItemStatusVc": _STATUS},
     ORDERS: {"INVc": "Code Name ItemType", "ORVc": "SerNr OrdDate Closed OKFlag OSFlag CustCode Reserved PlanShip PlanShipDate",
-             "POVc": "SerNr Closed OKFlag", "ItemStatusVc": _STATUS},
+             "POVc": "SerNr Closed OKFlag OSFlag", "ItemStatusVc": _STATUS},
     PRICES: {"PLDefVc": "Code InclVAT CurncyCode StartDate EndDate", "INVc": "Code Name InPrice",
              "PLVc": "ArtCode PLCode ExVatPrice CustCode"},
     CUSTOMERS: {"CUVc": "Code Name CUType Closed DateCreated", "IVVc": _INVOICES + " CustCode",
@@ -566,6 +575,11 @@ def _incomplete(reg, count, key, language, *, limit=None, lines=False, slow=Fals
             "stopped_at": key, "why": why}
 
 
+# OSFlag is Books' own mark of an open order. These say that goods are still to come, and Books sorts by them too.
+_UNDELIVERED = {"ORVc": "ShipFlag", "POVc": "PUFlag"}
+_ORDER_DATE = {"ORVc": "OrdDate", "POVc": "TransDate"}
+
+
 def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_cap=None, filters=None):
     sort, limit = head[0], LIMIT_WITH_LINES if lines else LIMIT
     limit = record_cap or limit
@@ -579,6 +593,7 @@ def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_
         params.update(_filter(reg, spec) if filters is None else filters)
     if span:
         params["range"] = span
+    done, room = [], LINE_LIMIT         # complete records of the small pages, and the lines that may still come
     try:
         if reg.endswith("Block"):
             reply = reader.rest_get("/" + reg, timeout=records.TIMEOUT, fields=params["fields"])
@@ -590,18 +605,24 @@ def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_
             first = reader.rest_get("/" + reg, timeout=records.TIMEOUT, **params)
             # A non-empty order line location overrides the header. Other header fields stay protected.
             page = records._read_on(reader, reg, params, first, sort, span, cap,
-                                    None, bool(lines), set(head) - set(lines), max_records=limit,
-                                    max_lines=LINE_LIMIT if lines else None)
-            if page["why"] == "key" and cap == records.READ_CAP and reg == "ORVc" and sort == "OSFlag":
+                                    None, bool(lines), set(head) - set(lines), max_records=limit - len(done),
+                                    max_lines=room if lines else None)
+            if page["why"] == "key" and cap == records.READ_CAP and sort in ("OSFlag", _UNDELIVERED.get(reg)):
                 # Restart once by date, keeping the open, closed and customer filters and the same deadline.
                 del first, page
-                sort, span = "OrdDate", ""
-                params.pop("range")
-                params.update({"sort": sort, "filter.OSFlag": "1"})
+                params["filter." + sort] = params.pop("range")
+                sort, span = _ORDER_DATE[reg], ""
+                params["sort"] = sort
+                if sort not in head:            # the pages follow this field
+                    params["fields"] += "," + sort
                 continue
             if page["why"] != "key" or cap == records.READ_CAP:
                 break
-            # One key filled the small page. Restart the range once under the same deadline.
+            # One key filled the small page. Go on once from that key with full pages, under the same deadline.
+            if page["kept"]:
+                done = page["records"][:page["kept"]]
+                room -= sum(map(len, done))
+                span = params["range"] = f"{page['stopped_at']}:{records._span_end(span)}"
             del first, page
             cap = records.READ_CAP
     except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
@@ -609,20 +630,42 @@ def _read(reader, rid, reg, head, lines, spec, language, *, period=None, record_
     except (OSError, erp.HTTPException, erp.ErpError) as exc:
         return _incomplete(reg, 0, None, language, slow=isinstance(getattr(exc, "reason", exc), TimeoutError),
                            pages=reader.pages, advice=_in_time(rid, spec, language))
+    page["records"], page["kept"] = done + page["records"], len(done) + page["kept"]
     if record_cap and (page["why"] in ("limit", "key", "lines") or page["kept"] > limit):
         return None
     if page["why"] or page["kept"] > limit or reader.remaining() <= 0:
         reason = page["why"]
         bound = {"lines": LINE_LIMIT, "key": cap, "limit": limit}.get(reason, limit if page["kept"] > limit else None)
         advice = _narrower(rid, reg, spec, language, period, reason) if bound else _in_time(rid, spec, language)
-        failure = _incomplete(reg, min(page["kept"], limit), page["stopped_at"], language,
+        at = None if sort in ("OSFlag", _UNDELIVERED.get(reg)) else page["stopped_at"]       # a mark names no place
+        failure = _incomplete(reg, min(page["kept"], limit), at, language,
                               limit=bound, lines=reason == "lines", pages=reader.pages, advice=advice,
                               slow=reason in ("timeout", "time") or reader.remaining() <= 0)
         if rid == MONTH and bound and period:
             months = dict.fromkeys(day[:7] for day in period.split(":"))
             failure["why"] = " – ".join(months) + ". " + failure["why"]
         return failure
+    if not page["records"] and head[0] == "OSFlag" and period == "1":
+        # Imported orders can lack the mark. A finished order lacks it too and is seldom ticked as closed, so ask only for
+        # the orders with goods still to deliver.
+        return _read(reader, rid, reg, [_UNDELIVERED[reg], *head], lines, spec, language, period="0",
+                     record_cap=record_cap, filters=filters)
     return privacy.mask_private_keys(page["records"])[0]
+
+
+def _still_open(read, reg, head):
+    """The open orders with goods still to come, by number. Finished orders are seldom ticked as closed: all that are not
+    closed can be the whole history. read(fields, period, filters) gives a list, or what it says when it could not read."""
+    fields = ["OSFlag", *(f for f in head if f != "OSFlag")]
+    rows = read(fields, "1", {"filter.Closed": "0"})
+    if isinstance(rows, list) and any(r[0].get("OSFlag") == "1" for r in rows):
+        # The mark compares the totals of an order: too much of one item hides what is missing of another.
+        more = read([_UNDELIVERED[reg], *fields], "0", {"filter.Closed": "0", "filter.OSFlag": "0"})
+        if not isinstance(more, list):
+            return more
+        rows = rows + more
+    # Once each: the mark can change between the two reads.
+    return [r for _, r in sorted({int(r[0].get("SerNr", 0)): r for r in rows}.items())] if isinstance(rows, list) else rows
 
 
 _READY_SECONDS = 600
@@ -907,8 +950,17 @@ def _waiting(reader, rid, spec, language, hr_gate):
     return headings, [dict(zip(headings, map(ledger_check._printed, row))) for row in table], notes
 
 
-def run(doc, session, spec, select, where, sums, group_by, max_rows, language, hr_gate, *,
-        full_table=False, report_offered=None):
+def run(doc, session, spec, select, where, sums, group_by, max_rows, language, hr_gate, **options):
+    answer = _table_run(doc, session, spec, select, where, sums, group_by, max_rows, language, hr_gate, **options)
+    # The last two make their own sentences after the filter.
+    if (where and answer.get("notes") and doc["id"] not in (CUSTOMERS, GROSS_PROFIT)
+            and answer.get("row_count_before_where", 0) > answer.get("row_count_total", 0)):
+        answer["notes"].insert(0 if answer["row_count_total"] else 1, say(language, "cmp.filtered"))     # "No rows" stays first
+    return answer
+
+
+def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, language, hr_gate, *,
+         full_table=False, report_offered=None):
     rid = doc["id"]
     monthly = rid in _MONTHLY_BY
     profit = _GrossProfit() if rid == GROSS_PROFIT else None
@@ -938,6 +990,12 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
             if not full_table and "budget_note" in reports.fit_budget(answer):
                 notes.append(answer.pop("budget_note"))
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
+            if (orders := getattr(reader, "purchase_orders", None)) and not full_table:
+                if where or group_by or answer["truncated"]:        # no order for a row that is not shown
+                    suppliers = ", ".join(dict.fromkeys(call["fields"]["VECode"] for call in orders["calls"]))
+                    orders = dict(calls=[], why="The ready purchase orders are left out, because this table does not show every item. "
+                                                f"For them run this answer without a filter for one supplier at a time, supplier: {suppliers}.")
+                answer["next"] = orders
             return reports.table_answer(answer, max_rows, full_table=full_table, language=language)
         if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
             return stock_answers.run(reader, rid, spec, language, hr_gate, select, where, sums, group_by,
@@ -983,6 +1041,9 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
             elif rid == ORDERS and reg in ("INVc", "ItemStatusVc") and not _code(spec):
                 rows = _cards(reader, reg, head, {r.get("ArtCode", "") for order in data["ORVc"] for r in order},
                               language, _in_time(rid, spec, language), _filter(reg, spec))
+            elif rid == ORDERS and reg in _UNDELIVERED:
+                rows = _still_open(lambda fields, period, filters: _read(
+                    reader, rid, reg, fields, lines, spec, language, period=period, filters=filters), reg, head)
             else:
                 rows = _read(reader, rid, reg, head, lines, spec, language)
             if isinstance(rows, dict):
@@ -1561,7 +1622,8 @@ def _purchase_notes(language, base, monthly, omitted, left_out, *, require_rate=
 def _waiting_orders(read, orders, cards, stock):
     """{(item, warehouse): the orders that wait for it, in their turn}, by the sharing of deliver_today: the same orders
     wait in every answer. What this answer has read already is not read again."""
-    have = {"read_orders": [rows for rows in orders if rows[0].get("OSFlag") == "1" and rows[0].get("Closed") != "1"]}
+    orders = [rows for rows in orders if rows[0].get("Closed") != "1"]
+    have = {"read_orders": [rows for rows in orders if rows[0].get("OSFlag") == "1"] or orders}
     have |= {name: rows for name, rows in (("items", cards), ("stock", stock)) if rows is not None}
     found = deliver_today.shared(lambda name, *args, **more: have[name] if name in have else read(name, *args, **more), date.today())
     if not found or not found["orders"]:
@@ -1629,12 +1691,16 @@ def _orders(data, code, language, warehouse, read_register):
         for key, stock in available.items():
             own = demand[key].total() if key in demand else 0
             free[key[0]] += max(0, stock - own)
-    waiting, unread = {}, []
+    waiting, unread, reservations = {}, [], []
 
     def read(name, register, fields, period=None, lines="", filters={}, codes=None):
+        if register == "StockReservVc" and reservations:        # who waits has read them already
+            return reservations[0]
         found = read_register(register, fields, period=period, lines=lines, filters=filters, codes=codes)
         if found is None:
             unread.append(say(language, ("cmp.deliver." if name.startswith("read_") else "cmp.confirm.check_") + name))
+        if register == "StockReservVc":
+            reservations.append(found)
         return found
 
     # Who waits is asked only when several orders want goods that are short.
@@ -1677,7 +1743,10 @@ def _orders(data, code, language, warehouse, read_register):
         notes[0] = say(language, key, warehouse=warehouse, code=code) + " " + notes[0]
     enough = plural(language, "cmp.orders.enough_split" if split else "cmp.orders.enough", covered,
                     excluded=plural(language, "cmp.orders.excluded", len(excluded)))
-    notes.append(enough + " " + say(language, "cmp.orders.priority"))
+    wanted = {(key[0] if split else key).upper() for key in demand}
+    reserved = any(r.get("ArtCode", "").upper() in wanted and r.get("Donef") != "1" and Decimal(r.get("Quant", 0)) > Decimal(r.get("QuantDone", 0))
+                   for r in read("read_reservations", "StockReservVc", "SerNr ArtCode Donef FromLocation FromSerNr Quant QuantDone") or [])
+    notes.append(" ".join([enough, say(language, "cmp.orders.priority"), *([say(language, "cmp.orders.reservations")] if reserved else [])]))
     if unread:
         notes.append(say(language, "cmp.deliver.unread", names=", ".join(dict.fromkeys(unread))))
     if split:

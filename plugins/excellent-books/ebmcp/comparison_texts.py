@@ -103,6 +103,9 @@ TEXTS = {
     "cmp.deliver.question": (
         "What can I deliver today? Which orders can we ship now?",
         "Mida saan täna välja saata? Millised tellimused saab kohe lähetada?"),
+    "cmp.deliver.spec.order": (
+        "Order number: show only this order",
+        "Tellimuse number: näita ainult seda tellimust"),
     "cmp.deliver.spec.item": (
         "Item code: show only the orders that need this item",
         "Artiklikood: näita ainult tellimusi, millel see artikkel on"),
@@ -167,6 +170,98 @@ TEXTS = {
     "cmp.deliver.read_plans": ("the setting for planned dates", "planeeritud kuupäevade seadistus"),
     "cmp.deliver.read_reservations": ("stock reservations", "kauba reserveeringud"),
 
+    "cmp.pays.name": ("How customers pay", "Kuidas kliendid maksavad"),
+    "cmp.pays.question": (
+        "Which customers pay late, by how many days, and is it getting worse? With the money that is overdue now.",
+        "Millised kliendid maksavad arveid hilinemisega, mitu päeva hiljem ja kas see läheb hullemaks? Näitab ka praegu tähtaja ületanud summat."),
+    "cmp.pays.spec.sStartDate": (
+        "First receipt date (default one year ago)",
+        "Laekumise kuupäev alates (vaikimisi aasta tagasi)"),
+    "cmp.pays.spec.sEndDate": ("Last receipt date (default today)", "Laekumise kuupäev kuni (vaikimisi täna)"),
+    "cmp.pays.spec.customer": ("Customer code: show only this customer", "Kliendi kood: näita ainult seda klienti"),
+    "cmp.pays.invoices": ("Invoices paid", "Makstud arveid"),
+    "cmp.pays.late": ("Paid late", "Neist hilinemisega"),
+    "cmp.pays.average": ("Days late on average (minus = early)", "Hilinemine keskmiselt, päeva (miinus = enne tähtaega)"),
+    "cmp.pays.recent": ("Last quarter of the period", "Perioodi viimane veerand"),
+    "cmp.pays.earlier": ("Before that", "Enne seda"),
+    "cmp.pays.overdue": ("Overdue now", "Praegu üle tähtaja"),
+    "cmp.pays.oldest": ("Oldest, days overdue", "Vanim, päevi üle tähtaja"),
+    "cmp.pays.after": ("{n} days after the due date", "{n} päeva pärast tähtaega"),
+    "cmp.pays.before": ("{n} days before the due date", "{n} päeva enne tähtaega"),
+    "cmp.pays.on": ("on the due date", "tähtajal"),
+    "cmp.pays.nothing": (
+        "no confirmed receipt for an invoice in this period",
+        "sel perioodil ei ole ühtegi kinnitatud arve laekumist"),
+    "cmp.pays.too_few": ("too few payments to compare", "võrdluseks on makseid liiga vähe"),
+    "cmp.pays.later": ("pays {n} days later than before", "maksab {n} päeva hiljem kui varem"),
+    "cmp.pays.sooner": ("pays {n} days earlier than before", "maksab {n} päeva varem kui enne"),
+    "cmp.pays.waiting": (
+        "a payment of an overdue invoice is on an unconfirmed receipt",
+        "tähtaja ületanud arve makse on kinnitamata laekumisel"),
+    "cmp.pays.no_table": (
+        "I cannot say how customers pay, because I could not read: {names}. A shorter period can help.",
+        "Ma ei saa öelda, kuidas kliendid maksavad, sest lugeda ei õnnestunud: {names}. Abiks võib olla lühem periood."),
+    "cmp.pays.latest": ("The latest payers on average: {names}.", "Keskmiselt kõige rohkem hilinevad: {names}."),
+    "cmp.pays.sum": (
+        "Customers who pay late on average: {late} of {n}. All payments together came on average {days}.",
+        "Keskmiselt hilinemisega maksvaid kliente: {late}, maksjaid kokku {n}. Kõik maksed kokku laekusid keskmiselt {days}."),
+    "cmp.pays.none": (
+        "I found no payment of an invoice from {start} to {end}.",
+        "Ajavahemikul {start} – {end} ei leidnud ma ühtegi arvega seotud laekumist."),
+    "cmp.pays.worst": (
+        "Most overdue money now: {who}, {amount}. The oldest of these invoices was due on {day}. {how}",
+        "Kõige rohkem on praegu üle tähtaja: {who}, {amount}. Vanima arve tähtaeg oli {day}. {how}"),
+    "cmp.pays.how": ("This customer pays on average {days}.", "See klient maksab keskmiselt {days}."),
+    "cmp.pays.how_nothing": (
+        "There is no confirmed receipt for an invoice of this customer in the period.",
+        "Sel perioodil ei ole sellelt kliendilt ühtegi kinnitatud arve laekumist."),
+    "cmp.pays.silent": (
+        "Customers with overdue invoices and no confirmed receipt for an invoice in the period: {n}. Overdue: {amount}.",
+        "Kliente, kellel on arveid üle tähtaja, kuid sel perioodil ei ole ühtegi kinnitatud arve laekumist: {n}. Üle tähtaja on {amount}."),
+    "cmp.pays.trend_later": (
+        "Payments now come later than before. Payments from {day}: on average {now}. Before that: {before}.",
+        "Maksed laekuvad nüüd hiljem kui varem. Maksed alates {day}: keskmiselt {now}. Enne seda: {before}."),
+    "cmp.pays.trend_sooner": (
+        "Payments now come earlier than before. Payments from {day}: on average {now}. Before that: {before}.",
+        "Maksed laekuvad nüüd varem kui enne. Maksed alates {day}: keskmiselt {now}. Enne seda: {before}."),
+    "cmp.pays.trend_same": (
+        "Payments come at about the same time as before. Payments from {day}: on average {now}. Before that: {before}.",
+        "Maksed laekuvad umbes sama kiiresti kui varem. Maksed alates {day}: keskmiselt {now}. Enne seda: {before}."),
+    "cmp.pays.trend_few": (
+        "I cannot say if it is getting better or worse. That needs at least {few} payments before {day} and {few} from that day.",
+        "Ma ei saa öelda, kas läheb paremaks või hullemaks. Selleks on vaja vähemalt {few} makset enne {day} ja {few} alates sellest päevast."),
+    "cmp.pays.one": (
+        "{who} pays on average {days}. Invoices paid in the period: {n}. Of them paid late: {late}.",
+        "{who} maksab keskmiselt {days}. Perioodil makstud arveid: {n}. Neist hilinemisega: {late}."),
+    "cmp.pays.one_nothing": (
+        "I found no payment of an invoice by customer {who} from {start} to {end}.",
+        "Ajavahemikul {start} – {end} ei leidnud ma kliendilt {who} ühtegi arvega seotud laekumist."),
+    "cmp.pays.one_overdue": (
+        "Overdue now: {amount}. The oldest of these invoices was due on {day}.",
+        "Praegu on üle tähtaja {amount}. Vanima arve tähtaeg oli {day}."),
+    "cmp.pays.one_clear": (
+        "This customer has no overdue invoices now.",
+        "Praegu ei ole sellel kliendil ühtegi arvet üle tähtaja."),
+    "cmp.pays.left_out": (
+        "Receipt rows that are not in the averages: {items}.",
+        "Laekumiste read, mida keskmistes ei ole: {items}."),
+    "cmp.pays.out.unconfirmed": ("unconfirmed receipts", "kinnitamata laekumised"),
+    "cmp.pays.out.account": ("prepayments without an invoice", "arveta ettemaksed"),
+    "cmp.pays.out.other": ("discounts, write-offs and bank fees", "allahindlused, mahakandmised ja pangateenustasud"),
+    "cmp.pays.out.refund": ("credit notes, refunds and corrections", "kreeditarved, tagasimaksed ja parandused"),
+    "cmp.pays.out.missing": ("payments whose invoice I could not find", "maksed, mille arvet ma ei leidnud"),
+    "cmp.pays.out.undated": ("invoices without a due date", "tähtajata arved"),
+    "cmp.pays.out.rate": ("payments in another currency without a rate", "teises valuutas maksed, millel puudub kurss"),
+    "cmp.pays.credits": (
+        "Credit notes and customer prepayments are taken off the customer's earliest overdue invoices.",
+        "Kreeditarved ja ettemaksed on arvestatud sama kliendi kõige varasemate üle tähtaja arvete katteks."),
+    "cmp.pays.basis": (
+        "Receipts from {start} to {end}, compared with the due date of the invoice. A big payment counts more than a small one, and a part payment counts with its amount.",
+        "Laekumisi ajavahemikul {start} – {end} on võrreldud arvete tähtaegadega. Suurem makse mõjutab keskmist rohkem ja osamakse läheb arvesse oma summas."),
+    "cmp.pays.limits": (
+        "Not in the averages: overdue invoices that are still unpaid, and invoices settled with a credit note, a prepayment, a journal entry or cash.",
+        "Keskmistes ei ole arveid, mis on üle tähtaja ja veel maksmata, ega arveid, mis on tasutud kreeditarve, ettemaksu, kande või sularahaga."),
+
     "cmp.ahead.name": (
         "Money in the next weeks",
         "Raha lähinädalatel"),
@@ -221,6 +316,12 @@ TEXTS = {
     "cmp.ahead.without": (
         "If customers do not pay their overdue invoices ({overdue}), the lowest point is {low} ({when}).",
         "Kui kliendid tähtaja ületanud arveid ({overdue}) ei maksa, on madalaim seis {low} ({when})."),
+    "cmp.ahead.slower": (
+        "If customers pay as late as they did in the last 12 months, the lowest point is {low} ({when}).",
+        "Kui kliendid maksavad sama hilja kui viimase 12 kuu jooksul, on madalaim seis {low} ({when})."),
+    "cmp.ahead.slower_unread": (
+        "I do not know how late customers usually pay, because I could not read: {names}.",
+        "Ma ei tea, kui hilja kliendid tavaliselt maksavad, sest lugeda ei õnnestunud: {names}."),
     "cmp.ahead.no_table": (
         "I cannot say if there is enough money, because I could not read: {names}.",
         "Ma ei saa öelda, kas raha jätkub, sest lugeda ei õnnestunud: {names}."),
@@ -239,6 +340,9 @@ TEXTS = {
     "cmp.ahead.foreign": (
         "Invoices in another currency are in the table in {base}, as Books keeps them. Number of invoices: {items}.",
         "Teises valuutas arved on tabelis baasvaluutas ({base}), nii nagu Books neid hoiab. Arvete arv: {items}."),
+    "cmp.ahead.old": (
+        "There are too many open invoices to read them all. Not in this answer: {names} that were due before {day}, and those without a due date.",
+        "Tasumata arveid on nii palju, et ma ei jõudnud kõiki lugeda. Vastusest jäid välja {names}, mille tähtaeg oli enne {day}, ja tähtajata arved."),
     "cmp.ahead.undated": (
         "Invoices without a due date are not in the table. In: {come}. Out: {go}.",
         "Tähtajata arveid tabelis ei ole. Tuleks: {come}. Läheks: {go}."),
@@ -390,6 +494,12 @@ TEXTS = {
     "cmp.lasts.raised": (
         "{q} is needed, raised to the supplier's order quantity",
         "vaja on {q}, suurendatud tarnija tellimiskoguseni"),
+    "cmp.lasts.drafted": (
+        "{q} is already on unconfirmed purchase order {orders}: do not order it twice",
+        "{q} on juba kinnitamata ostutellimusel {orders}: ära telli topelt"),
+    "cmp.lasts.no_supplier": (
+        "These items have no usual supplier in the purchase items, so choose one first: {items}.",
+        "Nendel artiklitel ei ole ostuartiklite registris vaikimisi tarnijat, vali enne tarnija: {items}."),
     "cmp.lasts.too_late": (
         "enough is ordered, but it can come too late",
         "kaupa on piisavalt tellitud, kuid see võib hiljaks jääda"),
@@ -435,6 +545,9 @@ TEXTS = {
     "cmp.counter.sum": (
         "Stocked items compared with the open orders: {n}. Right: {right}. Wrong: {wrong}.",
         "Võrdlesin laoartiklite tellitud koguseid avatud tellimustega. Artikleid kokku: {n}. Õiged: {right}. Valed: {wrong}."),
+    "cmp.counter.idle": (
+        "Items with no ordered quantity in Books and no open order: {n}.",
+        "Artikleid, millel pole Booksis tellitud kogust ega avatud tellimust: {n}."),
     "cmp.counter.part": ("I compared only these: {kinds}.", "Võrdlesin ainult neid: {kinds}."),
     "cmp.counter.deficiency": (
         "The Books report “Deficiency List” uses these counters.", "Booksi aruanne „Täiendamisvajadus“ kasutab neid koguseid."),
@@ -460,6 +573,9 @@ TEXTS = {
     "cmp.counter.why.variety": ("items with a variety", "teisendiga artiklid"),
     "cmp.counter.why.drop": ("drop shipment", "kaup läheb tarnijalt otse kliendile"),
     "cmp.counter.why.over": ("more was delivered or received than ordered", "lähetatud või saabunud on rohkem, kui telliti"),
+    "cmp.counter.why.finished": (
+        "a finished order can be the reason, and there are too many of them to read",
+        "põhjus võib olla lõpetatud tellimuses, aga neid on lugemiseks liiga palju"),
     "cmp.counter.why.card": ("no item card", "artiklikaart puudub"),
     "cmp.counter.why.moving": ("the counter changed during the check", "kogus muutus kontrolli ajal"),
     "cmp.counter.basis": (
@@ -981,6 +1097,7 @@ TEXTS = {
                                 "Tõenäoliselt tasaarveldab see kanne arve. Siis kinnitust maha võtta ei saa."),
     "cmp.change.ledger_do": ("Check that transaction and correct it first.", "Kontrolli seda kannet ja paranda enne see."),
     "cmp.change.stock": ("Changed the stock", "On muutnud laoseisu"),
+    "cmp.change.stock_more": ("and possibly others", "ja võib-olla veel mõni"),
     "cmp.change.stock_means": ("Books probably does not allow the confirmation to be taken off after stock has moved.",
                                "Kui arve on laoseisu muutnud, ei luba Books tõenäoliselt kinnitust maha võtta."),
     "cmp.change.stock_do": ("Make a credit note, then a goods return.", "Tee kreeditarve ja seejärel kauba tagastus."),
@@ -2335,9 +2452,9 @@ TEXTS = {
     "cmp.no_item": ("(no item)", "(artiklita)"),
     "cmp.none": ("(none)", "(puudub)"),
 
-    # Historically only purchase validation messages are in Estonian.
-    "cmp.spec.per_warehouse": ("Set per_warehouse to yes or no.", ""),
-    "cmp.spec.warehouse": ("Give one warehouse code.", ""),
+    # Most of these are read by the AI only, so the Estonian text is empty.
+    "cmp.spec.per_warehouse": ("Set per_warehouse to yes or no.", "Pane per_warehouse väärtuseks yes või no."),
+    "cmp.spec.warehouse": ("Give one warehouse code.", "Sisesta ühe lao kood."),
     "cmp.spec.date": ("Give {name} as YYYY-MM-DD.", ""),
     "cmp.spec.invalid": ("Invalid date for {name}.", ""),
     "cmp.spec.order": ("sStartDate must not be later than sEndDate.", ""),
@@ -2399,6 +2516,8 @@ TEXTS = {
         "Could not finish reading {reg}{at}. Read {count} records.",
         "Registri {reg} lugemine jäi pooleli{at}. Loetud kirjeid: {count}."),
     "cmp.no_rows": ("No rows match the filter.", "Filtrile ei vasta ükski rida."),
+    "cmp.filtered": ("The sentences describe the whole answer. The filter changes only the rows and the totals.",
+                     "Laused kirjeldavad kogu vastust. Filter muudab ainult ridu ja kogusummasid."),
     "cmp.groups.one": ("Showing {count} of {total}. Narrow the selection to see more.", "Näitan {count} rühma {total}."),
     "cmp.groups.few": ("Showing {count} of {total}. Narrow the selection to see more.", "Näitan {count} rühma {total}."),
     "cmp.groups.many": ("Showing {count} of {total}. Narrow the selection to see more.", "Näitan {count} rühma {total}."),
@@ -2603,6 +2722,9 @@ TEXTS = {
     "cmp.orders.priority": (
         "Unconfirmed sales orders count. Stock goes first to an order marked as reserved, then to the earliest planned date. An order without that date counts by its order date. An order of a customer on hold or closed comes last. To buy excludes quantities still due on open purchase orders.",
         "Arvestasin ka kinnitamata müügitellimusi. Esimesena saab kauba reserveeritud tellimus, seejärel varaseima planeeritud kuupäevaga tellimus. Kui seda kuupäeva pole, loeb tellimuse kuupäev. Ootel või suletud kliendi tellimus on viimane. Ostuvajadusest lahutasin avatud ostutellimuste saabumata kogused."),
+    "cmp.orders.reservations": (
+        "The stock here includes reserved goods. To take reservations into account, ask what can be delivered today.",
+        "Laoseis sisaldab siin ka reserveeritud kaupa. Kui soovid reserveeringuid arvestada, küsi, mida saab täna välja saata."),
     "cmp.orders.main.one": (
         "Assigned {count} sales order line and {purchases} without a warehouse to main warehouse {main}.",
         "Kui tellimusel ja real ladu puudus, kasutasin pealadu {main}. Selliseid ridu oli müügitellimustel {count} ja {purchases}."),
@@ -3064,6 +3186,7 @@ def order_notes(language, o, unread, update):
     if (step in ("none", "partial", "pending", "zero", "some", "confirm") and not returns
             and not (step == "partial" and pending)
             and not (step in ("zero", "some") and o["to_invoice"])
+            and not (step in ("none", "partial") and "onhold" in o["to_invoice"])       # the note below says why it stands
             and not unread.intersection(("RetVc", "SHVc", "IVVc")) and (stage != "pending" or pending)):
         first += " " + text("step." + step)
     notes = [first]

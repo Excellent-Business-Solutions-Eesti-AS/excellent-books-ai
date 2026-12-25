@@ -42,6 +42,7 @@ _QUOTATION_LIMIT = 30_000
 
 
 def _route(text):
+    text = re.sub(r"\b(?:(?:can|could|may|might) (?:we |i )?(?:still )?|still )win\b", "", text)     # not decided yet
     quote = re.search(_QUOTE, text)
     if re.search(_RATE, text) or (quote and re.search(_RESULTS, text)):
         return RESULTS

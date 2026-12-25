@@ -257,6 +257,9 @@ def parse_report(source, *, ledger: bool = False, statement: bool = False) -> Re
         if trailing_summary or margin or _is_footer(r):
             footer.append(r)
             continue
+        if i == len(rows) - 1 and len(r) < width and _closing_numbers(trs, r):
+            footer.append(_under_labels(trs, rows, header_at, r))
+            continue
         data.append(r)
         at.append(i)
         sections.append(SECTION_SEP.join(path))
@@ -273,6 +276,25 @@ def parse_report(source, *, ledger: bool = False, statement: bool = False) -> Re
     title = meta[0][0] if meta and meta[0] and meta[0][0] else ""
     return Report(title, lang, meta, header, data, footer, width, sections,
                   _layout(data, sections), False, len(raw_rows), names=names)
+
+
+def _closing_numbers(trs: list, row: list) -> bool:
+    """Receipt History ends with the averages of all customers: only numbers, no label, under a line."""
+    at = max(i for i, tr in enumerate(trs) if any(_cells(tr)))
+    return (at > 0 and "<hr" in trs[at - 1].lower() and not row[0] and all(to_number(c) is not None for c in row if c)
+            and any(to_amount(c) is not None for c in row))
+
+
+def _under_labels(trs: list, rows: list, header_at: Optional[int], row: list) -> list:
+    """The row with each number under its own label, when the printed edges agree; else as it is."""
+    if header_at is None:
+        return row
+    printed = [tr for tr in trs if any(_cells(tr))]
+    edges, ends = (list(accumulate(_percent_widths(tr))) for tr in (printed[header_at], printed[-1]))
+    if len(edges) != len(rows[header_at]) or len(ends) != len(row) or not set(ends) <= set(edges):
+        return row
+    cells = dict(zip(ends, row))
+    return [cells.get(edge, "") for edge in edges]
 
 
 def _parse_blocks(trs: list, raw_rows: list, lang: str) -> Optional[Report]:

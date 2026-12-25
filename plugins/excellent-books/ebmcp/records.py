@@ -1225,7 +1225,12 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         return {"error": "bad_group_by", "why": _BAD_PERIOD}
     if (load(register, root) or {}).get("kind") == "block":
         # A settings block has one record and no key; its own reader, below.
-        return read_block(session, register, load(register, root), range, timeout)
+        answer = read_block(session, register, load(register, root), range, timeout)
+        unused = [name for name, value in (("group_by", group_by), ("where", where), ("match", match), ("sum", sums)) if value]
+        if unused and "notes" in answer:
+            answer["notes"].insert(0, "Not used: %s. This answer always lists every account once with one total. "
+                                      "Group or filter these rows yourself." % " and ".join(unused))
+        return answer
     sort = str(sort) if str(sort or "").strip() else ""      # a padded name stays refused below
     entry = load(register, root)
     keys = list((entry or {}).get("keys") or {})

@@ -89,13 +89,13 @@ def _linked(reader, read, number):
     return found["IVVc"], found["IPVc"]
 
 
-def _stocked(read, rows):
+def _stocked(read, rows, more):
     """(the stocked or structured items on the invoice, all cards read). Three items are enough."""
     codes = dict.fromkeys(r["ArtCode"] for r in rows if r.get("ArtCode") and ":" not in r["ArtCode"])
     found = []
     for code in codes:
         if len(found) == 3:
-            return [*found, "..."], True
+            return [*found[:2], f"{found[2]} {more}"], True         # the others are not read
         cards = read("INVc", "Code ItemType", period=f"{code}:{code}")
         if cards is None:
             return found, False
@@ -186,7 +186,7 @@ def run(reader, spec, language, hr_gate, today):
     if moved := _numbers(r.get("TransNr") for r in paid or [] if r.get("TransType") == "2"):
         add(probable, "ledger", ", ".join(moved))
     if sales and _on(head, "UpdStockFlag"):
-        stocked, complete = _stocked(read, rows)
+        stocked, complete = _stocked(read, rows, text("stock_more"))
         if not complete:
             unread.append("items")
         if stocked:

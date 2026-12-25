@@ -4,7 +4,7 @@ Rules: docs/research/2026-12-25-deliver-today-stock-twice-rules.md, part A. Book
 the same stock to every order. The settings choose what is shown, never how the stock is shared.
 """
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import timedelta
 from decimal import Decimal
 from functools import partial
@@ -28,13 +28,19 @@ _GO = (r"\b(what|which|how many)\b.*\b(can|could|may|ready|possible)\b.*\b(deliv
 _OTHER = (r"\b(cannot|can't|can not|couldn't|not|unable|won't|why|how (do|to|can|much|many of)|where|when|(un-?)?confirm(ed)?|delivery \d+|late|overdue|"
           r"buy|purchase|supplier|vendor|invoices?|quotations?|quotes?|e-?mails?|deliverable list|returns?)\b|"
           r"\b(ei|pole|miks|kuidas|kus|kuhu|millal|palju|kinnita\w*|osta)\b|"
-          r"hilin|hilja|ostutellim|tarnija|arve|pakkumi|tagasta|"
-          r"\b(orders?|(müügi)?tellimus\w*) (no\.? ?|nr\.? ?|number )?\d")
+          r"hilin|hilja|ostutellim|tarnija|arve|pakkumi|tagasta")
+# One order by its number: "Can order 406 go out today?"
+_N = r"(no\.? ?|nr\.? ?|number )?\d+\b"
+_ONE = (rf"\bcan\b.*\border {_N}.*\b(be (delivered|shipped|dispatched|sent)|go( out)?|ship|leave)\b|"
+        rf"\bcan (i|we|you) (deliver|ship|dispatch|send( out)?) (the )?(sales )?order {_N}|"
+        rf"\b(kas|saa[bn]?|saame|võib|võin)\b.*\b(müügi)?tellimus\w* {_N}.*\b(lähetada|(välja|ära|teele) (saata|panna|anda|minna)|tarnida)\b")
 
 
 def matches(question, keywords):
     text, own = (part.casefold().replace("’", "'") for part in (f"{question or ''} {keywords or ''}", question or keywords or ""))
-    return bool(re.search(_GO, text)) and not re.search(_OTHER, own)       # the AI's own keywords may say "shortage"
+    if re.search(_OTHER, own):              # the AI's own keywords may say "shortage"
+        return False
+    return bool(re.search(_ONE if re.search(rf"\b(orders?|(müügi)?tellimus\w*) {_N}", text) else _GO, text))
 
 
 def _text(language, key, **values):
@@ -43,7 +49,7 @@ def _text(language, key, **values):
 
 def entry(make, rid):
     spec = {key: dict(type="string", label=" / ".join(_text(lang, "spec." + key) for lang in ("en", "et")))
-            for key in ("item", "customer")}
+            for key in ("order", "item", "customer")}
     return make(rid, "modSO", *(_text(lang, k) for k in ("name", "question") for lang in ("en", "et")), _GO, spec)
 
 
@@ -141,6 +147,7 @@ def shared(read, today, direct=None):
     for r in status:
         if r.get("Location") != ";;;":
             stock[r.get("Code", "").upper(), r.get("Location", "")] += _value(r, "Instock")
+    there, packed = stock.copy(), defaultdict(Counter)
     for rows in waiting:
         if _on(rows[0], "Invalid"):
             continue
@@ -148,6 +155,7 @@ def shared(read, today, direct=None):
         for r in rows:
             if r.get("ArtCode"):
                 stock[r["ArtCode"].upper(), r.get("Location") or main] -= _value(r, "Ship")
+                packed[rows[0].get("OrderNr", "")][r["ArtCode"].upper(), r.get("Location") or main] += _value(r, "Ship")
     dated = None
     if any(r.get(f) for rows in lines for r in rows for f in ("PlanShipDate", "PlanShipRow", "PlanShipRowDate")):
         dated = any(_on(r, "FieldType") for r in read("read_plans", "PlanDeliveryBlock", "FieldType") or [])
@@ -156,6 +164,11 @@ def shared(read, today, direct=None):
              for r in read("contact", "CUVc", "Code " + field, filters={"filter." + field: "1"}) or [] if r.get("Code")}
     orders = [o for rows in lines if (o := _order(rows, items, main, stops, dated, today))]
     orders.sort(key=lambda o: o["turn"])
+    for o in orders:            # goods on the order's own unconfirmed deliveries that are not in stock, or that go out before
+        o["short"] = {key: q - max(there[key], 0) for key, q in packed[o["n"]].items()
+                      if q > there[key] and items.get(key[0], {}).get("ItemType") == "1"} if o["answer"] == "confirm" else {}
+        if not o["short"]:
+            there -= Counter({key: q for key, q in packed[o["n"]].items() if q <= there[key]})
 
     own, numbers = Counter(), {o["n"] for o in orders}
     for r in read("read_reservations", "StockReservVc", "SerNr ArtCode Donef FromLocation FromSerNr Quant QuantDone") or []:
@@ -200,8 +213,11 @@ def run(reader, spec, language, hr_gate, today):
         return title, [], [text("no_orders"), *([text("unread", names=", ".join(unread))] if unread else [])]
     orders, items, main, rule, before, deliveries = (found[k] for k in ("orders", "items", "main", "rule", "before", "deliveries"))
 
-    item, customer = (spec.get(k, "").strip().casefold() for k in ("item", "customer"))
-    listed = [o for o in orders if (not item or item in o["codes"])
+    for o in orders:
+        if o["short"]:          # the confirmation alone sends nothing
+            o["answer"] = "none"
+    item, customer, number = (str(spec.get(k, "")).strip().casefold() for k in ("item", "customer", "order"))
+    listed = [o for o in orders if (not item or item in o["codes"]) and (not number or o["n"] == number)
               and (not customer or o["h"].get("CustCode", "").casefold() == customer)]
     if not listed:
         return title, [], [text("no_orders"), *([text("unread", names=", ".join(unread))] if unread else [])]
@@ -232,13 +248,15 @@ def run(reader, spec, language, hr_gate, today):
             return say(language, "cmp.confirm." + o["stop"])
         if o["answer"] == "confirm":
             return text("wait", n=", ".join(deliveries.get(o["n"], [])) or "?")
-        parts, short = [], Counter()
+        parts, short = [], Counter(o["short"])
         for r in o["goods"]:
             short[r["key"]] += r["left"] - r["got"]
         for (code, wh), q in short.items():
             if q > 0:
                 other = sum(have for (c, w), have in before.items() if c == code and w != wh)
                 parts.append(f"{code}: {shown(q)}" + (f" ({text('elsewhere', q=shown(other))})" if other >= q else ""))
+        if o["short"]:
+            parts.append(text("wait", n=", ".join(deliveries.get(o["n"], [])) or "?"))
         parts += [f"{code}: {text('unchecked')}" for code in dict.fromkeys(o["unchecked"])]
         days = [blocked[r["key"]] for r in o["goods"] if r["got"] and r["key"] in blocked]
         return ", ".join(parts + ([text("day", day=_show(max(days)))] if days else []))

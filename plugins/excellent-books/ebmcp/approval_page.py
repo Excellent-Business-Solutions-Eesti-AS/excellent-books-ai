@@ -819,8 +819,7 @@ def render_outcome(outcome, register, language, copy, *, local=False, message=No
             sentences.append(page_texts.translated(language, "outcome.access",
                                                    (write_outcome.ACCESS_REFUSED, page_texts.ACCESS_REFUSED_ET)))
         elif register == "QTVc":
-            sentences.append(page_texts.translated(language, "outcome.quotation",
-                                                   (outcome.get("note"), page_texts.QUOTATION_UPDATE_REFUSED_ET)))
+            sentences.append(page_texts.translated(language, "outcome.quotation"))      # the note is for the AI
     evidence = preview_texts.write_result(outcome, register, language, person=True)
     if fields := evidence.get("not_saved"):
         names = [f'{copy["line"]} {row["line"]} {row["field"]}' if "line" in row else row["field"]
@@ -1070,7 +1069,7 @@ def _named_fields(data):
     return shown
 
 
-def _lines(lines, copy, register, language, item_names, *, blanks=False):
+def _lines(lines, copy, register, language, item_names, prices, *, blanks=False):
     parts = []
     for number, line in enumerate(lines, 1):
         if not isinstance(line, dict):
@@ -1086,6 +1085,8 @@ def _lines(lines, copy, register, language, item_names, *, blanks=False):
         parts.append(_preview_pairs(flat, register, language, blanks=blanks))
         if name := item_names.get(str(line.get("line", number))):
             parts.append(_preview_pairs({"item_name": name}, register, language))
+        if price := prices.get(str(line.get("line", number))):
+            parts.append(_preview_pairs({"expected_price": price}, register, language))
         if isinstance(line.get("line_now"), dict) and line["line_now"]:
             now = _preview_pairs(line["line_now"], register, language)
             parts.append(f'<details class="line-now"><summary>{_text(copy["line_now"])}</summary>'
@@ -1185,7 +1186,7 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
         parts.append(f'<table class="pairs"><tr><th scope="row">{_text(copy["record_type"])}</th>'
                      f'<td>{_value(record_type)}</td></tr></table>')
     for key, value in data.items():
-        if (key in ("status", "contact_name", "payer_name", "item_name", "item_names", "correlation")
+        if (key in ("status", "contact_name", "payer_name", "item_name", "item_names", "expected_prices", "correlation")
                 or key in _WARNINGS or key in _NOTES
                 or (key == "register" and has_register)):
             continue
@@ -1193,7 +1194,7 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
             parts.append(_field_table(_named_fields(data), copy, register, language))
         elif key == "lines" and isinstance(value, list) and value:
             parts.append(f'<h2>{_text(copy["lines"])}</h2>')
-            parts.extend(_lines(value, copy, register, language, data.get("item_names", {}),
+            parts.extend(_lines(value, copy, register, language, data.get("item_names", {}), data.get("expected_prices", {}),
                                 blanks=kind == "record_change"))
         elif key == "price_note":
             parts.append(f"<p>{_value(value)}</p>")
@@ -1449,9 +1450,12 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
             parts.extend(_chat_pairs(details, register, language))
             if item_names and (name := data.get("item_names", {}).get(str(line.get("line", number)))):
                 parts.extend(_chat_pairs({"item_name": name}, register, language))
-        if "rows_total" in data:
-            parts.extend(_chat_pairs({"rows_total": data["rows_total"]}, register, language))
-        elif "price_note" in display:
+            if (price := data.get("expected_prices", {}).get(str(line.get("line", number)))):
+                parts.extend(_chat_pairs({"expected_price": price}, register, language))
+        for key in ("rows_total", "expected_total"):
+            if key in data:
+                parts.extend(_chat_pairs({key: data[key]}, register, language))
+        if "price_note" in display:
             parts.append(_chat_value(display["price_note"]))
     if _changes_existing_record(envelope):
         parts.append(copy["race_gap"])

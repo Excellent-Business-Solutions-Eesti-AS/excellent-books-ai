@@ -12,7 +12,7 @@ NAMES = {"en": "English", "et": "Eesti", "fi": "Suomi", "lv": "Latviešu", "lt":
 GROUPS = {
     "month": {"month": "month-overview", "sales": "sales-by-month", "sales_customers": "sales-by-month",
               "profit": "gross-profit-by-month", "suppliers": "purchases-by-month"},
-    "customers": {"owes": None, "customer": None, "not_invoiced": "customers-without-invoices",
+    "customers": {"owes": None, "pays_late": "payment-habits", "customer": None, "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
     "stock": {"deliver": "deliver-today", "order": "order-status", "late": "order-status", "free": "item-stock",
               "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
@@ -51,6 +51,9 @@ TEXTS = {
         "How much did we buy from each supplier this year?", "Kui palju me sel aastal igalt tarnijalt ostsime?"),
     "ask.group.customers": ("Customers and sales", "Kliendid ja müük"),
     "ask.owes": ("Which customers have overdue invoices?", "Millistel klientidel on arved üle tähtaja?"),
+    "ask.pays_late": (
+        "Which customers pay late, and is it getting worse?",
+        "Millised kliendid maksavad arveid hilinemisega ja kas see läheb hullemaks?"),
     "ask.customer": (
         "Give me an overview of customer 1010: debt, latest invoices and orders.",
         "Anna ülevaade kliendist 1010: võlg, viimased arved ja tellimused."),

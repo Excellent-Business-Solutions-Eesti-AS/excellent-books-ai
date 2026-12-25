@@ -16,6 +16,7 @@ EXACT_LOOKUPS = 50
 _DAY = timedelta(days=1)
 # Books does not read these back unchanged in a range. A space inside is fine.
 _ODD_RANGE_VALUE = re.compile(r"""[:,&<>"'\t\r\n]|^\s|\s$""")
+_FILLED = " :"             # every value that is not empty: +372 sorts below 0 (measured 2026-12-25)
 _EU = {"1", "3"}
 _GOODS = {"1", "2"}         # stocked and structured; Books leaves the type out of a plain item
 _DOCUMENTS = (
@@ -239,7 +240,7 @@ def _number_owners(read, field, values):
     if len(values) < EXACT_LOOKUPS and not any(_ODD_RANGE_VALUE.search(value) for value in values):
         return [row for value in sorted(values) for row in read("CUVc", fields, f"{value}:{value}", sort=field)]
     wanted = {value.casefold() for value in values}
-    pairs = [row for row in read("CUVc", f"Code {field}", "0:", sort=field)
+    pairs = [row for row in read("CUVc", f"Code {field}", _FILLED, sort=field)
              if (row.get(field) or "").casefold() in wanted]
     return _cards(read, "CUVc", fields, {row["Code"] for group in _shared(pairs, field) for row in group})
 
@@ -274,7 +275,7 @@ def _item_gaps(read, item_docs, eu, sold, add, issues):
         issues.append(exc)
     try:
         # Any kind of item: a scan can take a service card instead of the goods.
-        cards = read("INVc", "Code Name Terminated BarCode", "0:", sort="BarCode")
+        cards = read("INVc", "Code Name Terminated BarCode", _FILLED, sort="BarCode")
         for group in _shared((r for r in cards if r.get("Terminated") != "1"), "BarCode"):
             add("barcode", group, item_docs, "BarCode")
     except _Unread as exc:

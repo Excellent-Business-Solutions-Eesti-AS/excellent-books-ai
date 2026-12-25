@@ -16,6 +16,7 @@ import json
 import re
 import types
 from calendar import monthrange
+from collections import Counter
 from contextvars import ContextVar
 from datetime import date
 from decimal import Decimal
@@ -1143,8 +1144,14 @@ def _period_comparison(entries, sums, first_period):
             return 0
         return group["sums"][sums[0]] if sums else group["count"]
 
+    ordered = sorted(keys, key=amount, reverse=True)
+    if any(key[1] is not None for key in keys):         # two fields: the rows of one first key stand together
+        whole = Counter()
+        for key in keys:
+            whole[key[0]] += amount(key)
+        ordered.sort(key=lambda key: (-whole[key[0]], str(key[0])))
     comparison = []
-    for key in sorted(keys, key=amount, reverse=True):
+    for key in ordered:
         row = {"key": key[0]}
         if key[1] is not None:
             row["key2"] = key[1]
@@ -1230,9 +1237,9 @@ def fit_periods_budget(answer):
         for field in ("rows", "groups", "comparison"):
             if entry.get(field):
                 rows = entry[field]
-                two_fields = field == "groups" and "key2" in rows[0]
+                two_fields = field != "rows" and "key2" in rows[0]
                 if two_fields:
-                    total = entry["groups_total"]
+                    total = entry.get("groups_total", len(rows))
                     entry.setdefault("notes", []).append(_group_page_note(total, total))
                 tables.append((entry, field, rows, two_fields))
                 entry[field] = []
@@ -1250,7 +1257,7 @@ def fit_periods_budget(answer):
         if two_fields:
             before = size(page) + size(entry["notes"])
             _keep_whole_first_key(rows, page)
-            total = entry["groups_total"]
+            total = entry.get("groups_total", len(rows))
             if len(page) < total:
                 entry["notes"][-1] = _group_page_note(len(page), total)
             else:

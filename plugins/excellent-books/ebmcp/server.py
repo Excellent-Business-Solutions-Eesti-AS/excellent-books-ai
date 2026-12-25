@@ -97,20 +97,20 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: how a month went; money ahead; sales/purchases/gross profit by month; ledger or stock vs account; new year check;
+find_report first for: how a month went; money ahead; late payers; sales/purchases/gross profit by month; ledger or stock vs account; new year check;
 entries after filing; invoices on draft payments; e-invoices to enter; prices below cost;
 customers not invoiced; orders: status, not invoiced, to deliver; goods on the way; stock: free, unsold,
-to buy, runs out, order counters, drafts, left twice, settings; serial numbers, expiry; quotations to chase, won; can't confirm/change a document;
+to buy, runs out (`next` = ready orders), order counters, drafts, left twice, settings; serial numbers, expiry; quotations to chase, won; can't confirm/change a document;
 contracts to invoice; card gaps.
-Answer known record and document questions directly with find_records or show_documents.
-Unsure of a field: describe_register first.
+Known record or document: find_records or show_documents directly.
+Unsure of a field: describe_register.
 
 RUNNING:
 - find_report(question): add English keywords for other languages; never guess a report id.
   Run with its `run` card.
 - run_report(id, spec): optional `language`, `periods`. Use printed headings for `where`, `sum`, `group_by`.
   `catalogue_unavailable`: tell the person, no retry.
-@@HOSTED_REPORTS@@- find_records(register, sort, range): current balances and record details. Open receivables
+@@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. Open receivables
   ARVc, payables APVc (by DueDate); RVal is OUTSTANDING, never turnover.
 - show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related: links=true.
   For a file: download="pdf" or the attached file name. Relay `printed`.
@@ -1653,9 +1653,9 @@ async def find_report(question: Annotated[str, Field(description=(
     """Search the Excellent Books report catalogue and return matching entries with call and run cards.
 
     One report answers each of these, so search here before reading registers: how a month went for the
-    owner; whether there is enough money in the next weeks; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
+    owner; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
     match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
-    or what to buy; which items run out soon and how much to order; whether the ordered quantities in Books and its
+    or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
     Deficiency List are right; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
     orders; which orders can be delivered today; how much of an item is free to sell; goods that left stock twice
     or not at all; what is late or on the way from suppliers and when goods for a sales order arrive; where a serial or
@@ -2218,6 +2218,11 @@ async def run_report(id: Annotated[str, Field(description=(
             company=company, expected_connection=connection, discover=False, hosted_read_seconds=comparisons.SECONDS)
         if not download and result.get("rows") and id in comparisons.AFTER:
             result["ready_answer"] = comparisons.AFTER[id]
+        if "next" in result and await asyncio.to_thread(_no_purchase_orders):
+            del result["next"]
+        elif "next" in result and company:
+            for call in result["next"]["calls"]:
+                call["company"] = company
         return result
 
     options = {"language": language} if language else {}
@@ -2583,6 +2588,11 @@ def _plan_refusal(register=None):
     if refused or register is None:
         return refused
     return _hr_gate(register=register)
+
+
+def _no_purchase_orders():
+    """An answer offers a ready plan only where the plan tool would take it."""
+    return _writes_off() or _plan_refusal("POVc") or control.register_refusal("POVc", write=True)
 
 
 def _hosted_plan_connection():
@@ -2983,6 +2993,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     Use for a quotation, an order, a sales invoice, a delivery, a purchase order (POVc),
     a purchase invoice (VIVc), a supplier payment (OPVc), an incoming payment,
     or a field on a contact or item. Books enforces the user's own rights.
+    A purchase order needs VECode and rows of ArtCode and Quant: Books adds terms and prices.
 
     from_record makes a linked, unconfirmed document. With it, omit fields, rows, record_id and attach.
     Order: register="ORVc", from_record="QTVc:322". Invoice a quotation through an order.
@@ -3032,8 +3043,8 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     or personnel payment (saved only as a draft), settings blocks, access, timed-job and server registers, registers
     Books keeps itself (ARVc, APVc, ItemStatusVc), secret and system fields, a field name
     the register does not have (the refusal lists the nearest names), a create without the
-    field Books requires (CustCode on a quotation or invoice, PayDeal on a purchase order or
-    invoice, SerNr on a delivery, PayDate on a supplier payment, AccNumber on each purchase
+    field Books requires (CustCode on a quotation or invoice, PayDeal on a purchase invoice, and on
+    a purchase order only when the supplier card has no purchase terms, SerNr on a delivery, PayDate on a supplier payment, AccNumber on each purchase
     invoice line), Comment on a sales invoice (use InvComment), an approval field on a line or
     on a register it does not approve, a payment field outside the lists above, a value
     with a line break or tab, a create over an existing code, more than 200 lines, an invoice
