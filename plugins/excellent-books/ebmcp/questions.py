@@ -15,14 +15,14 @@ GROUPS = {
     "customers": {"owes": None, "customer": None, "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
     "stock": {"deliver": "deliver-today", "order": "order-status", "late": "order-status", "free": "item-stock",
-              "buy": "open-orders-against-stock", "unsold": "stock-without-sales",
+              "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
               "documents": "unconfirmed-stock-documents", "confirm": "confirm-check", "twice": "stock-twice",
-              "settings": "stock-settings",
+              "settings": "stock-settings", "counters": "order-counters",
               "serial": "serial-number", "expiring": "batches-expiring",
               "below_cost": "prices-below-cost"},
     "purchases": {"arrive": "goods-on-the-way", "arrive_order": "goods-on-the-way",
                   "pay": None, "einvoices": "e-invoices-not-entered",
-                  "payments": "invoices-on-unconfirmed-payments"},
+                  "payments": "invoices-on-unconfirmed-payments", "enough": "money-ahead"},
     "books": {"trial": None, "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
               "after_vat": "late-entries",
               "accruals": "accruals-due", "locked": "invoice-change-check", "year": "new-year-check"},
@@ -65,12 +65,16 @@ TEXTS = {
     "ask.late": ("Which sales orders are late?", "Millised müügitellimused on hiljaks jäänud?"),
     "ask.free": ("How many of item 2007 are free to sell?", "Kui palju artiklit 2007 saab veel müüa?"),
     "ask.buy": ("What must we buy for the open sales orders?", "Mida peame avatud müügitellimuste jaoks juurde ostma?"),
+    "ask.run_out": (
+        "Which items run out in the next weeks, and how much do I order?",
+        "Milline kaup saab lähinädalatel otsa ja kui palju seda juurde tellida?"),
     "ask.unsold": ("Which stock items have not sold this year?", "Millist laokaupa pole sel aastal müüdud?"),
     "ask.documents": (
         "Which deliveries and goods receipts are not confirmed?", "Millised lähetused ja laosissetulekud on kinnitamata?"),
     "ask.confirm": ("Why can't I confirm delivery 176?", "Miks ma ei saa lähetust 176 kinnitada?"),
     "ask.twice": ("Did any goods leave stock twice?", "Kas mõni kaup arvestati laost maha kaks korda?"),
     "ask.settings": ("What do our stock settings do?", "Mida meie laoseadistused teevad?"),
+    "ask.counters": ("Is the Deficiency List right?", "Kas aruanne Täiendamisvajadus on õige?"),
     "ask.serial": (
         "Where is serial number 1122577 and who bought it?", "Kus on seerianumber 1122577 ja kes selle ostis?"),
     "ask.expiring": ("Which batches expire soon?", "Millised partiid aeguvad varsti?"),
@@ -85,6 +89,7 @@ TEXTS = {
     "ask.payments": (
         "Which unpaid invoices are already on an unconfirmed receipt or payment?",
         "Millised tasumata arved on juba kinnitamata laekumisel või tasumisel?"),
+    "ask.enough": ("Will we have enough money in the next weeks?", "Kas meil on lähinädalatel piisavalt raha?"),
     "ask.group.books": ("Bookkeeping", "Raamatupidamine"),
     "ask.trial": ("Show the trial balance for last month.", "Näita eelmise kuu saldoaruannet."),
     "ask.ledger": (

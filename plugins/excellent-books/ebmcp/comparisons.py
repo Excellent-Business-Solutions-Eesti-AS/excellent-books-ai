@@ -14,7 +14,7 @@ from . import serial_numbers
 from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today, incoming_einvoices, invoice_change,
                late_entries, month_overview, order_status, quotations, stock_answers, stock_ledger, stock_settings, stock_twice,
                unconfirmed_payments)
-from . import goods_way
+from . import goods_way, money_ahead, order_counters, stock_lasts
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -31,6 +31,11 @@ _CLOSE = {LATE: late_entries, ACCRUALS: accruals, CARD_GAPS: card_gaps, INVOICE_
 _CLOSE |= {serial_numbers.ID: serial_numbers.NUMBER, serial_numbers.EXPIRING: serial_numbers.EXPIRES}
 GOODS_WAY = "MCP/goods-on-the-way"
 _CLOSE[GOODS_WAY] = goods_way
+_CLOSE[money_ahead.ID] = money_ahead
+STOCK_LASTS = "MCP/stock-lasts"
+_CLOSE[STOCK_LASTS] = stock_lasts
+COUNTERS = "MCP/order-counters"
+_CLOSE[COUNTERS] = order_counters
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -87,7 +92,7 @@ ENTRIES = {
                     for k in mod.SPEC}) for rid, mod in _WAITING.items()},
     ORDER_STATUS: _entry(ORDER_STATUS, "modSO", say("en", "cmp.order.title"), say("et", "cmp.order.title"),
                          say("en", "cmp.order.question"), say("et", "cmp.order.question"),
-                         r"^(?=.*\b(orders?\b|(müügi)?tellimus))(?=.*\b(stuck\b|stages?\b|status\b|late\b|overdue\b|"
+                         r"^(?=.*\b(orders?\b|(müügi)?tellimus))(?=.*\b(stuck\b|stages?\b|(?<!(?<!line )item )status\b|late\b|overdue\b|"
                          r"where (is|are)|shipped\b|open (sales )?orders? (of|for|by (the |our )?customer) |kliendi avatud|"
                          r"been invoiced\b|(why|can't|cannot|won't)\b.*\b(invoice|deliver)|miks\b.*\b(arve|lähetus)|past (their |the )?planned delivery date|"
                          r"kinni\b|seis|hilj|hiline|kus\b|etap|lähetatud|arve tehtud|lähetuse kuupäeva ületanud))",
@@ -307,7 +312,7 @@ _CURRENCY = {"amount": "Sum4", "base": "BaseSum4", "converts": ["Sum1", "Sum3", 
 _SOURCES = {
     STOCK: {"INVc": "Code Name Unittext Terminated", "IVVc": _INVOICES + " InvType",
             "ItemStatusVc": _STATUS},
-    ORDERS: {"INVc": "Code Name ItemType", "ORVc": "SerNr OrdDate Closed OKFlag",
+    ORDERS: {"INVc": "Code Name ItemType", "ORVc": "SerNr OrdDate Closed OKFlag OSFlag CustCode Reserved PlanShip PlanShipDate",
              "POVc": "SerNr Closed OKFlag", "ItemStatusVc": _STATUS},
     PRICES: {"PLDefVc": "Code InclVAT CurncyCode StartDate EndDate", "INVc": "Code Name InPrice",
              "PLVc": "ArtCode PLCode ExVatPrice CustCode"},
@@ -387,10 +392,10 @@ def _sources(rid, spec):
         lines = ""
         if reg in ("ORVc", "POVc"):
             lines = _LINES
-            if split:
+            if split or reg == "ORVc":
                 header += " Location"
-                if reg == "ORVc":
-                    lines += " Location"
+            if reg == "ORVc":
+                lines += " Shipd1 PlanShipRow PlanShipRowDate Location"
         elif reg == "IVVc" and rid == STOCK:
             lines = "ArtCode Quant"
         yield reg, header.split(), lines.split()
@@ -1036,7 +1041,8 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
             headings, rows, notes = order_status.run(reader, data[reg], spec, language, hr_gate, date.today())
             code_fields = (headings[0],)
         elif rid == ORDERS:
-            headings, rows, notes = _orders(data, code, language, spec.get("warehouse", "").strip())
+            headings, rows, notes = _orders(data, code, language, spec.get("warehouse", "").strip(),
+                                            partial(year_check._read, reader, spec={}, language=language, hr_gate=hr_gate))
             if _per_warehouse(spec):
                 code_fields = (headings[0], headings[2])
         else:
@@ -1552,7 +1558,28 @@ def _purchase_notes(language, base, monthly, omitted, left_out, *, require_rate=
     return notes
 
 
-def _orders(data, code, language, warehouse=""):
+def _waiting_orders(read, orders, cards, stock):
+    """{(item, warehouse): the orders that wait for it, in their turn}, by the sharing of deliver_today: the same orders
+    wait in every answer. What this answer has read already is not read again."""
+    have = {"read_orders": [rows for rows in orders if rows[0].get("OSFlag") == "1" and rows[0].get("Closed") != "1"]}
+    have |= {name: rows for name, rows in (("items", cards), ("stock", stock)) if rows is not None}
+    found = deliver_today.shared(lambda name, *args, **more: have[name] if name in have else read(name, *args, **more), date.today())
+    if not found or not found["orders"]:
+        return {}
+    varied = defaultdict(set)           # that sharing gives a variety no stock: its order waits
+    for rows in orders:
+        for r in rows:
+            if r.get("VARList") and Decimal(r.get("Quant", 0)) > max(Decimal(r.get("Shipd1", 0)), Decimal(r.get("Shipd2", 0))):
+                varied[rows[0]["SerNr"]].add((r.get("ArtCode", "").upper(), r.get("Location") or found["main"]))
+    waiting = defaultdict(dict)
+    # An order of a customer on hold or closed gets nothing before the others: it comes last.
+    for o in sorted(found["orders"], key=lambda o: bool(o["stop"])):
+        for key in {r["key"] for r in o["goods"] if r["got"] < r["left"]} | varied[o["n"]]:
+            waiting[key][int(o["n"])] = waiting[key[0]][int(o["n"])] = None
+    return waiting
+
+
+def _orders(data, code, language, warehouse, read_register):
     split = "MainStockBlock" in data
     headings = _headings(ORDERS, language, split=split)
     main = next((r["MainStock"] for r in data.get("MainStockBlock", []) if r.get("MainStock")), "")
@@ -1593,7 +1620,7 @@ def _orders(data, code, language, warehouse=""):
                     continue
                 if split and not line.get("Location"):
                     fallback[reg] += 1
-                demand[key][line.get("OrdDate", ""), int(number)] += qty
+                demand[key][int(number)] += qty
                 if line.get("OKFlag") != "1":
                     unconfirmed[key] += qty
     free = Counter()
@@ -1602,6 +1629,18 @@ def _orders(data, code, language, warehouse=""):
         for key, stock in available.items():
             own = demand[key].total() if key in demand else 0
             free[key[0]] += max(0, stock - own)
+    waiting, unread = {}, []
+
+    def read(name, register, fields, period=None, lines="", filters={}, codes=None):
+        found = read_register(register, fields, period=period, lines=lines, filters=filters, codes=codes)
+        if found is None:
+            unread.append(say(language, ("cmp.deliver." if name.startswith("read_") else "cmp.confirm.check_") + name))
+        return found
+
+    # Who waits is asked only when several orders want goods that are short.
+    if any(len(amounts) > 1 and amounts.total() > (0 if split and not key[1] else available[key]) for key, amounts in demand.items()):
+        # With one item asked, only its card was read. A turn can depend on the other rows of an order.
+        waiting = _waiting_orders(read, data["ORVc"], None if code else data["INVc"], data["ItemStatusVc"] if split else None)
     rows = []
     covered = 0
     for key, amounts in demand.items():
@@ -1615,12 +1654,9 @@ def _orders(data, code, language, warehouse=""):
         if short <= 0:
             covered += 1
             continue
-        left = stock
-        missed = []
-        for date_number in sorted(amounts):
-            left -= amounts[date_number]
-            if left < 0:
-                missed.append(str(date_number[1]))
+        # None waits by that sharing (a variety, goods on a delivery that waits, a failed read): all that want the item.
+        asked = waiting.get((item.upper(), location or "") if split else item.upper(), {})
+        missed = [str(n) for n in asked if n in amounts] or [str(n) for n in sorted(amounts)]
         numbers = ", ".join(missed[:SHOWN])
         if len(missed) > SHOWN:
             numbers = plural(language, "cmp.orders.more", len(missed) - SHOWN, numbers=numbers)
@@ -1642,6 +1678,8 @@ def _orders(data, code, language, warehouse=""):
     enough = plural(language, "cmp.orders.enough_split" if split else "cmp.orders.enough", covered,
                     excluded=plural(language, "cmp.orders.excluded", len(excluded)))
     notes.append(enough + " " + say(language, "cmp.orders.priority"))
+    if unread:
+        notes.append(say(language, "cmp.deliver.unread", names=", ".join(dict.fromkeys(unread))))
     if split:
         notes.append(plural(language, "cmp.orders.main" if main else "cmp.orders.no_main", fallback["ORVc"],
                             purchases=plural(language, "cmp.orders.purchase_lines", fallback["POVc"]), main=main))

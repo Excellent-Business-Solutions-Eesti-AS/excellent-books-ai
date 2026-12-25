@@ -97,17 +97,17 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: how a month went; sales/purchases/gross profit by month; ledger or stock vs account; new year check;
+find_report first for: how a month went; money ahead; sales/purchases/gross profit by month; ledger or stock vs account; new year check;
 entries after filing; invoices on draft payments; e-invoices to enter; prices below cost;
 customers not invoiced; orders: status, not invoiced, to deliver; goods on the way; stock: free, unsold,
-to buy, drafts, left twice, settings; serial numbers, expiry; quotations to chase, won; document can't be confirmed/changed;
+to buy, runs out, order counters, drafts, left twice, settings; serial numbers, expiry; quotations to chase, won; can't confirm/change a document;
 contracts to invoice; card gaps.
 Answer known record and document questions directly with find_records or show_documents.
 Unsure of a field: describe_register first.
 
-FINDING AND RUNNING:
+RUNNING:
 - find_report(question): add English keywords for other languages; never guess a report id.
-  Use the matching `run` card with run_report.
+  Run with its `run` card.
 - run_report(id, spec): optional `language`, `periods`. Use printed headings for `where`, `sum`, `group_by`.
   `catalogue_unavailable`: tell the person, no retry.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): current balances and record details. Open receivables
@@ -1653,9 +1653,10 @@ async def find_report(question: Annotated[str, Field(description=(
     """Search the Excellent Books report catalogue and return matching entries with call and run cards.
 
     One report answers each of these, so search here before reading registers: how a month went for the
-    owner; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
+    owner; whether there is enough money in the next weeks; sales, purchases or gross profit by month, customer or item; why the sales or purchase ledger does not
     match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
-    or what to buy; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
+    or what to buy; which items run out soon and how much to order; whether the ordered quantities in Books and its
+    Deficiency List are right; prices below cost; customers not invoiced; where an order is stuck, a customer's open or late
     orders; which orders can be delivered today; how much of an item is free to sell; goods that left stock twice
     or not at all; what is late or on the way from suppliers and when goods for a sales order arrive; where a serial or
     batch number is, who bought it, which batches expire soon; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods

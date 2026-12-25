@@ -167,6 +167,90 @@ TEXTS = {
     "cmp.deliver.read_plans": ("the setting for planned dates", "planeeritud kuupäevade seadistus"),
     "cmp.deliver.read_reservations": ("stock reservations", "kauba reserveeringud"),
 
+    "cmp.ahead.name": (
+        "Money in the next weeks",
+        "Raha lähinädalatel"),
+    "cmp.ahead.question": (
+        "Will we have enough money in the next weeks? The bank balance and the open customer and supplier invoices, week by week.",
+        "Kas meil on lähinädalatel piisavalt raha? Pangasaldo ning klientide ja tarnijate tasumata arved nädalate kaupa."),
+    "cmp.ahead.spec.weeks": (
+        "Weeks ahead (1 to 13, default 4)",
+        "Mitu nädalat ette vaadata (1 kuni 13, vaikimisi 4)"),
+    "cmp.ahead.bad": (
+        "Give the number of weeks as a whole number from 1 to {most}.",
+        "Anna nädalate arv täisarvuna 1 kuni {most}."),
+    "cmp.ahead.period": (
+        "Period",
+        "Periood"),
+    "cmp.ahead.in": (
+        "In",
+        "Tuleb"),
+    "cmp.ahead.out": (
+        "Out",
+        "Läheb"),
+    "cmp.ahead.after": (
+        "Balance after",
+        "Saldo pärast"),
+    "cmp.ahead.most_in": (
+        "Most from",
+        "Kõige rohkem tuleb"),
+    "cmp.ahead.most_out": (
+        "Most to",
+        "Kõige rohkem läheb"),
+    "cmp.ahead.overdue": (
+        "Overdue until today",
+        "Tähtaja ületanud tänase seisuga"),
+    "cmp.ahead.sent": (
+        "Ordered payments, not confirmed",
+        "Tellitud, kuid kinnitamata tasumised"),
+    "cmp.ahead.today": (
+        "today",
+        "täna"),
+    "cmp.ahead.when_overdue": (
+        "after the overdue invoices",
+        "pärast tähtaja ületanud arveid"),
+    "cmp.ahead.when_sent": (
+        "after the ordered payments",
+        "pärast tellitud tasumisi"),
+    "cmp.ahead.sum": (
+        "Money in bank and cash today: {start}. Lowest point: {low} ({when}).",
+        "Pangas ja kassas on täna {start}. Madalaim seis on {low} ({when})."),
+    "cmp.ahead.no_balance": (
+        "I do not know how much money there is today. {why} The table shows only what comes in and goes out. Lowest point compared with today: {low} ({when}).",
+        "Ma ei tea, kui palju raha täna on. {why} Tabel näitab ainult seda, mis tuleb ja mis läheb. Madalaim seis tänasega võrreldes on {low} ({when})."),
+    "cmp.ahead.without": (
+        "If customers do not pay their overdue invoices ({overdue}), the lowest point is {low} ({when}).",
+        "Kui kliendid tähtaja ületanud arveid ({overdue}) ei maksa, on madalaim seis {low} ({when})."),
+    "cmp.ahead.no_table": (
+        "I cannot say if there is enough money, because I could not read: {names}.",
+        "Ma ei saa öelda, kas raha jätkub, sest lugeda ei õnnestunud: {names}."),
+    "cmp.ahead.sent_note": (
+        "These payments are ordered but not confirmed: {n}. Books has taken their invoices off the unpaid list, but the money is still in the balance of today. That is why they have their own row.",
+        "Need tasumised on tellitud, kuid kinnitamata: {n}. Books on nende arved tasumata arvete hulgast juba välja võtnud, aga raha on tänases saldos veel sees. Seepärast on need tabelis eraldi real."),
+    "cmp.ahead.sent_other": (
+        "Ordered payments in another currency are not in the table: {amounts}.",
+        "Teises valuutas tellitud tasumisi tabelis ei ole: {amounts}."),
+    "cmp.ahead.credits": (
+        "Credit notes and customer prepayments are used for the earliest invoices of the same company. Customers pay less: {customers}. We pay less: {suppliers}.",
+        "Kreeditarved ja klientide ettemaksed on arvestatud sama ettevõtte kõige varasemate arvete katteks. Kliendid maksavad vähem: {customers}. Meie maksame vähem: {suppliers}."),
+    "cmp.ahead.unused": (
+        "Credit notes and prepayments without an open invoice are not in the table. Customers: {customers}. Suppliers: {suppliers}.",
+        "Kreeditarveid ja ettemakseid, millele ei vasta ühtegi tasumata arvet, tabelis ei ole. Kliendid: {customers}. Tarnijad: {suppliers}."),
+    "cmp.ahead.foreign": (
+        "Invoices in another currency are in the table in {base}, as Books keeps them. Number of invoices: {items}.",
+        "Teises valuutas arved on tabelis baasvaluutas ({base}), nii nagu Books neid hoiab. Arvete arv: {items}."),
+    "cmp.ahead.undated": (
+        "Invoices without a due date are not in the table. In: {come}. Out: {go}.",
+        "Tähtajata arveid tabelis ei ole. Tuleks: {come}. Läheks: {go}."),
+    "cmp.ahead.later": (
+        "Invoices due after {until} are not in the table. In: {come}. Out: {go}.",
+        "Arveid, mille tähtaeg on pärast {until}, tabelis ei ole. Tuleks: {come}. Läheks: {go}."),
+    "cmp.ahead.basis": (
+        "The table assumes that overdue invoices are paid now and the others on the due date. Within a week the balance can be lower for a few days.",
+        "Tabel eeldab, et tähtaja ületanud arved makstakse kohe ja ülejäänud tähtajal. Nädala sees võib saldo olla mõnel päeval madalam."),
+    "cmp.ahead.limits": (
+        "Not in the table: salaries, taxes, loans, orders and contracts without an invoice, unconfirmed invoices, prepayments to suppliers.",
+        "Tabelis ei ole palku, makse, laene, arveta tellimusi ja lepinguid, kinnitamata arveid ega ettemakseid tarnijatele."),
     "cmp.way.name": ("Goods on the way from suppliers", "Tarnijatelt tulemas olev kaup"),
     "cmp.way.question": (
         "What is late from suppliers? What goods arrive this week, and who waits for them? When do the goods for this sales order arrive?",
@@ -256,6 +340,139 @@ TEXTS = {
     "cmp.way.order_unknown": (
         "I found no open sales order {order} with stocked goods left to deliver.",
         "Ma ei leidnud avatud müügitellimust {order}, millel on laokaupa lähetada."),
+
+    "cmp.lasts.name": ("How long the stock lasts", "Kui kauaks kaupa jätkub"),
+    "cmp.lasts.question": (
+        "Which items run out in the next weeks, and how much do I order? How long does our stock last?",
+        "Milline kaup saab lähinädalatel otsa ja kui palju seda juurde tellida? Kui kauaks meie kaupa jätkub?"),
+    "cmp.lasts.spec.days": ("Days ahead (default 30)", "Mitu päeva ette vaadata (vaikimisi 30)"),
+    "cmp.lasts.spec.period": (
+        "Sales of how many last days show the pace (default 90)",
+        "Mitme viimase päeva müügi järgi arvutada (vaikimisi 90)"),
+    "cmp.lasts.spec.item": (
+        "Item code: only this item, also when its stock is enough",
+        "Artiklikood: ainult see artikkel, ka siis, kui kaupa jätkub"),
+    "cmp.lasts.spec.supplier": (
+        "Supplier code: only the items usually bought from this supplier",
+        "Tarnija kood: ainult artiklid, mida tavaliselt ostetakse sellelt tarnijalt"),
+    "cmp.lasts.spec.warehouse": (
+        "Warehouse code: only this warehouse (default: all together)",
+        "Lao kood: ainult see ladu (vaikimisi kõik laod kokku)"),
+    "cmp.lasts.promised": ("Still to deliver", "Veel lähetada"),
+    "cmp.lasts.week": ("Sold per week", "Müük nädalas"),
+    "cmp.lasts.out": ("Runs out", "Saab otsa"),
+    "cmp.lasts.coming": ("Coming", "Tulemas"),
+    "cmp.lasts.order": ("To order", "Vaja tellida"),
+    "cmp.lasts.remark": ("Remark", "Märkus"),
+    "cmp.lasts.bad_days": (
+        "Give a whole number from 1 to {most} for {field}.",
+        "Anna väljale „{field}“ täisarv vahemikus 1 kuni {most}."),
+    "cmp.lasts.unreadable": (
+        "I cannot say how long the stock lasts, because I could not read: {names}.",
+        "Ma ei saa öelda, kui kauaks kaupa jätkub, sest lugeda ei õnnestunud: {names}."),
+    "cmp.lasts.purchase_items": ("purchase items", "ostuartiklid"),
+    "cmp.lasts.minimum": ("minimum stock levels", "artikli minimaaltasemed"),
+    "cmp.lasts.purchase_settings": ("purchase order settings", "ostutellimuste seadistused"),
+    "cmp.lasts.cut": (
+        "There were too many stock movements to read. The pace is from the last {n} days only, from {start}.",
+        "Laoliikumisi oli lugemiseks liiga palju. Müügitempo on arvutatud ainult viimase {n} päeva järgi, alates {start}."),
+    "cmp.lasts.no_sales": (
+        "From {start} to {end} I found no sales that took goods out of stock. Without sales I cannot say how long the stock lasts.",
+        "Vahemikus {start} kuni {end} ei leidnud ma müüki, millega kaup laost välja läks. Ilma müügita ei saa ma öelda, kui kauaks kaupa jätkub."),
+    "cmp.lasts.no_items": (
+        "No item has {supplier} as its usual supplier in the purchase items. Ask without the supplier.",
+        "Ostuartiklite registris pole tarnijat {supplier} märgitud ühegi artikli vaikimisi tarnijaks. Küsi ilma tarnijata."),
+    "cmp.lasts.now": ("out now", "otsas"),
+    "cmp.lasts.far": ("not within {n} days", "mitte {n} päeva jooksul"),
+    "cmp.lasts.closed": ("item card is closed: do not order", "artiklikaart on suletud: ära telli"),
+    "cmp.lasts.few_days": ("uncertain, days with sales: {n}", "ebakindel, müügiga päevi: {n}"),
+    "cmp.lasts.new": ("new item, pace from {n} days", "uus artikkel, tempo {n} päeva järgi"),
+    "cmp.lasts.raised": (
+        "{q} is needed, raised to the supplier's order quantity",
+        "vaja on {q}, suurendatud tarnija tellimiskoguseni"),
+    "cmp.lasts.too_late": (
+        "enough is ordered, but it can come too late",
+        "kaupa on piisavalt tellitud, kuid see võib hiljaks jääda"),
+    "cmp.lasts.sum": (
+        "Items that run out by {day}: {n}, out already: {now}. Other items with sales have enough: {enough}.",
+        "Hiljemalt {day} otsa saavaid artikleid on {n}, neist juba otsas on {now}. Teisi müüdud artikleid jätkub: {enough}."),
+    "cmp.lasts.none": (
+        "No item with sales runs out by {day}. Items checked: {n}.",
+        "Ükski müüdud artikkel ei saa hiljemalt {day} otsa. Kontrollitud artikleid: {n}."),
+    "cmp.lasts.uncertain": (
+        "{n} of the listed items were sold on fewer than 3 days. Their pace is uncertain: check before you order.",
+        "Nimekirjas on {n} artiklit, mida müüdi vähem kui kolmel päeval. Nende tempo on ebakindel: kontrolli enne tellimist."),
+    "cmp.lasts.undated": (
+        "Goods that are late or have no planned date are not used for the day the stock runs out. They are taken off “To order”. Ask the supplier for the date.",
+        "Hilinenud või planeeritud kuupäevata kaupa ma otsasaamise päeva arvutamisel ei arvesta. Veerust „Vaja tellida“ on see maha võetud. Küsi tarnijalt kuupäev."),
+    "cmp.lasts.unchecked": (
+        "For {n} items I did not check if they are new. A new item can run out sooner than shown.",
+        "{n} artikli puhul ma ei kontrollinud, kas need on uued. Uus artikkel võib otsa saada varem, kui siin näha."),
+    "cmp.lasts.suppliers_cut": (
+        "Only the first {n} rows show the supplier and use its order quantities. Ask by supplier to see the others.",
+        "Ainult esimesel {n} real on tarnija näha ja tema tellimiskogused arvesse võetud. Ülejäänute nägemiseks küsi tarnija kaupa."),
+    "cmp.lasts.varieties": (
+        "These sales orders have rows with varieties, which I did not count: {orders}.",
+        "Nendel müügitellimustel on teisenditega ridu, mida ma ei arvestanud: {orders}."),
+    "cmp.lasts.basis": (
+        "The pace comes from the goods sold out of stock from {start} to {end}, less returns. Write-offs and production are not counted. It is the past: a season or one large sale can change it.",
+        "Tempo aluseks on {start} kuni {end} laost müüdud kaup, millest tagastused on maha võetud. Mahakandmisi ja tootmist ma ei arvesta. See on minevik: hooaeg või üks suur müük võib pilti muuta."),
+    "cmp.lasts.formula": (
+        "To order = sales of {n} days + still to deliver + minimum level - in stock - what comes in these days. Items without sales are not here, also when an order waits for them.",
+        "Vaja tellida = {n} päeva müük + veel lähetada + minimaaltase - laoseis - selle aja jooksul saabuv kaup. Müügita artikleid siin ei ole, ka siis, kui mõni tellimus neid ootab."),
+    "cmp.counter.name": ("Ordered quantities in Books against the open orders", "Booksi tellitud kogused ja avatud tellimused"),
+    "cmp.counter.question": (
+        "Is the Deficiency List right? Do the ordered quantities in Item Status match the open orders?",
+        "Kas aruanne Täiendamisvajadus on õige? Kas artikli hetkeseisu tellitud kogused klapivad avatud tellimustega?"),
+    "cmp.counter.kind": ("Order kind", "Tellimuse liik"),
+    "cmp.counter.kept": ("Counter in Books", "Books arvestab"),
+    "cmp.counter.open": ("On the open orders", "Avatud tellimustel"),
+    "cmp.counter.difference": ("Difference", "Vahe"),
+    "cmp.counter.missing": ("Missing orders", "Puuduvad tellimused"),
+    "cmp.counter.kind.sales": ("Sales orders", "Müügitellimused"),
+    "cmp.counter.kind.purchase": ("Purchase orders", "Ostutellimused"),
+    "cmp.counter.kind.confirmed": ("Confirmed purchase orders", "Kinnitatud ostutellimused"),
+    "cmp.counter.sum": (
+        "Stocked items compared with the open orders: {n}. Right: {right}. Wrong: {wrong}.",
+        "Võrdlesin laoartiklite tellitud koguseid avatud tellimustega. Artikleid kokku: {n}. Õiged: {right}. Valed: {wrong}."),
+    "cmp.counter.part": ("I compared only these: {kinds}.", "Võrdlesin ainult neid: {kinds}."),
+    "cmp.counter.deficiency": (
+        "The Books report “Deficiency List” uses these counters.", "Booksi aruanne „Täiendamisvajadus“ kasutab neid koguseid."),
+    "cmp.counter.much": ("It can show too much to buy for: {items}.", "See võib näidata liiga suurt ostuvajadust artiklitel {items}."),
+    "cmp.counter.little": ("It can show too little to buy for: {items}.", "See võib näidata liiga väikest ostuvajadust artiklitel {items}."),
+    "cmp.counter.gone": (
+        "These orders are no longer in the register, but Books still counts their quantities: {orders}.",
+        "Neid tellimusi registris enam ei ole, aga Books arvestab nende koguseid edasi: {orders}."),
+    "cmp.counter.cause": (
+        "Where no missing order is named, the item history does not show the cause.",
+        "Kui puuduvat tellimust ei ole nimetatud, siis artikli ajaloost põhjust ei selgu."),
+    "cmp.counter.looked": (
+        "I looked for missing orders only for the {n} items with the biggest difference.",
+        "Puuduvaid tellimusi otsisin ainult suurima vahega artiklitel. Neid oli {n}."),
+    "cmp.counter.repair": (
+        "The maintenance “Recalculate Item Status” (module Technics > Functions > Maintenance) counts these quantities again. Run it at the end of the working day: in a big database it takes long. Then ask me again.",
+        "Hooldus „Arvuta artikli hetkeseis ümber“ (moodul Tehnika > Funktsioonid > Hooldus) arvutab need kogused uuesti. Käivita see tööpäeva lõpus: suures andmebaasis võtab see kaua aega. Seejärel küsi minult uuesti."),
+    "cmp.counter.unchecked": (
+        "Not checked, because this comparison cannot prove a fault there: {items}.",
+        "Kontrollimata jäid artiklid, mille puhul see võrdlus viga ei tõesta: {items}."),
+    "cmp.counter.why.plain": ("not stocked items", "ei ole laoartikkel"),
+    "cmp.counter.why.structured": ("structured items and their parts", "struktuurartiklid ja nende osad"),
+    "cmp.counter.why.variety": ("items with a variety", "teisendiga artiklid"),
+    "cmp.counter.why.drop": ("drop shipment", "kaup läheb tarnijalt otse kliendile"),
+    "cmp.counter.why.over": ("more was delivered or received than ordered", "lähetatud või saabunud on rohkem, kui telliti"),
+    "cmp.counter.why.card": ("no item card", "artiklikaart puudub"),
+    "cmp.counter.why.moving": ("the counter changed during the check", "kogus muutus kontrolli ajal"),
+    "cmp.counter.basis": (
+        "My other answers about stock and orders add up the order lines. They do not use these counters.",
+        "Minu teised vastused lao ja tellimuste kohta liidavad tellimuste ridu ega kasuta neid koguseid."),
+    "cmp.counter.unknown": (
+        "I found no ordered quantities of a stocked item with the code {item}.", "Ma ei leidnud laoartiklit koodiga {item}, millel oleks tellitud koguseid."),
+    "cmp.counter.unreadable": (
+        "I cannot compare the ordered quantities, because I could not read: {names}.", "Tellitud koguseid ei saa võrrelda, sest lugeda ei õnnestunud: {names}."),
+    "cmp.counter.unread": (
+        "I could not read: {names}. What depends on it is not in this answer.", "Lugeda ei õnnestunud: {names}. Sellest sõltuvat osa vastuses ei ole."),
+    "cmp.counter.read_kept": ("the counters of the items", "artiklite tellitud kogused"),
+    "cmp.counter.read_recipes": ("recipes", "retseptid"),
 
     "cmp.twice.name": ("Did goods leave stock twice or not at all", "Kas kaup läks laost kaks korda või üldse mitte"),
     "cmp.twice.question": (
@@ -2384,8 +2601,8 @@ TEXTS = {
     "cmp.orders.excluded.few": ("{count} non-stocked items", "Lisaks jäi välja {count} artiklit, mis ei ole laoartiklid"),
     "cmp.orders.excluded.many": ("{count} non-stocked items", "Lisaks jäi välja {count} artiklit, mis ei ole laoartiklid"),
     "cmp.orders.priority": (
-        "Unconfirmed sales orders count. Stock goes to the oldest order first. To buy excludes quantities still due on open purchase orders.",
-        "Arvestasin ka kinnitamata müügitellimusi. Kaup läheb esmalt vanimale tellimusele. Ostuvajadusest lahutasin avatud ostutellimuste saabumata kogused."),
+        "Unconfirmed sales orders count. Stock goes first to an order marked as reserved, then to the earliest planned date. An order without that date counts by its order date. An order of a customer on hold or closed comes last. To buy excludes quantities still due on open purchase orders.",
+        "Arvestasin ka kinnitamata müügitellimusi. Esimesena saab kauba reserveeritud tellimus, seejärel varaseima planeeritud kuupäevaga tellimus. Kui seda kuupäeva pole, loeb tellimuse kuupäev. Ootel või suletud kliendi tellimus on viimane. Ostuvajadusest lahutasin avatud ostutellimuste saabumata kogused."),
     "cmp.orders.main.one": (
         "Assigned {count} sales order line and {purchases} without a warehouse to main warehouse {main}.",
         "Kui tellimusel ja real ladu puudus, kasutasin pealadu {main}. Selliseid ridu oli müügitellimustel {count} ja {purchases}."),
