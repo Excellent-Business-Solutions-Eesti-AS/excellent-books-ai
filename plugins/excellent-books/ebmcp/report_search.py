@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections import Counter, defaultdict
 from threading import Lock
 
 from . import comparisons, remote_catalog, reports
@@ -27,6 +29,70 @@ or our show tell that the their them there these this to us was we were what whe
 with you your
 ja ning või kas kui see selle seda need on oli ei mis kes kus palju mul meil meie oma
 """.split())
+
+# Older catalogues name countries in the titles without declaring country_words.
+_COUNTRIES = frozenset("""
+argentina australia belarus bolivia britain croatia denmark estonia finland france
+germany guatemala honduras hungary italy kenya latvia lithuania malaysia mexico namibia
+nicaragua norway panama paraguay philippines poland portugal russia salvador serbia slovenia
+spain sweden uae uk ukraine uruguay zimbabwe
+argentiina austraalia valgevene boliivia suurbritannia horvaatia taani eesti soome prantsusmaa
+saksamaa ungari itaalia keenia läti leedu malaisia mehhiko namiibia norra paraguai filipiinid
+poola venemaa sloveenia hispaania rootsi ukraina uruguai meremaa
+""".split())
+_COUNTRY_PHRASES = ({"new", "zealand"}, {"uus", "meremaa"}, {"el", "salvador"}, {"costa", "rica"},
+                    {"south", "africa"}, {"lõuna", "aafrika"}, {"united", "kingdom"},
+                    {"united", "states"}, {"united", "arab", "emirates"})
+
+
+# Match whole English nouns and Estonian stems. A module supplies the subject
+# omitted from short titles such as "Disposals Journal" in Fixed Assets.
+_TOPICS = {
+    "project": ("ts", r"projects?\b|jobs?\b|projekt"),
+    "object": ("", r"objects?\b|tags?\b|objekt"),
+    "asset": ("at2", r"assets?\b|depreciation\b|põhivara|amortisatsioon"),
+    "quote": ("qt", r"quotes?\b|quotations?\b|(?:hinna)?pakkumi"),
+    "purchase order": ("po", r"(?:purchase|supplier) orders?\b|ostutellimu"),
+    "sales order": ("so", r"(?:sales|customer) orders?\b|müügitellimu"),
+    "delivery": ("", r"deliver(?:y|ies)\b|lähetus|saateleh"),
+    "goods receipt": ("", r"goods receipts?\b|(?:lao)?sissetulek"),
+    "stocktaking": ("", r"stock[ -]?(?:taking|count)|inventuur"),
+    "price list": ("", r"price[ -]?lists?\b|hinnakir"),
+    "discount": ("", r"discounts?\b|allahind|hinnaaland|soodustu"),
+    "contract": ("co", r"contracts?\b|leping"),
+    "payment": ("", r"payments?\b|tasumis|tasumine|makse(?:d|te|id|\b)"),
+    "receipt": ("", r"(?<!goods )receipts?\b|laekumi"),
+    "vat": ("", r"vat\b|käibemaks|km\b|kmd\b"),
+    "supplier": ("pl po", r"suppliers?\b|vendors?\b|purchases?\b|payables?\b|tarnija|hankija|ostu"),
+    "customer": ("sl so", r"customers?\b|clients?\b|sales?\b|receivables?\b|klien|müük|müügi(?!mees|esindaja|inim)"),
+}
+_TOPIC_PATTERNS = [(name, modules.split(), re.compile(r"\b(?:" + pattern + ")"))
+                   for name, (modules, pattern) in _TOPICS.items()]
+_SIDES = {"supplier", "customer"}
+_TITLE_ALIASES = {"salesman": "salesperson", "quotation": "quote", "quotations": "quotes"}
+
+
+def _topics(text, module=""):
+    text = text.casefold()
+    code = (module or "").casefold().removeprefix("mod")
+    return frozenset(name for name, modules, pattern in _TOPIC_PATTERNS
+                     if code in modules or pattern.search(text))
+
+
+def _topic_factor(asked, offered):
+    subjects = asked - _SIDES
+    sides = asked & _SIDES
+    factor = 1.0
+    if subjects:
+        if subjects & offered:
+            factor += len(subjects & offered) / len(subjects)
+        else:
+            factor = 0.45 if offered - _SIDES else 0.75
+    if sides and offered & _SIDES:
+        if not sides & offered:
+            return factor * 0.2
+        factor *= 1.3 if sides <= offered else 1.0
+    return factor
 
 
 # What customers ask about that Excellent Books does not have.
@@ -65,7 +131,42 @@ _INDEXES = {}
 _INDEX_LOCK = Lock()
 
 
-def index(catalogue: remote_catalog.Catalogue) -> list:
+class _Index:
+    """Look up each question word once across titles, phrases, routes and search terms."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.has_find = any(row["terms"] for row in rows)
+        self.prefixes = defaultdict(lambda: defaultdict(set))
+        frequency = Counter()
+        for row in rows:
+            fields = [row["search_title"], row["answer_words"], row["terms"], row["description"]]
+            frequency.update(frozenset.union(*fields))
+            fields.append(row["title_words"])
+            fields.append(row["cue"])
+            fields.extend(words for _, words in row["answers"])
+            fields.extend(words for words, _ in row["routing"])
+            for field in fields:
+                for word in field:
+                    self.prefixes[word[:_MIN_STEM]][word].add(field)
+        # A unique term gets full credit. Common terms retain some weight.
+        self.weights = {w: 1 - math.log(n) / math.log(len(rows) + 1) for w, n in frequency.items()}
+
+    def hits(self, wanted):
+        hits = defaultdict(dict)
+        for token in wanted:
+            for word, fields in self.prefixes.get(token[:_MIN_STEM], {}).items():
+                if _present(token, (word,)):
+                    weight = self.weights.get(word, 0)
+                    if word != token:
+                        weight *= min(len(word), len(token)) / max(len(word), len(token))
+                    for field in fields:
+                        matched = hits[field]
+                        matched[token] = max(weight, matched.get(token, 0))
+        return hits
+
+
+def index(catalogue: remote_catalog.Catalogue) -> _Index:
     """Cache term and routing data by version and signed digest. Gate decisions stay per call."""
     key = catalogue.version, catalogue.sha256
     with _INDEX_LOCK:
@@ -76,7 +177,7 @@ def index(catalogue: remote_catalog.Catalogue) -> list:
         return _INDEXES[key]
 
 
-def _build_index(catalogue: remote_catalog.Catalogue) -> list:
+def _build_index(catalogue: remote_catalog.Catalogue) -> _Index:
     rows = []
     for rid, doc in sorted((catalogue.reports | comparisons.ENTRIES).items()):
         try:
@@ -98,7 +199,7 @@ def _build_index(catalogue: remote_catalog.Catalogue) -> list:
                                    seconds=seconds))
         except (AttributeError, TypeError, ValueError):
             continue
-    return rows
+    return _Index(rows)
 
 
 def _index_row(row_id: str, entry: dict, **fields) -> dict:
@@ -122,12 +223,26 @@ def _index_row(row_id: str, entry: dict, **fields) -> dict:
     for field in (entry.get("spec") or {}).values():
         if any(not isinstance(field.get(key), (str, type(None))) for key in ("type", "label")):
             raise ValueError("invalid spec field")
-    answers = [(text, _tokens(text)) for lang in ("answers", "answers_et")
+    answers = [(text, frozenset(_tokens(text))) for lang in ("answers", "answers_et")
                for text in (entry.get(lang) or [])]
     routes = [_split_not_for(item) for item in (entry.get("not_for") or [])]
-    return {"id": row_id, "title": title, "title_words": _tokens(" ".join(title.values())),
-            "answers": answers, "answer_words": set().union(*(words for _, words in answers)),
-            "routing": [(_tokens(text), target) for text, target in routes],
+    find = entry.get("find")
+    if not isinstance(find, dict) or not all(isinstance(find.get(k, ""), str) for k in ("en", "et", "cue")):
+        find = {}
+    cue = frozenset(_tokens(find.get("cue")))
+    if not cue:
+        find = {}
+    names = " ".join(title.values())
+    title_words = frozenset(_tokens(names))
+    description = entry.get("description")
+    return {"id": row_id, "title": title, "title_words": title_words,
+            "search_title": title_words.union(_TITLE_ALIASES[w] for w in title_words if w in _TITLE_ALIASES),
+            "topics": _topics(names, fields.get("module")),
+            "description": frozenset(_tokens(description if isinstance(description, str) else "")),
+            "answers": answers, "answer_words": frozenset().union(*(words for _, words in answers)),
+            "routing": [(frozenset(_tokens(text)), target) for text, target in routes],
+            "terms": frozenset(_tokens(find.get("en")) | _tokens(find.get("et"))),
+            "cue": cue, "rare": find.get("rare") is True,
             "country_words": country_words, **fields}
 
 
@@ -137,40 +252,111 @@ def not_in_books(*texts) -> list:
             if any(re.search(r"\b" + word, text) for word in entry["words"])]
 
 
+class _Ranking(list):
+    """Keep the original order for the reply budget and the server's two-value rank API."""
+
+    def __init__(self, scored, original, topics, first):
+        super().__init__(scored)
+        self.original = original
+        self.topics = topics
+        self.first = first
+
+
+def _names_report(question, row):
+    """A complete multi-word title in the person's own phrasing."""
+    for title in row["title"].values():
+        if len(_tokens(title)) >= 2 and re.search(r"(?<!\w)" + re.escape(title.strip().casefold()) + r"(?!\w)", question):
+            return True
+    return False
+
+
 def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywords: str) -> tuple:
     """Rank catalogue matches before checking the caller's Books connection."""
-    rows = index(catalogue)
+    catalog_index = index(catalogue)
     # Hidden reports still route questions to other reports through not_for.
     words = _WORD.findall(((question or "") + " " + (keywords or "")).casefold())
+    exact = (question or "").strip().casefold()
     module_code = module.casefold().removeprefix("mod")
-    eligible = {r["id"]: r for r in rows
+    eligible = {r["id"]: r for r in catalog_index.rows
                 if (not module_code or r.get("kind") == "register"
                     or (r.get("module") or "").casefold().removeprefix("mod") == module_code)
                 and (r["id"] not in comparisons.ENTRIES or comparisons.matches(r["id"], question, keywords))
-                and (not r["country_words"] or any(word.startswith(r["country_words"]) for word in words))}
-    phrasings = [_tokens(question)]
-    extra = _tokens(keywords)
+                and (not r["country_words"] or r["id"].casefold() == exact
+                     or any(word.startswith(r["country_words"]) for word in words))}
+    phrasings = [frozenset(_tokens(question))]
+    extra = frozenset(_tokens(keywords))
     if extra and extra != phrasings[0]:
         phrasings.append(extra)
 
-    best: dict = {}
+    asked = _topics(f"{question} {keywords}")
+    original, best = {}, {}
+    evidence = defaultdict(set)
     for wanted in phrasings:
-        for row_id, score in _scores(rows, wanted).items():
-            if row_id not in best or score > best[row_id][0]:
-                best[row_id] = (score, wanted)
+        base, weighted = _scores(catalog_index, wanted, asked, evidence)
+        for scores, values in ((original, base), (best, weighted)):
+            for rid, score in values.items():
+                if rid not in scores or score > scores[rid][0]:
+                    scores[rid] = score, wanted
 
     first = next((rid for text in (question, keywords) for rid, asked in _FIRST
                   if rid in eligible and re.search(asked, (text or "").casefold())), None)
-    if (own := comparisons.own_words(question, keywords)) in eligible:
-        first, best[own] = own, (max(score for score, _ in best.values()) or 1.0, best[own][1])
-    elif first and not any(best[row_id][0] > 0 for row_id in comparisons.ENTRIES.keys() & eligible.keys()):
-        best[first] = max(best[row_id][0] for row_id in eligible) or 1.0, best[first][1]
-    else:
+    own = comparisons.own_words(question, keywords)
+    if own in eligible:
+        first = own
+    elif comparisons.ENTRIES.keys() & eligible.keys():
         first = None
 
-    scored = [(row, *best[row_id]) for row_id, row in eligible.items() if best[row_id][0] > 0]
-    scored.sort(key=lambda t: (t[0]["id"] != first, -t[1], -_precision(t[0], t[2]), t[0]["id"]))
-    return scored, eligible
+    # A caller can request a card for an id from more, with the same gates.
+    first = next((rid for rid in eligible if rid.casefold() == exact), first)
+
+    def order(scores):
+        if first:
+            scores[first] = max(1.0, max(scores[i][0] for i in eligible)), scores[first][1]
+        scored = [(row, *scores[i]) for i, row in eligible.items() if scores[i][0] > 0]
+        # Keep the original tie-break for the compatibility order.
+        scored.sort(key=lambda t: (t[0]["id"] != first, -t[1],
+                                   -_precision(t[0], t[2]) if scores is original else 0, t[0]["id"]))
+        return scored
+
+    old = order(original)
+    if not first and old and old[0][0]["id"] in comparisons.ENTRIES:
+        first = old[0][0]["id"]
+    if not first and old and any(words == old[0][2] for _, words in old[0][0]["answers"]):
+        first = old[0][0]["id"]
+    scored = order(best)
+    if not first and old and scored and not catalog_index.has_find:
+        # Without curated terms keep established answers unless the question
+        # names a subject missing from the old winner.
+        winner = old[0][0]
+        challenger, score, wanted = scored[0]
+        distinctive = any(catalog_index.weights.get(w, 0) >= 0.75
+                          for w in challenger["title_words"] & wanted)
+        subject = asked & challenger["topics"]
+        stronger = score > old[0][1] and subject and (distinctive or subject - winner["topics"])
+        if winner != challenger and not stronger:
+            scored = [old[0]] + [t for t in scored if t[0] != winner]
+    if not first and scored and scored[0][0]["rare"]:
+        scored = _prefer_general(scored, evidence)
+    if not first and scored:
+        # Keep a named report from the original cards ahead of an answer on a
+        # different subject. A more specific version of the same title can still win.
+        winner = scored[0][0]
+        for candidate in old[:RUN_CARDS]:
+            row, _, wanted = candidate
+            if row["id"] in catalogue.reports and _names_report(exact, row):
+                if row["title_words"].isdisjoint(winner["title_words"] & wanted):
+                    scored = [candidate] + [t for t in scored if t[0] != row]
+                break
+    return _Ranking(scored, old, evidence, first), eligible
+
+
+def _prefer_general(scored, topics, refusal=None):
+    """A specialist needs a distinguishing word to beat a general answer on the same topic."""
+    specific = topics[scored[0][0]["id"]]
+    for i, (row, _, _) in enumerate(scored):
+        if not row["rare"] and specific and specific <= topics[row["id"]] and not (refusal and refusal(row)):
+            return [scored[i], *scored[:i], *scored[i + 1:]]
+    return scored
 
 
 def search(catalogue: remote_catalog.Catalogue, ranked: tuple, question: str, module: str,
@@ -188,13 +374,82 @@ def search(catalogue: remote_catalog.Catalogue, ranked: tuple, question: str, mo
                 refusals[row_id] = report_refusal(comparisons.ENTRIES.get(row_id) or catalogue.reports[row_id])
         return refusals[row_id]
 
-    scored = _hand_over(scored, eligible, refusal)
-    if scored and refusal(scored[0][0]):
-        runnable_at = next((i for i, (row, _, _) in enumerate(scored) if not refusal(row)), None)
-        if runnable_at is not None:
-            scored = list(scored)
-            scored.insert(0, scored.pop(runnable_at))
+    def checked(order):
+        order = _hand_over(order, eligible, refusal)
+        if order and refusal(order[0][0]):
+            runnable_at = next((i for i, (row, _, _) in enumerate(order) if not refusal(row)), None)
+            if runnable_at is not None:
+                order = list(order)
+                order.insert(0, order.pop(runnable_at))
+        if order and order[0][0]["id"] in comparisons.ENTRIES:
+            # Only a literal catalogue title overrides a ready answer.
+            exact = (question or "").strip()
+            for i, (row, _, _) in enumerate(order):
+                if row["id"] in catalogue.reports and exact in row["title"].values() and not refusal(row):
+                    return [order[i], *order[:i], *order[i + 1:]]
+        return order
 
+    def answer(order):
+        return _answer(catalogue, order, question, module, limit, keywords, refusal, company)
+
+    new = checked(scored)
+    if (new and new[0][0]["rare"] and new[0][0]["id"] != scored.first
+            and not new[0][0].get("stands_in_for") and not refusal(new[0][0])):
+        new = _prefer_general(new, scored.topics, refusal)
+    old = checked(scored.original)
+    close = not scored.first and len(new) > 1 and new[1][1] >= 0.6 * new[0][1]
+    result = _bounded_answer(old[:limit], new[:limit], close, answer)
+    if close:
+        shown = {match["id"] for match in result["matches"]}
+        more = []
+        for row, _, _ in new:
+            if row["id"] in shown or row.get("kind") == "register":
+                continue
+            if row.get("status") == "do-not-run" or refusal(row):
+                continue
+            title = row["title"].get("en") or next(iter(row["title"].values()))
+            more.append(f"{row['id']}: {title}")
+            if len(more) == 8:
+                break
+        if more:
+            result["more"] = more
+    return result
+
+
+def _bounded_answer(old, new, close, answer):
+    if not old or not new:
+        return answer(new or old)
+    original = answer(old)
+    same = old[0][0]["id"] == new[0][0]["id"]
+    if same and (not close or [r["id"] for r, *_ in old] == [r["id"] for r, *_ in new]):
+        return original
+    budget = len(json.dumps(original, ensure_ascii=False))
+    result = _fit(answer(new), budget)
+    if not result and not same:
+        # A large runner-up can exceed the budget even when the winner
+        # fits. Try it with the original alternatives and both cards.
+        others = [t for t in old if t[0]["id"] != new[0][0]["id"]]
+        result = _fit(answer([new[0], *others]), budget)
+        if not result and len(others) == len(old):
+            result = _fit(answer([new[0], *old[1:]]), budget)
+    return result or original
+
+
+def _fit(result, budget):
+    """Keep complete cards and matches. Shorten optional prose first."""
+    if len(json.dumps(result, ensure_ascii=False)) <= budget:
+        return result
+    for match in result["matches"]:
+        if match["runnable"] and "in place of" not in match["why"]:
+            match.pop("why")
+        if not match["cost"]:
+            match.pop("cost")
+    if len(json.dumps(result, ensure_ascii=False)) <= budget:
+        return result
+    return None
+
+
+def _answer(catalogue, scored, question, module, limit, keywords, refusal, company):
     matches = [_match(row, score, wanted, refusal(row), company) for row, score, wanted in scored[:limit]]
     top = scored[0][1] if scored else 0.0
     result = {"matches": matches, "hint": _hint(matches, top, module)}
@@ -227,29 +482,75 @@ def _hand_over(scored: list, eligible: dict, refusal) -> list:
     return scored
 
 
-def _scores(rows: list, wanted: set) -> dict:
-    base = {r["id"]: _score(r, wanted) for r in rows}
-    known = set(base)
-    away: dict = {}
-    towards: dict = {}
-    for row in rows:
+def _two_terms(matched, terms):
+    # Two inflections of a single word are one hit. A short prefix of a
+    # compound (sales in salesperson) is too weak to unlock a term bonus.
+    return len(matched) >= 2 and sum(
+        any(min(len(t), len(w)) * 2 > max(len(t), len(w)) and _present(t, (w,)) for w in matched)
+        for t in terms) >= 2
+
+
+def _scores(catalog_index: _Index, wanted: set, asked, evidence) -> tuple:
+    hits = catalog_index.hits(wanted)
+    subjects = {w for w in wanted if not w.isnumeric() and w not in _COUNTRIES}
+    for country in _COUNTRY_PHRASES:
+        if country <= wanted:
+            subjects -= country
+    n = len(wanted) or 1
+    base, weighted, away, towards = {}, {}, {}, {}
+    for row in catalog_index.rows:
+        rid = row["id"]
+        title = hits.get(row["title_words"], {})
+        broad = hits.get(row["answer_words"], {})
+        topic = subjects
+        if row["country_words"]:
+            topic = {w for w in subjects if not w.startswith(row["country_words"])}
+        lines = [hits[words] for _, words in row["answers"] if words in hits]
+        best_line = max(map(len, lines), default=0)
+        base[rid] = 3 * (best_line / n) + 2 * (len(title) / n) + len(broad) / n
+        title = hits.get(row["search_title"], {})
+        terms = hits.get(row["terms"])
+        if not (terms and row["cue"] in hits and _two_terms(terms, row["terms"])):
+            terms = {}
+        desc = hits.get(row["description"], {})
+        if title or broad or terms or len(desc) >= 2:
+            line = max((math.fsum(line.values()) for line in lines), default=0)
+            score = (5 * math.fsum(title.values()) + 4 * math.fsum(terms.values())
+                     + 2 * line + math.fsum(broad.values()) + math.fsum(desc.values()))
+            # A single distinctive title word can identify a report on its own.
+            if 1.0 in title.values():
+                score += 10
+            # Extra independent evidence matters more than repeated hits
+            # on a single word in several fields.
+            matched = title.keys() | broad.keys() | (terms.keys() & row["terms"])
+            coverage = len(matched | desc.keys()) / n
+            weighted[rid] = score * (0.6 + 0.4 * coverage) * _topic_factor(asked, row["topics"]) / n
+            evidence[rid].update(matched)
+            if row["country_words"]:
+                evidence[rid].update(w for w in wanted if w.startswith(row["country_words"]))
+        else:
+            weighted[rid] = 0.0
+        # A qualifier can distinguish reports on a topic, but cannot supply the topic.
+        if len(topic) < len(wanted) and topic.isdisjoint(title) and topic.isdisjoint(broad):
+            base[rid] = 0.0
+            if topic.isdisjoint(terms) and topic.isdisjoint(desc):
+                weighted[rid] = 0.0
+        if rid in comparisons.ENTRIES:
+            base[rid] += 6
+            weighted[rid] = base[rid]
         for words, target in row["routing"]:
-            overlap = _overlap(wanted, words)
-            if overlap < _ROUTING:
+            overlap = len(hits.get(words, ())) / n
+            if overlap < _ROUTING or topic.isdisjoint(hits[words]):
                 continue
-            away[row["id"]] = max(away.get(row["id"], 0.0), _ROUTE_AWAY * overlap)
-            if target in known:
-                towards[target] = max(towards.get(target, 0.0), _ROUTE_TO * overlap)
-    return {i: base[i] - away.get(i, 0.0) + towards.get(i, 0.0) for i in base}
-
-
-def _score(row: dict, wanted: set) -> float:
-    best_line = max((_overlap(wanted, words) for _, words in row["answers"]), default=0.0)
-    title = _overlap(wanted, row["title_words"])
-    broad = _overlap(wanted, row["answer_words"])
-    score = 3.0 * best_line + 2.0 * title + broad
-    # A specific comparison phrase is stronger than a title-only catalogue hit.
-    return score + 6 if row["id"] in comparisons.ENTRIES else score
+            if words == wanted:
+                weighted[rid] = base[rid]
+            away[rid] = max(away.get(rid, 0.0), _ROUTE_AWAY * overlap)
+            towards[target] = max(towards.get(target, 0.0), _ROUTE_TO * overlap)
+    for rid in base:
+        change = towards.get(rid, 0.0) - away.get(rid, 0.0)
+        base[rid] += change
+        weighted[rid] += change
+    return base, weighted
 
 
 def _precision(row: dict, wanted: set) -> float:
@@ -286,7 +587,7 @@ def _present(token: str, available: set) -> bool:
 
 
 def _tokens(text: str) -> set:
-    return {w for w in (m.group(0).lower() for m in _WORD.finditer(text or ""))
+    return {w for w in _WORD.findall((text or "").lower())
             if len(w) > 1 and w not in _STOPWORDS}
 
 

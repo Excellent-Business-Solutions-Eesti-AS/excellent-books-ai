@@ -32,7 +32,7 @@ _CARD = "Code OnHoldFlag blockedFlag GroupInv ExcTelemaEDIFlag ExcEDI3DocFlag"
 
 _NOT_BILLED = (r"(not (yet )?(been )?(invoiced|billed)|no invoice|without (an? )?invoice|un-?invoiced|unbilled|(to|not|never) (be )?invoiced?|forg\w+ to (invoice|bill)|"
                r"ready (to|for) (be )?invoic\w+|can (i|we|be) (now )?invoiced?|still to (be )?invoiced?|"
-               r"arveldamata|arveta|(pole|ei ole|mitte|tegemata|puudu\w*)\b.*\b\w*arve(t|ks|ldatud)?|arve(t|d)? (on )?(veel )?(tegemata|puudu|saatmata|koostamata)|saab arve\w*)")
+               r"oota(?:b|vad) (?:veel )?(?:arvet|arveldamist)|arveldamata|arveta|(pole|ei ole|mitte|tegemata|puudu\w*)\b.*\b\w*arve(t|ks|ldatud)?|arve(t|d)? (on )?(veel )?(tegemata|puudu|saatmata|koostamata)|saab arve\w*)")
 _ALL_BILLED = r"\bkas kõik\b.*\barveldatud\b|\b(is|are|have) (all|every)\b.*\binvoiced\b"
 _MAKE = (r"\b(make|create|prepare|write|do)\b.*\binvoices?\b.*\b(deliver\w*|shipped|open|all)\b.*\borders\b|\binvoice (all |the |our )*(delivered|shipped) (sales )?orders\b|"
          r"\b(tee|teeme|koosta|loo)\b.*\barved?\b.*\b(tarnitud|lähetatud|kõigi\w*)\b|\b(tee|teeme|koosta|loo)\b.*\b(tarnitud|lähetatud)\b.*\barved?\b|\barvelda\b.*\btellimus")

@@ -478,6 +478,7 @@ PEOPLE_REPORTS = frozenset({
     "Timekeeper/hours-worked-analysis", "MCP/serial-number",      # who bought this machine: often a private person
     "MCP/money-ahead",      # the biggest payer and payee of each week by name
     "MCP/what-to-pay",      # the suppliers by name
+    "MCP/supplier-overview",  # suppliers by name
     "MCP/customer-overview",  # customers by name
     "MCP/payment-habits",   # who pays late, by name
     "MCP/payment-reminders",        # who owes, with the e-mail address

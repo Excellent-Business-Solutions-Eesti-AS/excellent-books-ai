@@ -25,13 +25,15 @@ _DOCS = {
 }
 _KINDS = tuple(dict.fromkeys(kind for kind, *_ in _DOCS.values()))
 _ITEM = (r"\b(where did (my |our |the )?stock go|kuhu .*?(?:laoseis|artikkel \S+|artikli \S+ (?:laoseis|kogus)) .*?(?:kadus|kadunud)|where did item \S+ go|stock of (one |an? )?item|"
+         r"kuhu\b(?=.*\blaost\b).*\bkadu(?:s|sid|nud)\b|"
+         r"(?:free|available) to promise\b|(?:mitu|palju)\b(?=.*\b(?:laos\w*|riiuli[ls]|tükki)\b).*\blubada\b|"
          r"item stock|(?:ühe )?artikli laoseis|how much of \S+(?: \S+)? is (?:free|in stock)|"
          r"how (?:much|many) .*?\b(?:can|could) (?:we|i|you) (?:still )?sell|free to sell|can (?:still )?be sold(?! off)|"
          r"available (?:stock|quantity) (?:of |for )?(?:an? |one )?item|palju .*?\b(?:saame|saab|saan|võime) .*?müüa|"
          r"how many \S+ are on hand|palju on \S+ .*?laos .*?vaba|"
          r"palju artiklit \S+ on laos|stock shows .*?deliver only|laos on .*?lähetada ainult|"
          r"(?:item|artiklit|artikli|artikkel) \S+.*?(?:in stock|vaba|laos)|(?:in stock|free) for item \S+)")
-_WAITING = (r"\b(?:stock documents?|deliver(?:y|ies)|goods receipts?|stock movements?|write-offs?|returns?|stocktakings?|"
+_WAITING = (r"\b(?:stock (?:documents?|paperwork)|deliver(?:y|ies)|goods receipts?|stock movements?|write-offs?|returns?|stocktakings?|"
             r"laodokumen\w*|lähetus\w*|laosissetulek\w*|laoliikumis\w*|laomahakandmis\w*|tagastus\w*|inventuur\w*)\b")
 # "Confirm the goods receipts" asks for the list with its ready call. One receipt by number, why and how are other questions.
 _TO_CONFIRM = (r"^(?!.*\b(?:why|can't|cannot|how|undo|reverse|cancel|remove|miks|ei saa|kuidas|tühista\w*|tagasi)\b)(?!.*\d{3}).*(?:\bconfirm(?:ing|ation)?\b.*\bgoods receipts\b|"
@@ -52,7 +54,7 @@ def matches(item, question, keywords):
             return not item
         if re.search(_OTHER, re.sub(r"\b(?:purchase orders? due|ostutellimused saabuvad|can (?:still )?be sold)\b", "", text)):
             return False
-        if re.search(_WAITING, text) and re.search(r"\b(unconfirmed|not confirmed|pending|kinnitamata|vastu võtmata)\b", text):
+        if re.search(_WAITING, text) and re.search(r"\b(unconfirmed|unapproved|not (?:yet )?(?:confirmed|approved)|pending|kinnitamata|vastu võtmata)\b", text):
             return not item
         if re.search(_ITEM, text):
             return item

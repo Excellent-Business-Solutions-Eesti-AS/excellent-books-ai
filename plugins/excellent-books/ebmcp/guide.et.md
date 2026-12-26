@@ -227,10 +227,14 @@ Näiteid:
 - Millised ostuarved on maksmata?
 - Näita mulle eelmise kuu saldoandmikku.
 - Millised kanded on kontol 5110 novembris?
+- Leia kanded, kus „üür“ on kanderea tekstis või kande kommentaaris. Näita kanderea täisteksti ja ütle, kust sõna leidsid.
+- Kuidas läks osakonnal KONTOR novembris? Näita tulusid ja kulusid. Võrdle tulemust eelmise aasta novembriga.
+- Millised objektitüübid meil on? Mitu objekti on igast tüübist?
 - Mis on meie laoseisu väärtus?
 - Kui palju me septembris sellele kliendile müüsime?
 - Näita klientide 10003, 10009 ja 10012 müüki, tasumata arveid ja tellimusi.
 - Anna mulle sellest kliendist ülevaade: kui palju ta võlgu on ning viimased arved, tellimused ja tegevused.
+- Võrdle tarnijaid 50 ja 60. Näita oste, tasumata ostuarveid ja avatud ostutellimusi.
 - Kui palju me sellele tarnijale võlgu oleme? Näita mulle ka viimaseid ostuarveid ja ostutellimusi.
 - Näita mulle artikli 2007 müügihinda ja laoseisu ladude kaupa.
 - Näita mulle kannet ARVE.286.

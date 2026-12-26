@@ -20,6 +20,7 @@ _NUMBER_SECONDS = 20    # for the numbers of the suppliers: one read for each in
 _SHOWN = ("SerNr", "VECode", "VEName", "InvoiceNr", "InvDate", "TransDate", "DueDate", "PayVal", "CurncyCode")
 
 _BILLS = (r"((purchase|supplier|vendor)('?s'?)? (invoices|bills)|bills|invoices (from|of) (our |the )?(suppliers|vendors)|ostuarve\w*|"
+          r"ostupoole\w* (?:\w+ ){0,2}arve\w*|arve\w*\b.*\bostupoole\w*|"
           r"(tarnija|hankija)(te|d|tel)? arve\w*)")
 _WAITS = (r"(unconfirmed|unapproved|(not|never|isn't|aren't) (yet )?(been )?(confirmed|approved|ok'?d)|without (an? )?(approval|confirmation|ok)|"
           r"(wait\w*|ready|still|need\w*|left|have) (for |to )?(be )?(confirm\w*|approv\w*)|(can|may|should|must|could) (i|we|be) (now |safely )?(confirm\w*|approv\w*)|"

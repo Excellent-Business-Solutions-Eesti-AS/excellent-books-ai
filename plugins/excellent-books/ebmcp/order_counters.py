@@ -30,7 +30,8 @@ _LOOK_SECONDS = 20
 _PLACE = r"(deficiency list|item status|täiendamisvajadus\w*|artikli hetkeseis\w*)"
 _DOUBT = (r"(right|wrong|correct|incorrect|trust|true|reliable|accurate|old|why|match|agree|too (much|many|little|few)|but|no orders?|"
           r"õige\w*|vale\w*|usalda\w*|klapi\w*|miks|liiga|vana\w*|aga|pole|ei ole)")
-_GO = (rf"^(?=.*\b{_PLACE}\b)(?=.*\b{_DOUBT}\b)|"
+_GO = (rf"^(?=.*\bitem (?:card|screen)\b)(?=.*\b(?:ordered|on order)\b)(?=.*\b{_DOUBT}\b)|"
+       rf"^(?=.*\b{_PLACE}\b)(?=.*\b{_DOUBT}\b)|"
        r"^(?=.*\bcounters?\b)(?=.*\b(orders?|ordered|stock|item status)\b)|^(?=.*\bloendur\w*)(?=.*\b(tellimus\w*|tellitud|lao\w*)\b)|"
        r"\b(on order|ordered)\b[^?]*\b(no|without|not on any)\b[^?]*\borders?\b|"
        r"\btellitud\b[^?]*\btellimus\w*\b[^?]*\b(pole|ei ole)\b|\btellitud\b[^?]*\b(pole|ei ole)\b[^?]*\btellimus\w*")

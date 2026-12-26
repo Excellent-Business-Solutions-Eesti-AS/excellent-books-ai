@@ -227,10 +227,14 @@ Examples:
 - Which purchase invoices are unpaid?
 - Show me the trial balance for last month.
 - What was posted to account 5110 in November?
+- Find postings with “rent” in the posting text or the transaction comment. Show the full posting text and where you found the word.
+- How did department KONTOR do in November? Show income and expenses. Compare the result with November last year.
+- Which object types do we have? Show the number of objects (tags) of each type.
 - What is our stock worth?
 - How much did we sell to this customer in September?
 - Show sales, open invoices and orders for customers 10003, 10009 and 10012.
 - Give me an overview of this customer: what they owe, and their latest invoices, orders and activities.
+- Compare suppliers 50 and 60. Show our purchases, unpaid purchase invoices and open purchase orders.
 - How much do we owe this supplier? Show me their latest purchase invoices and purchase orders.
 - Show me the sales price of item 2007 and how many we have in each warehouse.
 - Show me transaction ARVE.286.

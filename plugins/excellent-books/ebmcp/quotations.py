@@ -18,10 +18,10 @@ _HEADER = "SerNr QTDate CustCode Addr0 SalesMan ValidUntilDate OrderNr Rejected 
 _LINES = "Quant Invd Invoiced"
 _QUOTE = r"\b(quotations?|quotes?|(?:müügi|hinna)?pakkum\w*)\b"
 _FOLLOW = (r"\b(open|outstanding|chase|follow[ -]?up|expir\w*|valid[ -]until|overdue|"
-           r"avatud|aegu\w*|kehti\w*|järeltegev\w*|järelkontroll\w*|üle küsi\w*)\b")
+           r"avatud|aegu\w*|kehti\w*|järeltegev\w*|järelkõne\w*|järelkontroll\w*|üle küsi\w*)\b")
 _WON = r"\b(won(?!['’]t)|wins?|võit(?:s|nud)\w*)\b"
 _RESULTS = (r"\b(win rates?|conversion rates?|võidumäär\w*|edukuse määr\w*)\b|"
-            r"(?:bec[ao]me|becom\w*|turn\w* into|convert\w* (?:to|into)|(?:have|got) (?:an? )?).*\borders?\b|"
+            r"(?:bec[ao]me|becom\w*|turn\w* into|end(?:s|ed)? up as|convert\w* (?:to|into)|(?:have|got) (?:an? )?).*\borders?\b|"
             r"\b(tellimuse[dk]s?|tellimusteks)\b.*\b(sai[dm]?|saab|saanud|muutus\w*)\b|"
             r"\b(sai[dm]?|saab|saanud|muutus\w*|jõudis\w*|jõuab|läks)\b.*\btellimus\w*|" + _WON)
 _RATE = r"\b(win rates?|võidumäär\w*|edukuse määr\w*)\b"

@@ -588,6 +588,9 @@ def current() -> Optional[Catalogue]:
             _held = None
         _failed_at = (None if _held is not None and (preferred is None or _held.sha256 == preferred)
                       else time.time())
+        if loaded is not None and loaded is _held:
+            from . import report_search
+            report_search.index(loaded)
         return None if control.may_read() is not None else _held
 
 

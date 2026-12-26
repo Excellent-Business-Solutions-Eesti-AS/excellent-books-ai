@@ -25,7 +25,7 @@ _READS, _NEAR = 20, 500         # reads of the invoices, and the gap in the numb
 _HABIT_SECONDS = 15
 _ZERO = Decimal(0)
 
-_ASKED = (r"^(?=.*\b(remind\w*|dunning|\w*meeldetuletus\w*|märgukir\w*|meelde (ma |me )?(tuletada|tuletatud|tuletama)|tuleta\w* meelde)\b)"
+_ASKED = (r"^(?=.*\b(remind\w*|dunning|\w*meeldetuletus\w*|märgukir\w*|võlatea\w*|võla (?:kohta|pärast) kir[ij]\w*|meelde (ma |me )?(tuletada|tuletatud|tuletama)|tuleta\w* meelde)\b)"
           r"(?=.*\b(who|whom|which|customers?|clients?|debtors?|overdue|unpaid|invoices?|payments?|pay|ow(e|es|ed|ing)|today|letters?|"
           r"kes|keda|kellele|kellel|mill\w*|klien\w*|võlg\w*|võla\w*|arve\w*|maks\w*|tasu\w*|täna)\b)|"
           r"\bchas(e|ing)\b.*\b(pay\w*|money|debts?|overdue|unpaid|invoices?)\b|\b(overdue|unpaid|debt\w*|payments?)\b.*\bto chase\b")

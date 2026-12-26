@@ -26,9 +26,9 @@ from . import today
 from . import fixed_assets
 from . import month_close
 from . import bills_to_confirm
-from . import profit_change
+from . import object_result, profit_change
 from . import postings
-from . import customer_overview, item_overview
+from . import customer_overview, item_overview, supplier_overview
 from . import what_to_pay
 
 LATE = "MCP/late-entries"
@@ -62,9 +62,11 @@ _CLOSE[month_close.ID] = month_close
 _CLOSE[fixed_assets.ID] = fixed_assets
 _CLOSE[bills_to_confirm.ID] = bills_to_confirm
 _CLOSE[profit_change.ID] = profit_change
+_CLOSE[object_result.ID] = object_result
 _CLOSE[postings.ID] = postings
 _CLOSE[item_overview.ID] = item_overview
 _CLOSE[customer_overview.ID] = customer_overview
+_CLOSE[supplier_overview.ID] = supplier_overview
 _CLOSE[what_to_pay.ID] = what_to_pay
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
@@ -126,7 +128,7 @@ ENTRIES = {
                          r"^(?=.*\b(orders?\b|(müügi)?tellimus))(?=.*\b(stuck\b|stages?\b|(?<!(?<!line )item )status\b|late\b|overdue\b|"
                          r"where (is|are)|shipped\b|open (sales )?orders? (of|for|by (the |our )?customer) |kliendi avatud|"
                          r"been invoiced\b|(why|can't|cannot|won't)\b.*\b(invoice|deliver)|miks\b.*\b(arve|lähetus)|past (their |the )?planned delivery date|"
-                         r"kinni\b|seis|hilj|hiline|kus\b|etap|lähetatud|arve tehtud|lähetuse kuupäeva ületanud))",
+                         r"kinni\b|seis|hilj|hiline|kus\b|etap|lähetatud|tarnimata|lähetamata|arve tehtud|lähetuse kuupäeva ületanud))",
                          {k: {"type": "boolean" if k == "late" else "string",
                               "label": " / ".join(say(lang, "cmp.order.spec." + k) for lang in ("en", "et"))}
                           for k in ("order", "customer", "late")}),
@@ -146,7 +148,7 @@ ENTRIES = {
                    r"^(?!.*(\bbank|\bpang|\bpank))(?=.*(\b(sales|purchase|customer|supplier|sub)\)?[ -]?ledger|receivables?|payables?|"
                    r"debtors|creditors|reskontro|ostjate (võl|laekumata)|tarnijate võl|võl\w* tarnijate|owe suppliers|"
                    r"\b(open|unpaid|customer|supplier) invoices\b.*\baccount \d|lahtis\w* (müügi|ostu)?arve\w*.*\bkonto \d))"
-                   r"(.*(match|reconcil|agree|out of balance|discrepanc|klapi|ühti|lahkne|\bei (lähe|vii)\b.*\bkokku\b)|"
+                   r"(.*(match|reconcil|agree|out of balance|discrepanc|klapi|ühti|lahkne|\bkokku ei (lähe|vii)\b|\bei (lähe|vii)\b.*\bkokku\b)|"
                    r"(?=.*(balance sheet|general ledger|nominal ledger|bilans|pearaamat|"
                    r"(?<!by )(?<!per )\baccount\b(?! (receivable|payable))|\bkonto(?!de (kaupa|lõikes))))"
                    r".*(compar|against|\bvs\b|versus|differ|võrd|kontrolli|\bvahe\b|erine))",
@@ -162,9 +164,12 @@ ENTRIES = {
                   "Võrdle müüki eelmise aastaga kuude, klientide, artikliklasside, artiklite või müügimeeste kaupa.",
                   r"^(?=.*(\b(sales|sell|sold|selling|revenue|turnover|buy|buys|buying|bought)\b|\bmüü|\bkäive|\bkäibe|\bosta(b|vad|nud)\b))"
                   r"(.*(\b(by|per|each|every) (calendar )?month\b|\bmonthly\b|\bmonth[ -](by|over|on)[ -]month\b|"
+                  r"\b(each|every)( one)? of (the )?(last|past|previous) \w+ months\b|"
                   r"\bkuude (kaupa|lõikes)\b|\bkuuti\b|\biga(l)? kuu(l)?\b|\bigakui)|"
-                  r"(?=.*(\bcompar|\bagainst\b|\bversus\b|\bvs\b|\bthan\b|\bgr[oe]w|võrd|\bkasva|\bkui\b))"
-                  r".*(\b(last|previous) year|\bmullu|eelmis\w* aasta)|.*\b(sales|revenue|turnover) growth\b|.*\byear[ -](over|on)[ -]year\b)",
+                  r"(?=.*\b(klien\w*|kellelt|kelle käest)\b)(?=.*\b(suurim\w*|kõige (rohkem|enam))\b).*\bmüügi(käi[vbt]|tulu)\w*|"
+                  r"(?=.*\b(parem|halvem|rohkem|vähem|suurem|väiksem|võrrel\w*)\b).*\bmulluse(st|ga)\b|"
+                  r"(?=.*(\bcompar|\bagainst\b|\bversus\b|\bvs\b|\bthan\b|\bgr[oe]w|võrd|\bkasva|\bkui\b(?! (?:suur|palju)\b)))"
+                  r".*(\b(last|previous) (year|january|february|march|april|may|june|july|august|september|october|november|december)\b|\bmullu|eelmis\w* aasta)|.*\b(sales|revenue|turnover) growth\b|.*\byear[ -](over|on)[ -]year\b)",
                   _monthly_spec("month (default), customer, item_group, item, salesperson / "
                                 "kuu (vaikimisi), klient, artikliklass, artikkel, müügimees")),
     PURCHASES: _entry(PURCHASES, "modPL", "Purchases by month", "Ostud kuude kaupa",
@@ -178,9 +183,10 @@ ENTRIES = {
                   "What is in stock and was not sold in the period?",
                   "Milliseid laos olevaid artikleid perioodil ei müüdud?",
                   r"\b(dead|dormant) stock|slow[ -]moving|\bseis(ev|va)\w* (kau|arti)|\blaos\b.*\bseisa|aeglaselt liiku|"
-                  r"^(?=.*\b(stock|items?|goods|products?|inventory|lao\w*|arti\w+|kaup\w*|kauba\w*)\b)(?!.*\b(customers?|klien))"
-                  r".*\b(unsold|(no|without|zero) sales|not (been )?sold|haven't (been )?sold|"
-                  r"müümata|müügita|(ei|pole)\b.*\bmüüdud)\b", _PERIOD),
+                  r"^(?=.*\b(stock|items?|goods|products?|inventory|lao\w*|riiuli[ls]|arti\w+|kaup\w*|kauba\w*)\b)(?!.*\b(customers?|klien))"
+                  r".*\b(unsold|(no|without|zero) sales|not (been )?sold|"
+                  r"(didn['’]t|did not|doesn['’]t|does not) sell|(haven['’]t|hasn['’]t) (been )?sold|"
+                  r"müümata|müügita|(ei|pole)\b.*\b(müüdud|müünud|müü))\b", _PERIOD),
     ORDERS: _entry(ORDERS, "modSO", "Open sales orders against stock", "Müügitellimused ja laoseis",
                    "Which open sales orders can we not deliver, what must we buy?",
                    "Milliseid müügitellimusi ei saa laoseisu tõttu täita ja mida tuleb osta?",
@@ -216,7 +222,7 @@ ENTRIES = {
 ENTRIES[GROSS_PROFIT] = _entry(
     GROSS_PROFIT, "modSL", say("en", "cmp.gp.title"), say("et", "cmp.gp.title"),
     say("en", "cmp.gp.question"), say("et", "cmp.gp.question"),
-    r"\b(gross[ -]profits?|margins?|brutokasum(it?|iga|ist)?|"
+    r"\b(gross[ -]profits?|margins?|brutomarginaal\w*|brutokasum(it?|iga|ist)?|"
     r"(müügi)?(katet?|katte(ga|st|lt|d|id|protsenti?)?)|"
     r"how much ((do|did) we (earn|make)|have we earned|are we earning) (on|from))\b|"
     # Profit alone can mean the company's result. Look for a sales breakdown.
@@ -243,14 +249,14 @@ _NOT_SALES = re.compile(r"\border|\bpurchas|\bsupplier|categor|kategoor|budget|e
                         r"tellimus|tarnija|\bostu|ledger|reskontro|receipt|laekum|\btax\b")
 _NOT_PURCHASES = re.compile(
     r"\b(customer|client|sales?|sell|sold|revenue|turnover|profit|order|owe|debt|unpaid|overdue|outstanding|"
-    r"payable|payment|due\b|approv|unapprov|on hold|pending|unconfirmed|vat\b|tax\b|budget|cheap|lowest price|"
+    r"payable|payment|due\b|not (?:yet )?approved|approv(?!ed (?:purchase |supplier |vendor )?(?:bills?|invoices?)\b)|unapprov|on hold|pending|unconfirmed|vat\b|tax\b|budget|cheap|lowest price|"
     r"journal|statistics|history|ledger|invoice by invoice|invoice number|categor|classification|price|"
     r"from us\b|pay\b|paid\b|authori[sz])|"
     r"\b(klien|müü|käive|käibe|kasum|tasum|maksm|kinnit|heakskii|km\b|odav|soods|hin[dn]|meilt\b|arvenumb)|"
     r"tellimus|võl[ga]|tähta|käibemaks|eelarv|päevik|statistika|reskontro|nimekiri|tarnijaklass|klassifikatsioon")
 _REPORT_NAMES = re.compile(r"\b(journal|statistics|history|invoice list)\b")
 _PURCHASE_COMPARISON = re.compile(
-    r"\b(monthly|months|month[ -](by|over|on)[ -]month|year[ -](over|on)[ -]year|last year|previous year)\b|"
+    r"\b(monthly|months|month[ -](by|over|on)[ -]month|year[ -](over|on)[ -]year|last year|previous year|a year ago)\b|"
     r"\b(by|per|each|every|across) (month|supplier|vendor|item|product|cost account|account)|"
     r"\b(kuude|kuuti|kuus|iga(l)? kuu(l)?|igakui\w*|kaupa|lõikes|järgi|mullu\w*)\b|eelmis\w* aasta")
 _OUR_PURCHASES = re.compile(
@@ -289,6 +295,8 @@ _OWN_WORDS = sorted(((words, rid) for rid, several in {
     what_to_pay.ID: "what to pay; what to pay suppliers; what to pay to suppliers; which bills to pay; supplier payment proposal; one payment draft ready to plan",
     payment_reminders.ID: "whom to remind about unpaid invoices; late payers, reminders; reminders",
     payment_habits.ID: "late payers",
+    object_result.ID: "object result",
+    supplier_overview.ID: "supplier table; table of up to 25 suppliers",
     customer_overview.ID: "customer table; table of up to 25 customers",
     item_overview.ID: "item in full; everything about one item; item table; table of up to 25 items",
     postings.ID: "postings: account, text, amount; TRVc postings: account, text, amount",
@@ -307,6 +315,16 @@ _NOT_OWN = r"\b(where (can|do|does|is|are)|how (do|can|to)|saved|yesterday|last 
 def own_words(question, keywords):
     """The answer that our own texts describe with these words. Up to two words must be the whole question: "reminders" stands in many."""
     text = " ".join((question or keywords or "").casefold().replace("’", "'").split()).strip(" .?!")
+    text = postings.without_search(text)
+    if re.search(postings._TEXT, text) and postings.matches(text, ""):
+        return postings.ID
+    for role, contacts, report in ((supplier_overview, supplier_overview._SUPPLIERS, PURCHASES),
+                                   (customer_overview, customer_overview._CUSTOMERS, SALES)):
+        if (re.search(contacts, text) and (re.search(customer_overview._COMPARE, text) or re.search(role._TABLE, text))
+                and customer_overview.other_period(text, contacts)):
+            if any(re.search(topic, text) for topic in role._TOPICS[1:]) or re.search(r"\b(profit|margin|prices?)\b", text):
+                return None
+            return report
     return next((rid for words, rid in _OWN_WORDS
                  if text == words or len(words.split()) > 2 and not re.search(_NOT_OWN, text) and re.search(rf"(?<!\w){re.escape(words)}(?! attention)(?!\w)", text)), None)
 
@@ -315,6 +333,7 @@ def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
     if rid == own_words(question, keywords):
         return True
+    question, keywords = postings.without_search(question), postings.without_search(keywords)
     if rid != today.ID and question and today.matches(question, ""):
         return False            # the AI's keywords name one topic, the person asked for all of them
     if rid != month_close.ID and question and month_close.matches(question, ""):
@@ -322,6 +341,8 @@ def matches(rid, question, keywords):
     if rid != item_overview.ID and question and item_overview.matches(question, ""):
         return False            # the same: everything about one item names its stock, orders and prices
     if rid != customer_overview.ID and question and customer_overview.matches(question, ""):
+        return False
+    if rid == GROSS_PROFIT and object_result.matches(question, keywords):
         return False
     if rid in (purchase_rises.ID, GROSS_PROFIT, PRICES) and new_sales_prices.matches(question, keywords):
         return False            # "new prices with a margin of 30 %" asks for prices
@@ -559,6 +580,7 @@ class _Reader(records._PageReads):
 
     pages = 0
     check_company_access = False
+    denied_registers = frozenset()
     # For an answer made of several ready answers (today.py): the replies that its parts share, no extras that take long,
     # and what a part says about itself: a read without the right, what it could not read, what it cut.
     # unsure: all was read, but this was not compared (a sentence in the person's language). Only the month close check looks at it.
@@ -584,9 +606,11 @@ class _Reader(records._PageReads):
         self.last_status = None
         reply = super().rest_get(path, **params)
         self.last_status = reply.status
-        self.denied |= reply.status in (401, 403)
-        if self.check_company_access and reply.status in (401, 403) and b"no access to company" in reply.body.lower():
-            raise erp.CompanyAccessError(self.session.company)
+        if reply.status in (401, 403):
+            self.denied = True
+            self.denied_registers |= {path[1:]}
+            if self.check_company_access and b"no access to company" in reply.body.lower():
+                raise erp.CompanyAccessError(self.session.company)
         echo = erp.data_attrs(reply.body)
         body = reply.body.strip()
         root = erp._ROOT_DATA.match(body)
@@ -1057,6 +1081,10 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 module = _CLOSE[rid]
                 options = {"filtered": True} if rid == postings.ID and where else {}
                 header = module.headings(language, spec, **options)
+                if rid == object_result.ID:
+                    if sums:
+                        raise reports.SpecError(say(language, "cmp.object.overlap"))
+                    options.update(report_offered=report_offered, where=where)
                 if rid == contracts_due.ID:
                     contracts_due.check_sums(sums, language)
                 if rid == postings.ID:
@@ -1070,21 +1098,24 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                     header = module.headings(language, single)
                     select, where, sums, group_by = resolve_columns(rid, single, language, select, where, sums, group_by)
             rows = [dict(zip(header, row)) for row in values]
-            if rid == postings.ID and postings.who(spec):
-                person = header[-1]
-                filters = where or {}
-                needed = person in filters or person in (group_by if isinstance(group_by, tuple) else (group_by,))
-                if needed or not select or person in select:
-                    other = {k: v for k, v in filters.items() if k != person}
-                    all_rows = full_table or needed
-                    failure = postings.signs(reader, rows, header, notes, language, hr_gate, other,
-                                             len(rows) if all_rows else max_rows, all_rows, required=needed)
-                    if failure:
-                        return failure
+            if rid == postings.ID:
+                failure = postings.signs(reader, rows, header, notes, language, hr_gate, spec,
+                                         where, group_by, select, max_rows, full_table)
+                if failure:
+                    return failure
             match = _exact(rows, where, code_fields=(header[1],)) if rid == CARD_GAPS else None
-            if rid == customer_overview.ID:
+            if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID):
                 match = _exact(rows, where, code_fields=(header[0],))
+            if rid in (customer_overview.ID, supplier_overview.ID):
                 selected = [] if reader.unread_cards else [r for r in rows if match(r)]
+                # An unread filter value matters only if all known conditions match.
+                for row in rows:
+                    missing = {header[i] for i in reader.unread_fields.get(row[header[0]], ())}
+                    if missing.intersection(where or {}):
+                        known = {k: v for k, v in where.items() if k not in missing}
+                        if _exact(rows, known, code_fields=(header[0],))(row):
+                            selected = []
+                            break
                 amounts = [header[i] for i in (2, 3, 5, 6, 8)]
                 sums = [name for name in sums or amounts if name in amounts and selected and all(r[name] != "" for r in selected)]
             if rid == quotations.FOLLOW and header[5] in (sums or []):
@@ -1093,11 +1124,18 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                     raise reports.SpecError(say(language, "cmp.wait.no_sum"))
             answer = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows,
                                          prepared_where=match)
+            if rid == postings.ID and spec.get("text"):
+                postings.excerpts(answer, language, spec, group_by)
             if not full_table and "budget_note" in reports.fit_budget(answer):
                 notes.append(answer.pop("budget_note"))
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
-            if rid == customer_overview.ID and reader.unread:
+            if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID) and reader.unread:
                 answer.update(not_read=reader.unread, partial=True)
+            if rid == object_result.ID and reader.report_calls and not full_table and not group_by:
+                shown = [r[header[0]] for r in rows if match(r)][:len(answer["rows"])]
+                calls = [call for code, call in reader.report_calls if code in shown]
+                if calls:
+                    answer["next"] = dict(tool="run_report", calls=calls)
             if (orders := getattr(reader, "purchase_orders", None)) and not full_table:
                 if where or group_by or answer["truncated"]:        # no order for a row that is not shown
                     suppliers = ", ".join(dict.fromkeys(o["fields"]["VECode"] for call in orders["calls"] for o in call.get("records", [call])))

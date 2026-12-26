@@ -28,7 +28,7 @@ _CLASS = "Code Comment Asset1Acc Depr1Acc Cost1Acc"
 _ASSETS = r"\b(fixed|tangible|capital|non-?current) assets?\b|\basset (register|cards?|values?)\b|\bpõhivar(a|ad|ade|asid|u|al|adel)\b|\bpõhivahendi\w*"
 _DEPRECIATION = r"\b(un)?depreciat\w+|\bamorti[sz]\w+|\bkulumi?(kanne|kannet|kanded|kandeid|t|d)?\b"
 _BOOKED = (r"\b(un)?(booked|posted|entered|recorded)\b|\bpost\b|\bamortisatsioonikan\w+|\b(missing|forg[eo]t\w*|without|no|not|done|made|created|run|complete|up to date|check\w*)\b|"
-           r"\b(kantud|kandmata|kanne|kanded|kandeid|tehtud|tegemata|puudu\w*|arvestatud|arvestamata|koostatud|koostamata|unus\w*|ilma|pole|korras|kontroll\w*)\b")
+           r"\b(pearaamatus|raamatupidamises|kantud|kandmata|kanne|kanded|kandeid|tehtud|tegemata|puudu\w*|arvestatud|arvestamata|koostatud|koostamata|unus\w*|ilma|pole|korras|kontroll\w*)\b")
 _MATCH = (r"\b(match\w*|agree\w*|reconcil\w*|tally|tallies|differ\w*|equal\w*|same|correct|right|check\w*|against|"
           r"klapi\w*|klapp\w*|ühti\w*|erine\w*|vahe|võrdu\w*|võrdle\w*|sama|korras|õige\w*|kontroll\w*)\b")
 _LEDGER = (r"\b((general |nominal )?ledger|accounts?|balance sheet|bookkeeping|accounting|"

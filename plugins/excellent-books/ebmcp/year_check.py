@@ -132,7 +132,13 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
         return
     if first:       # one page is enough: the caller sees by the count that there is more
         reply = reader.rest_get("/" + reg, sort=names[0], range=period, fields=",".join(names), limit=first, timeout=first_timeout)
-        return records.list_records(reply.body, reg) if reader.remaining() > 0 else None
+        if reader.remaining() <= 0:
+            return
+        if lines:
+            if reply.body.count(b"</row>") > cmp.LINE_LIMIT:
+                return
+            return list(records.iter_record_lines(reply.body, reg, header_only=set(fields.split())))
+        return records.list_records(reply.body, reg)
     if codes is not None:
         rows = cmp._cards(reader, reg, names, codes, language, filters=filters)
         return rows if isinstance(rows, list) else None

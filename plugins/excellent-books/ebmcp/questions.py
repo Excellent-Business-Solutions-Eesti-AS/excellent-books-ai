@@ -11,7 +11,7 @@ NAMES = {"en": "English", "et": "Eesti", "fi": "Suomi", "lv": "Latviešu", "lt":
 # Group -> its questions. The ready answer that must come first in find_report, or None for a record or product help.
 GROUPS = {
     "month": {"today": "today", "month": "month-overview", "sales": "sales-by-month", "sales_customers": "sales-by-month",
-              "profit": "gross-profit-by-month", "profit_change": "profit-change", "suppliers": "purchases-by-month"},
+              "profit": "gross-profit-by-month", "profit_change": "profit-change", "object_result": "object-result", "suppliers": "purchases-by-month"},
     "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "compare": "customer-overview", "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
     "stock": {"deliver": "deliver-today", "to_invoice": "orders-to-invoice", "order": "order-status", "late": "order-status", "free": "item-stock", "item": "item-overview",
@@ -20,7 +20,7 @@ GROUPS = {
               "settings": "stock-settings", "counters": "order-counters",
               "serial": "serial-number", "expiring": "batches-expiring",
               "below_cost": "prices-below-cost"},
-    "purchases": {"arrive": "goods-on-the-way", "arrive_order": "goods-on-the-way",
+    "purchases": {"compare_suppliers": "supplier-overview", "arrive": "goods-on-the-way", "arrive_order": "goods-on-the-way",
                   "bills": "purchase-invoices-to-confirm",
                   "pay": "what-to-pay", "einvoices": "e-invoices-not-entered",
                   "payments": "invoices-on-unconfirmed-payments", "enough": "money-ahead",
@@ -52,6 +52,7 @@ TEXTS = {
         "Which customers bought less than last year?", "Millised kliendid ostsid vähem kui eelmisel aastal?"),
     "ask.profit": (
         "What is our gross profit this year by item group?", "Milline on meie selle aasta müügikate artikliklasside kaupa?"),
+    "ask.object_result": ("How did department KONTOR do in November?", "Kuidas läks osakonnal KONTOR novembris?"),
     "ask.profit_change": ("Why is the profit smaller than last year?", "Miks on kasum väiksem kui eelmisel aastal?"),
     "ask.suppliers": (
         "How much did we buy from each supplier this year?", "Kui palju me sel aastal igalt tarnijalt ostsime?"),
@@ -64,6 +65,8 @@ TEXTS = {
     "ask.customer": (
         "Give me an overview of customer 1010: debt, latest invoices and orders.",
         "Anna ülevaade kliendist 1010: võlg, viimased arved ja tellimused."),
+    "ask.compare_suppliers": ("Compare suppliers 50 and 60. Show our purchases, what we owe them and open purchase orders.",
+                              "Võrdle tarnijaid 50 ja 60. Näita meie oste, võlga neile ja avatud ostutellimusi."),
     "ask.compare": (
         "Compare customers 1010 and 1020: sales, debt and open orders.", "Võrdle kliente 1010 ja 1020: müük, võlg ja avatud tellimused."),
     "ask.not_invoiced": (

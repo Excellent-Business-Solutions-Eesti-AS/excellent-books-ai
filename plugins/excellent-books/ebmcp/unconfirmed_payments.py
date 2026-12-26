@@ -32,7 +32,7 @@ def matches(question, keywords):
     if re.search(r"ei tohi .*meeldetuletus|who(m)? (should|must) (i|we) not (remind|send reminders)", text):
         return True
     return bool(re.search(KEYWORDS, text) and re.search(_PENDING, text) and
-                (re.search(r"\b(invoices?|debtors?|reminder|(?:ostu|müügi)?arve|meeldetuletus)", text)
+                (re.search(r"\b(invoices?|bills?\b|debtors?|reminder|(?:ostu|müügi)?arve|meeldetuletus)", text)
                  or suppliers(question, keywords) and re.search(r"\b(ordered|tellitud)", text)))
 
 

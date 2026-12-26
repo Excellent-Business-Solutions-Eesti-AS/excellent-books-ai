@@ -96,20 +96,20 @@ RULES:
 - Empty report? Check settings and pitfalls, never "there is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: what needs me today; month results; why profit changed; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
+find_report first for: what needs me today; month results; why profit changed; object result; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
 month close, VAT check, late entries; postings: account, text, amount; e-invoices to enter; confirm purchase invoices; confirm goods receipts; prices: below cost, rises, new;
-orders: status, to invoice, deliver; incoming goods; item in full; item table; customer table; stock: free, unsold,
+orders: status, to invoice, deliver; incoming goods; item table; customer table; supplier table; stock: free, unsold,
 to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
 contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
 Unknown field: describe_register.
 
 One call at a time to Books.
-- find_report(question): English keywords for other languages; never guess a report id. Use its `run` card.
-- run_report(id, spec): `language`, `periods`. Use printed headings for `where`, `sum`, `group_by`.
-@@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. Many codes: where={key: [up to 100]}. Open receivables
+- find_report(question): English keywords if non-English; never guess a report id. Use its `run` card.
+- run_report(id, spec): `language`, `periods`. Printed headings for `where`, `sum`, `group_by`.
+@@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. Codes: where={key: [up to 100]}. Open receivables
   ARVc, payables APVc; RVal is OUTSTANDING, never turnover.
-- show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related: links=true.
+- show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). links=true.
   File: download="pdf" or attachment name. Relay `printed`.
 Excel: download="excel" in run_report/find_records; give link/path.
 """
@@ -1646,10 +1646,10 @@ async def product_help(question: Annotated[str, Field(description=(
 
 @_desktop_read
 async def find_report(question: Annotated[str, Field(description=(
-                          "The person's report question in their own words."))],
+                          "The person's own question or a report id from more."))],
                       keywords: str = "", module: str = "", limit: int = 5,
                       company: str | int | None = None) -> dict:
-    """Search the Excellent Books report catalogue and return matching entries with call and run cards.
+    """Find Excellent Books reports with run cards. For close results, `more` lists other runnable reports as id: title.
 
     One report answers each of these, so search here before reading registers: what needs the person today (a morning
     overview); how a month went for the owner; why the profit is bigger or smaller than before; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
@@ -1658,6 +1658,7 @@ async def find_report(question: Annotated[str, Field(description=(
     or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
     Deficiency List are right; prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
     not invoiced; which delivered orders are not invoiced, with the invoices ready to plan; a table of up to 25 customers with sales, open invoices and orders;
+    a table of up to 25 suppliers with purchases, unpaid bills and open purchase orders; object result;
     where an order is stuck, a customer's open or late
     orders; which orders can be delivered today, with the deliveries ready to plan; everything about one item, or a table of up to 25 items with stock, sales, margin and prices; how much of an item is free to sell; goods that left stock twice
     or not at all; what is late or on the way from suppliers and when goods for a sales order arrive; where a serial or
@@ -1685,7 +1686,9 @@ async def find_report(question: Annotated[str, Field(description=(
             return {"error": "invalid_arguments", "why": f"The {name} must be 300 characters or fewer."}
     if not 1 <= limit <= 20:
         return {"error": "invalid_arguments", "why": "The limit must be from 1 to 20."}
-    if questions.asked(question, keywords):
+    scope = comparisons.postings.without_search(question)
+    terms = comparisons.postings.without_search(keywords)
+    if questions.asked(scope, terms):
         return questions.answer()
     selected, connection, refused = await asyncio.to_thread(_company_choice, company)
     if refused:
@@ -1695,7 +1698,21 @@ async def find_report(question: Annotated[str, Field(description=(
         return refused
     if catalogue is None:
         catalogue = remote_catalog.Catalogue("local", {}, {}, "local")
-    ranked = await asyncio.to_thread(report_search.rank, catalogue, question, module, keywords)
+    related = comparisons.object_result.related_report(scope, terms)
+    if related and (not module or module.casefold().removeprefix("mod") == related[0].casefold()):
+        module, terms = related
+    elif not comparisons.postings.matches(scope, terms):
+        scope, terms = question, keywords
+    ranked = await asyncio.to_thread(report_search.rank, catalogue, scope, module, terms)
+    quantities = "NL/tag-object-quantity-results"
+    named = {quantities.casefold(), *(re.sub(r"\W+", " ", t.casefold()) for t in (catalogue.reports.get(quantities) or {}).get("title", {}).values())}
+    if comparisons.object_result.ID in ranked[1] and not {question.strip().casefold(), re.sub(r"\W+", " ", question.casefold()).strip()} & named:
+        # Quantity results include balance sheet accounts. Profit change covers the whole company.
+        scored, eligible = ranked
+        eligible.pop(quantities, None)
+        eligible.pop(comparisons.profit_change.ID, None)
+        for order in (scored, scored.original):
+            order[:] = [hit for hit in order if hit[0]["id"] in eligible]
     if refused and not ranked[0]:
         return refused
     call_company = selected if company is not None else None
@@ -1731,8 +1748,8 @@ async def _find_report_matches(catalogue, ranked, question, module, limit, keywo
                                                  else refusal(doc)), register_reason, company=call_company)
 
     scored, eligible = ranked
-    candidates = {row["id"] for row, _, _ in scored}
-    candidates.update(row.get("replaced_by") for row, _, _ in scored if row.get("replaced_by") in eligible)
+    candidates = {rid for order in (scored, scored.original) for row, _, _ in order
+                  for rid in (row["id"], row.get("replaced_by")) if rid in eligible}
     needs_books = await asyncio.to_thread(
         lambda: any(rid in catalogue.reports and not report_reason(catalogue.reports[rid])
                     for rid in candidates))
@@ -2225,13 +2242,14 @@ async def run_report(id: Annotated[str, Field(description=(
         result = await _table_read(
             read_answer, download, select, {"Where": where, "Group by": group_by}, doc=doc, report_language=language,
             company=company, expected_connection=connection, discover=False, hosted_read_seconds=comparisons.SECONDS)
-        if "next" in result:            # a register that cannot be written takes only its own calls away
+        if "next" in result and result["next"].get("tool") != "run_report":
             ready = result["next"]["calls"]
             closed = {reg for reg in {call.get("register", "PUVc") for call in ready} if await asyncio.to_thread(_no_plan, {reg})}
             result["next"]["calls"] = [call for call in ready if call.get("register", "PUVc") not in closed]
             if closed and not result["next"]["calls"] or not ready and await asyncio.to_thread(_no_plan, set()):
                 del result["next"]
-            for call in ready if company else ():
+        if company and "next" in result:
+            for call in result["next"]["calls"]:
                 call["company"] = company
         return result
 

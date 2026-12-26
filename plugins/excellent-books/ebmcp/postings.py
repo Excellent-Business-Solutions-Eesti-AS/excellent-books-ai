@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from functools import partial
 
-from . import control, dates, erp, records, remote_catalog, reports, vat_check
+from . import control, dates, documents, erp, records, remote_catalog, reports, vat_check
 from .comparison_texts import amount_text, say
 from .ledger_check import _cell, _printed
 
@@ -17,25 +17,40 @@ _FIELDS = {"account": "accounts", "text": "text", "amount": "amount", "who": "wh
            "from": "start", "until": "end", "sStartDate": "start", "sEndDate": "end"}
 _MONTHS = ("january jaanuar", "february veebruar", "march märts", "april aprill", "may mai", "june juuni",
            "july juuli", "august", "september septembr", "october oktoobr", "november novembr", "december detsembr")
-_ENTRY = r"\b(postings?|posted|entries|entry|transactions?|kanded|kandeid|kanne|kande|kirjendas|konteeris)\b"
+_ENTRY = r"\b(postings?|posted|entries|entry|transactions?|kanded|kandeid|kanne|kande|kannete(ga|st|le|l)?|kandega|kirjendas|konteeris)\b"
 _CODE = r"(?:\d[\w-]*|(?-i:[A-Z][A-Z0-9_-]+))"
 _ACCOUNT = rf"\b(?:accounts?(?: statement for)?|konto(?:le|l)?)\s+(?:no\.? )?({_CODE}(?::{_CODE}|(?:,\s*{_CODE})*))"
-_TEXT = r'\b(?:text|description|selgituses|tekstis|tekstiga)\s+(?:on |contains |is )?["“„\x27]?(.+?)(?:["”\x27]| in | on account |[?.!]*$)'
+_TEXT = (r'\b(?:text|description|selgituses|tekstis|tekstiga|'
+         r'(?:postings?|entries|kanded|for|with|containing|contains|kus)(?=\s+["“„‘\x27]))\s+(?:on |contains |is )?')
 _GROUPED = r"\d{1,3}(?:,\d{3})+\.\d+|\d{1,3}(?:\.\d{3})+,\d+"
 _AMOUNT = rf"\b(?:amount(?: of)?|summaga|entry of|posting of|transaction of)\s+(-?(?:{_GROUPED}|\d+(?: \d{{3}})*(?:[.,]\d+)?))"
 _DAY = r"\d{1,4}(\D)\d{1,2}\1\d{1,4}"
 _PERSON = r"\b(who|by whom|posted by|kes|kelle|koostaja)\b"
 
 
+def _search(question):
+    """A quoted phrase can itself contain a period, account or another report's name."""
+    for opening, closing in (('"', '"'), ("“", "”"), ("„", "“"), ("'", "'"), ("‘", "’")):
+        if found := re.search(_TEXT + opening + "(.+?)" + closing, question, re.I):
+            return found
+    return re.search(_TEXT + r"(.+?)(?: in | on account |[?.!]*$)", question, re.I)
+
+
+def without_search(question):
+    """Keep the request around the posting text for report selection."""
+    if question and (searched := _search(question)) and re.search(_ENTRY, question[:searched.start(1)], re.I):
+        return question[:searched.start(1)] + "…" + question[searched.end(1):]
+    return question
+
+
 def matches(question, keywords):
     q = (question or keywords or "").casefold()
-    searched = re.search(_TEXT, q)
-    around = q[:searched.start(1)] + q[searched.end(1):] if searched else q
+    around = without_search(q)
     if re.search(r"\b(payroll|salary|payslip|palga|töötasu|(?:purchase|sales) invoices?\b|"
                  r"ostuarve|hankearve|müügiarve|budget|eelarve|object|objekt|project|projekt|tags?\b|"
                  r"without\b|kanneteta\b|no (?:ledger )?(?:transactions?|postings?|entry|entries)\b)", around):
         return False
-    if re.search(_ENTRY, q) and re.search(_TEXT, q):
+    if re.search(_ENTRY, around) and re.search(_TEXT, around):
         return True
     if re.search(r"\b(customer|client|supplier|vendor|bank|trial balance|late|accrual|unconfirmed|vat|"
                  r"klien|tarnija|panga|saldoandmik|hilin|viit|kinnitamata|käibemaks)", q):
@@ -49,11 +64,11 @@ def matches(question, keywords):
 
 def example(question, today):
     spec = {}
-    if account := re.search(_ACCOUNT, question, re.I):
-        spec["account"] = account[1]
-    if text := re.search(_TEXT, question, re.I):
+    if text := _search(question):
         spec["text"] = text[1].strip()
         question = question[:text.start(1)] + question[text.end(1):]
+    if account := re.search(_ACCOUNT, question, re.I):
+        spec["account"] = account[1]
     if amount := re.search(_AMOUNT, question, re.I):
         spec["amount"] = format(_cell(amount[1]), "f")
     if re.search(_PERSON, question, re.I):
@@ -92,7 +107,7 @@ def entry(make, rid):
                     label=" / ".join(_text(lang, v) for lang in ("en", "et"))) for k, v in _FIELDS.items()}
     doc = make(rid, "modNL", *(_text(lang, k) for k in ("title", "question") for lang in ("en", "et")), _ENTRY, spec)
     doc["verified"]["spec"] = {"account": "4010"}
-    doc["run_hint"] = ("Give account, text or amount. Use 4000:4999 or up to 10 accounts. Text matches part of a posting. "
+    doc["run_hint"] = ("Give account, text or amount. Use 4000:4999 or up to 10 accounts. Text searches postings and transaction comments. "
                        "Amount matches either side exactly. Default period is year to date. Set who=true only to see who posted. "
                        "If the dates shown span more than 5,000 transactions, ask for a shorter period.")
     return doc
@@ -158,6 +173,8 @@ def headings(language, spec, *, filtered=False):
     columns = ["account", "name", "transaction", "date", "text", "debit", "credit"]
     if not filtered and _balance(spec):
         columns.append("balance")
+    if str(spec.get("text") or "").strip():
+        columns.extend(("source", "header"))
     if who(spec):
         columns.append("who")
     return [_text(language, k) for k in columns]
@@ -239,50 +256,185 @@ def _totals(reader, hr_gate, text, start, end, amount):
     return notes
 
 
-def signs(reader, rows, header, notes, language, hr_gate, where, limit, full_table, required):
-    """Report prefixes depend on the answer language. Match the number and posting details."""
-    match = reports._prepare_where(where)
-    shown = [r for r in rows if match(r)][:limit]
-    if not full_table:
-        shown = reports.fit_budget({"rows": shown})["rows"]
+def _excerpt(comment, query, position=None):
+    """Keep the match visible even near the end of a long transaction comment."""
+    if len(comment) <= 96:
+        return comment
+    if position is None:
+        position = comment.casefold().find(query)
+    start = max(0, min(position - 24, len(comment) - 96))
+    return ("…" if start else "") + comment[start:start + 96] + ("…" if start + 96 < len(comment) else "")
+
+
+def excerpts(answer, language, spec, group_by):
+    """Keep the original comments through filtering and grouping."""
+    column = _text(language, "header")
+    query = str(spec.get("text") or "").strip().casefold()
+    for row in answer["rows"]:
+        if row.get(column):
+            row[column] = _excerpt(row[column], query)
+    for name, key in zip(group_by if isinstance(group_by, tuple) else (group_by,), ("key", "key2")):
+        if name == column:
+            labels = {}
+            for group in answer["groups"]:
+                comment = group[key]
+                label = _excerpt(comment, query)
+                if labels.setdefault(label, comment) != comment:
+                    # The excerpts coincide. Show the part where the comments differ.
+                    other = labels[label]
+                    pos = next((i for i, (a, b) in enumerate(zip(comment, other)) if a != b), len(other))
+                    label = _excerpt(comment, query, pos)
+                group[key] = label
+
+
+_ASKED = 20                 # printed numbers that Books may be asked about in one answer
+
+
+def _printed_from(printed, name, comments, headers):
+    """Books prints the first 20 characters of the posting's text, of the transaction's comment or the account name."""
+    return not printed or not any((*comments, *headers)) or any(_begins(own, printed) for own in (name, *comments, *headers))
+
+
+def _begins(own, printed):
+    return " ".join(own.casefold().split()).startswith(" ".join(printed.casefold().split()))
+
+
+def _identities(reader, numbers):
+    """Only Books can translate the company's printed prefixes and fiscal years to IntYc."""
+    resolved = {}
+    for number in dict.fromkeys(numbers):
+        if reader.remaining() <= 0:
+            break
+        if "." not in number:
+            continue
+        try:
+            identity = documents._printed_transaction(reader.session, number, reader.remaining())
+        except (erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
+            raise
+        except (OSError, erp.ErpError, erp.HTTPException):
+            continue
+        if isinstance(identity, list):
+            resolved[number] = tuple(identity)
+    return resolved
+
+
+def signs(reader, rows, header, notes, language, hr_gate, spec, where, group_by, select, limit, full_table):
+    """Match the transaction first, then the account and both sides of the posting."""
+    text = partial(_text, language)
+    query = str(spec.get("text") or "").strip().casefold()
+    person, description = text("who"), text("text")
+    details = {description}
+    if query:
+        details.update((text("source"), text("header")))
+    required = set(where or {}) | set(group_by if isinstance(group_by, tuple) else (group_by,))
+    need_text = required & details
+    need_sign = person in required
+    show_sign = who(spec) and (need_sign or not select or person in select)
+    if not (query or need_text or show_sign or who(spec) and description in (select or [])):
+        return
+    match = reports._prepare_where({k: v for k, v in (where or {}).items() if k not in details and k != person})
+    shown = [r for r in rows if match(r)]
+    if not (full_table or need_text or need_sign):
+        shown = shown[:limit]
+        preview = [{k: r.get(k) for k in select} for r in shown] if select else shown
+        shown = shown[:len(reports.fit_budget({"rows": preview})["rows"])]
     if not shown:
         return
+
+    def unavailable(*, over=False, status=None):
+        reasons = [text("shortened")]
+        if show_sign:
+            reasons.append(text("shorter"))
+        if need_text or need_sign:
+            if over:
+                reasons.append(say(language, "cmp.late.transactions", most=5000))
+            else:
+                source = f"TRVc (HTTP {status})" if status and status != 200 else "TRVc"
+                reasons.append(say(language, "cmp.asset.unread", names=source))
+            return {"id": ID, "error": "access_denied" if status == 403 else "report_error", "why": " ".join(reasons)}
+        notes.extend(reasons)
+
     try:
         days = [dates.to_wire("TransDate", r[header[3]], lambda: dates.erp_format(reader.session),
                               date_only=True) for r in shown]
     except ValueError:
-        notes.append(_text(language, "signs"))
-        if required:
-            return {"id": ID, "error": "report_error", "why": notes[-1]}
-        return
+        return unavailable()
     transactions = _read(reader, hr_gate, "TRVc", "TransDate", f"{min(days)}:{max(days)}",
-                         "IntYc,Number,TransDate,Sign,AccNumber,DebVal,CredVal", 5001,
+                         "IntYc,Number,TransDate,Sign,AccNumber,DebVal,CredVal,Comment", 5001,
                          parse=erp.records_with_lines)
     if transactions is None or len(transactions) > 5000:
-        if required:
-            if transactions is not None:
-                why = say(language, "cmp.late.transactions", most=5000) + " " + _text(language, "shorter")
-                return {"id": ID, "error": "report_error", "why": why}
-            status = getattr(reader, "last_status", None)
-            source = f"TRVc (HTTP {status})" if status and status != 200 else "TRVc"
-            why = _text(language, "signs") + " " + say(language, "cmp.asset.unread", names=source)
-            return {"id": ID, "error": "access_denied" if status == 403 else "report_error", "why": why}
-        notes.append(_text(language, "shorter"))
-        return
+        return unavailable(over=transactions is not None, status=getattr(reader, "last_status", None))
 
-    found = {}
+    # The printed prefix depends on the language of the answer: match the number, the date and the posting.
+    keys = [(row[header[2]].rsplit(".", 1)[-1], day, row[header[0]], _cell(row[header[5]]), _cell(row[header[6]]))
+            for row, day in zip(shown, days)]
+    candidates = {key: {} for key in keys}
     for head, lines in transactions:
         for line in lines.values():
-            key = (head.get("Number"), head.get("TransDate"), line.get("AccNumber"),
-                   _cell(line.get("DebVal", "")), _cell(line.get("CredVal", "")))
-            found.setdefault(key, set()).add(head.get("Sign", ""))
-    for row, day in zip(shown, days):
-        key = (row[header[2]].rsplit(".", 1)[-1], day, row[header[0]], _cell(row[header[5]]), _cell(row[header[6]]))
-        codes = found.get(key, ())
-        if len(codes) == 1:
-            row[header[-1]] = next(iter(codes))
-    if any(not row[header[-1]] for row in shown):
-        notes.append(_text(language, "signs"))
+            try:
+                key = (head.get("Number"), head.get("TransDate"), line.get("AccNumber"),
+                       _cell(line.get("DebVal", "")), _cell(line.get("CredVal", "")))
+            except (ValueError, InvalidOperation):
+                continue
+            if key not in candidates:
+                continue
+            signs, comments, headers = candidates[key].setdefault((head.get("IntYc"), head.get("Number")), (set(), set(), set()))
+            signs.add(head.get("Sign", ""))
+            comments.add(line.get("Comment", ""))
+            headers.add(head.get("Comment", ""))
+    # A transaction the person may not see can share its number with another: the printed text tells them apart.
+    fitting = {id(row): {identity: own for identity, own in candidates[key].items() if _printed_from(row[description], row[header[1]], *own[1:])}
+               for row, key in zip(shown, keys)}
+    # Two transactions fit only rarely (a sale and a purchase with one number, day and sum). Only then ask Books: one call for each number.
+    asked = _identities(reader, list(dict.fromkeys(row[header[2]] for row in shown if len(fitting[id(row)]) > 1))[:_ASKED])
+    found = []
+    for row, key in zip(shown, keys):
+        fits = fitting[id(row)]
+        if not fits and len(candidates[key]) == 1:
+            # Books makes up the text of some payments. Number, day, account and sums are enough for the person, not for a text.
+            found.append((next(iter(candidates[key].values()))[0], set(), set()))
+            continue
+        named = asked.get(row[header[2]])       # Books can name a transaction that was not read
+        own = [fits[named]] if named in fits else [] if named else fits.values()
+        signs, comments, headers = tuple(set().union(*parts) for parts in zip(*own)) or (set(), set(), set())
+        # Two equal lines of one transaction: the printed text tells them apart.
+        printed = {c for c in comments if c and _begins(c, row[description])}
+        found.append((signs, printed or comments, headers))
+
+    unresolved = set()
+    for row, (signs, comments, headers) in zip(shown, found):
+        if show_sign and len(signs) == 1:
+            row[person] = next(iter(signs))
+        line = next(iter(comments)) if len(comments) == 1 else None
+        comment = next(iter(headers)) if len(headers) == 1 else None
+        # The full version of what Books printed: often the transaction's comment, not the line's own text.
+        # A line that holds the searched word shows its own text.
+        full = line if query and line and query in line.casefold() else next(
+            (own for own in (line, comment, row[header[1]]) if own and _begins(own, row[description])), line)
+        if line is None and full != comment or not full and row[description]:
+            unresolved.add(description)
+        else:
+            row[description] = full
+        if query:
+            if comment is None:
+                unresolved.add(text("header"))
+            elif text("header") in required or query in comment.casefold():
+                row[text("header")] = comment
+            if comment is None or line is None:
+                unresolved.add(text("source"))
+                continue
+            on_line, on_header = query in line.casefold(), query in comment.casefold()
+            if on_line or on_header:
+                row[text("source")] = text("both" if on_line and on_header else "line" if on_line else "header")
+    if need_sign and any(not row[person] for row in shown):
+        return {"id": ID, "error": "report_error", "why": text("signs")}
+    reason = "unresolved" if any(not signs for signs, _, _ in found) else "shortened"
+    if unresolved & required:
+        return {"id": ID, "error": "report_error", "why": text(reason)}
+    if description in unresolved:
+        notes.append(text(reason))
+    elif show_sign and any(not row[person] for row in shown):
+        notes.append(text("signs"))
 
 
 def run(reader, spec, language, hr_gate, today, *, filtered=False, full_table=False):
@@ -346,6 +498,8 @@ def run(reader, spec, language, hr_gate, today, *, filtered=False, full_table=Fa
                 row = [code, name, number, day, description, _printed(dr or 0), _printed(cr or 0)]
                 if balance_column:
                     row.append(_printed(balance))
+                if query:
+                    row.extend((text("unknown"), ""))
                 if show_user:
                     row.append("")
                 values.append(row)

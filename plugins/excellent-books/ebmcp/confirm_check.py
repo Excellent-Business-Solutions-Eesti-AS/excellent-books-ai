@@ -21,8 +21,8 @@ _SETTINGS = ("Chronology ChronologyPerItem ChronologyOkOnly SetDelDateToCurrent 
              "requireLocation NoSerOnPU DelOrdQty MainStock")
 _HISTORY = "ArtCode TransDate Location FileName TransNr StockAffectf Invalid"
 
-_DOCUMENT = r"\b(deliver(y|ies)|goods receipts?|stock movements?|lähetus\w*|laosissetulek\w*|laoliikumi\w*)\b"
-_CONFIRM = r"\b(confirm|be confirmed|confirming|ok|approve|be approved|kinnita|kinnitada|kinnitu)\b"
+_DOCUMENT = r"\b(deliver(y|ies)|goods receipts?|stock movements?|saateleh\w*|lähetus\w*|laosissetulek\w*|laoliikumi\w*)\b"
+_CONFIRM = r"\b(confirm|be confirmed|confirming|ok|approve|be approved|kinnita|kinnitada|kinnitu|kinnitatuks)\b"
 _ASKS = (r"\b(why|can't|cannot|can not|unable|won't|not let|refuses?|(which|what|earliest) date)\b|"
          r"\b(miks|ei (saa|lase|luba)|(mis|millise) kuupäeva\w*|varaseim)\b")
 _MESSAGE = (r"later stock updating records|earliest date you can use on current record|hilisemad kaardid, mis muudavad ladu|"

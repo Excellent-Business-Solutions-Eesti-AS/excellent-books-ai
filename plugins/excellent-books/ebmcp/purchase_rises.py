@@ -33,7 +33,7 @@ _ROWS = "ArtCode Quant UPrice VATCode stp ovst"
 _BOUGHT = (r"(purchas(e|ing) (cost|price)s?|buying prices?|cost prices?|(supplier|vendor)s?('s?)? (\w+ )?prices?|prices? (of|from|by) (\w+ )?(suppliers?|vendors?)|prices? we pay|"
            r"(sisse)?ostuhin\w*|sisseostu hin\w*|tarnija\w* (\w+ )?hin[dn]\w*|hin[dn]\w* tarnija\w*)")
 _UP = (r"(up|ris(e|es|en|ing)|rose|increas\w*|higher|raised?|raising|hikes?|jump\w*|gr[eo]wn?|changed?|"
-       r"tõus\w*|tõst(is|sid|nud|etud|eti)|kasva\w*|suurene\w*|kalline\w*|kallimaks|kõrgemaks|kõrgemad?|muutu\w*)")
+       r"üles (läinud|läks|läksid|läheb|lähevad)|lä(ks|ksid|inud) üles|tõus\w*|tõst(is|sid|nud|etud|eti)|kasva\w*|suurene\w*|kalline\w*|kallimaks|kõrgemaks|kõrgemad?|muutu\w*)")
 _SALES = r"((sales?|selling) prices?|müügihin\w*)"
 _LOW = (r"(too low|not enough|below (the |our )?(new )?(purchase|buying) prices?|(need|have) to (go up|be raised|rise)|"
         r"liiga (madal\w*|väike\w*|väikse\w*)|liiga odav\w*|madalaks|alla (\w+ )?ostuhin\w*|(peaks|tuleks|vaja) (\w+ )?tõst\w*)")

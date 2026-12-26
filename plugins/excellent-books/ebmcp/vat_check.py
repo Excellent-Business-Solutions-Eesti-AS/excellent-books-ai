@@ -31,7 +31,7 @@ _FIELDS = {"IVVc": _HEAD + " CustCode Addr0 InclVAT Sum3 Sum4 TAX1Sum FrPrice", 
 _LINES = {"IVVc": "VATCode Sum stp ovst RvrsVATCode TaxTemplateCode", "VIVc": "VATCode Sum stp ovst TaxTemplateCode"}
 _LEDGER_LINES = "AccNumber VATCode DebVal CredVal stp ovst"
 
-_VAT = r"(vat|value added tax|käibemaks\w*|käibedeklaratsioon\w*|kmd)"
+_VAT = r"(vat|value added tax|käibemaks\w*|käibedeklaratsioon\w*|kmd|km[ -]?kood\w*)"
 _CHECK = (r"(check\w*|right|correct\w*|errors?|mistakes?|wrong|unusual|problems?|ready|before (i |we )?(fil\w+|submit\w*|send\w*)|in order|ok|okay|"
           r"kontrolli\w*|õige\w*|korras|vead|vigu|vigane|viga|valesti|vale\w*|ebatavali\w*|enne (\w+ ){0,3}(esita\w*|saatmi\w*))")
 _ASKED = rf"\b{_VAT}\b.*\b{_CHECK}\b|\b{_CHECK}\b.*\b{_VAT}\b"

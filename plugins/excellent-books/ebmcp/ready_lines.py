@@ -87,18 +87,19 @@ def _tell(seen, now, text, key=None):
     return text
 
 
-def _in_a_row(seen, source, field, values, now):
-    """The codes, when this is the third read in a row of the same source for one code each."""
+def _in_a_row(seen, source, field, values, now, period=None):
+    """Consecutive single-code reads of the same source."""
     if not field or len(values) != 1:
         seen.pop("row", None)
         return []
     previous, codes = seen.get("row", (None, {}))
-    codes = {code: at for code, at in codes.items() if now - at < SECONDS} if previous == (source, field) else {}
+    codes = {code: at for code, at in codes.items() if now - at < SECONDS} if previous == (source, field, period) else {}
     codes[values[0]] = now
     if len(codes) > item_overview.MOST:
         del codes[next(iter(codes))]
-    seen["row"] = (source, field), codes
-    return list(codes) if len(codes) >= _IN_A_ROW else []
+    seen["row"] = (source, field, period), codes
+    threshold = 2 if field == "VECode" and source in ("APVc", "VIVc", "POVc") else _IN_A_ROW
+    return list(codes) if len(codes) >= threshold else []
 
 
 def _line(seen, register, fields, now):
@@ -175,11 +176,12 @@ def after_records(session, register, sort, span, match, where, group_by, sums, n
     fields = _filters(sort or "", span, match, where, group_by)
     field, values = next(iter(fields.items())) if len(fields) == 1 else ("", [])
     # Contact names only need an equality check for pairs. Never keep them in the session.
-    names = {k for k in fields if k.casefold() == "custname" or (register.casefold() == "cuvc" and k.casefold() == "name")}
+    names = {k for k in fields if k.casefold() in ("custname", "vename") or (register.casefold() == "cuvc" and k.casefold() == "name")}
     if names:
         fields = {k: list(map(hash, v)) if k in names else v for k, v in fields.items()}
         field = ""
-    codes = _in_a_row(seen, register, "" if field in _MARKS or field == _PAST else field, values, now)
+    period = (sort, span) if span and sort and sort.endswith("Date") else None
+    codes = _in_a_row(seen, register, "" if field in _MARKS or field == _PAST else field, values, now, period)
     if register == "TRVc" and reads > 1 and (call := posting_call(sort, span, where, match=match, group_by=group_by)):
         return _tell(seen, now, call)
     if line := _line(seen, register, fields, now):
@@ -189,14 +191,21 @@ def after_records(session, register, sort, span, match, where, group_by, sums, n
     if (register, field) in (("ItemStatusVc", "Code"), ("ItemHistVc", "ArtCode")):         # stock or sales of some items
         return _tell(seen, now, _ITEMS.replace("{items}", _spec(item=codes)))
     lead = "Several codes in one call, not one call for each: "
+    if not period and field == "VECode" and register in ("VIVc", "APVc", "POVc"):
+        hint = f"Purchases, unpaid purchase invoices and orders together: run_report {cmp.supplier_overview.ID} with spec={_spec(supplier=codes)}."
+        if not sums:
+            return _tell(seen, now, hint)
+        lead = hint + " For these sums: "
     if field == "CustCode" and register in ("IVVc", "ARVc", "ORVc"):
         hint = f"Sales, open invoices and orders together: run_report {customer_overview.ID} with spec={_spec(customer=codes)}."
         if not sums:
             return _tell(seen, now, hint)
         lead = hint + " For these sums: "
+    order = f"sort={json.dumps(sort)}, " if sort == field or period else ""
+    dates = f"range={json.dumps(span)}, " if period else ""
     return _tell(seen, now, lead + "find_records with "
-                            f"register={json.dumps(register)}, {f'sort={json.dumps(sort)}, ' if sort == field else ''}where={_spec(**{field: codes})}"
-                            + (f", sum={json.dumps(sums)}, group_by={json.dumps(field)}" if sums else "") + " and no range.",
+                            f"register={json.dumps(register)}, {order}{dates}where={_spec(**{field: codes})}"
+                            + (f", sum={json.dumps(sums)}, group_by={json.dumps(field)}" if sums else "") + ("." if period else " and no range."),
                  ("told", register))
 
 

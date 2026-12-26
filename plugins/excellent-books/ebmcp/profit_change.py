@@ -1,7 +1,7 @@
 """Why the profit changed: the income statement of two periods, account by account, and the sales that moved most.
 
 Design: docs/superpowers/specs/2026-12-26-1.0.92-design.md, part A. The figures are those of Books' own report Profit & Loss, one run for
-each period: only its settings say which accounts belong to the result. The accounts are added up here and compared with a line of that report.
+each period: only its settings say which accounts belong to the result. Check the accounts against the final line.
 """
 import re
 from collections import defaultdict
@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import partial
 
-from . import accruals, control, dates, erp, records, remote_catalog, reports, vat_check, year_check
+from . import accruals, control, dates, erp, page_texts, records, remote_catalog, reports, vat_check, year_check
 from .comparison_texts import amount_text, say
 from .ledger_check import _ZERO, _cell, _printed, _value
 from .year_check import _read, _show
@@ -111,35 +111,60 @@ def _named(first, last):
     return _show(first.isoformat()[:7]) if whole else f"{_show(first.isoformat())}–{_show(last.isoformat())}"
 
 
-def _statement(reader, first, last, hr_gate):
-    """({account: (name, figure as printed)}, [(line, figure)]) of the income statement, or None. No postings: both are empty."""
+class StatementLayoutError(ValueError):
+    """The statement cannot be read as account amounts followed by a final line."""
+
+
+def _denied(rid, language, source, detail=None):
+    why = f"{source}: {detail}" if detail else say(language, "cmp.today.denied", names=source)
+    return {"id": rid, "error": "access_denied", "why": why}
+
+
+def _statement(reader, first, last, hr_gate, *, obj=None):
+    """Return the accounts and final line, a refusal, or None on read failure."""
     doc = remote_catalog.report(_REPORT)
-    if not doc or hr_gate(doc=doc) or reports.gate(doc, reader.session) or reader.remaining() <= 0:
+    if not doc or reader.remaining() <= 0:
         return None
+    if refused := hr_gate(doc=doc) or reports.gate(doc, reader.session):
+        return refused if refused.get("error") == "access_denied" else None
     try:
-        got = reports.run(doc, reader.session, {**_CHOICES, "sStartDate": first.isoformat(), "sEndDate": last.isoformat()}, raw=True,
-                          timeout=min(60, reader.remaining()))
-    except (erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
+        spec = dict(_CHOICES, sStartDate=first.isoformat(), sEndDate=last.isoformat())
+        if obj is not None:
+            spec["ObjStr"] = obj
+        got = reports.run(doc, reader.session, spec, raw=True, timeout=min(60, reader.remaining()))
+    except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
         raise
     except (OSError, erp.HTTPException, erp.ErpError):
         return None
-    if "error" in got:
+    if got.get("error") == "access_denied":
+        return got
+    if "error" in got or "records" not in got:
         return None
-    accounts, lines, seen = {}, [], set()
+    accounts, final = {}, None
     for cells in (list(r.values()) for r in got.get("records", [])):
-        if len(cells) < 4 or not any(str(c).strip() for c in cells[2:4]):
+        if len(cells) < 4:
+            # Headings are short. A number in a short row can be a custom statement, never assume zero.
+            if (len(cells) == 3 and str(cells[2]).strip()
+                    or cells and re.fullmatch(r"(?=.*\d)[-+()\d.,\s]+", str(cells[-1]))):
+                raise StatementLayoutError
+            continue
+        if not any(str(c).strip() for c in cells[2:4]):
             continue                # the head of the report
         code, name = (str(c).strip() for c in cells[:2])
         try:
-            figures = [_cell(c) for c in cells[2:4]]
+            # Comparison 0 puts fiscal year-to-date in the second column. Only the period counts.
+            figure = _cell(cells[2])
         except InvalidOperation:    # a figure that cannot be read is not zero
-            return None
+            raise StatementLayoutError from None
         if not code:
-            lines.append((name, figures[0]))
-        elif (code, *figures) not in seen:          # an account can stand under two lines of the report
-            seen.add((code, *figures))
-            accounts[code] = name, accounts.get(code, ("", _ZERO))[1] + figures[0]
-    return accounts, lines
+            final = name, figure
+        else:
+            final = None  # A line above an account cannot be the final result.
+            if accounts.setdefault(code, (name, figure))[1] != figure:
+                raise StatementLayoutError
+    if accounts and not final:
+        raise StatementLayoutError
+    return accounts, final
 
 
 def _turned(reader, hr_gate):
@@ -156,12 +181,29 @@ def _turned(reader, hr_gate):
     return {kind for kind, tick in ticks if tick != "0"} if ticks else None
 
 
+def _effects(new, old, kinds, turned):
+    """Signed effect on profit, including accounts outside the income and cost classes."""
+    def effect(code, side):
+        return side[code][1] * (1 if kinds[code] in turned else -1) if code in side else _ZERO
+
+    return {code: (effect(code, new), effect(code, old)) for code in {*new, *old}}
+
+
+def _named_result(line):
+    """Only trust an explicit bottom line without a check against the account amounts."""
+    name = " ".join(line[0].casefold().split())
+    return name in {"aruandeaasta puhaskasum (kahjum)", "net profit", "net profit (loss)", "net loss"} or any(
+        name == say(lang, key).casefold() for lang in page_texts.LANGUAGES
+        for key in ("cmp.object.result", "cmp.result.row.result"))
+
+
 def _proof(now, before, totals):
-    """The last line of the income statement that shows these sums in both periods. A line can have the sign turned."""
-    earlier = dict(before)
-    for name, figure in reversed(now or [(name, _ZERO) for name, _ in before]):
-        if any((figure * sign, earlier.get(name, _ZERO) * sign) == totals for sign in (1, -1)):
-            return name
+    """Both final lines must agree with the signed accounts, possibly with both signs reversed."""
+    names = {line[0] for line in (now, before) if line}
+    if len(names) == 1:
+        printed = tuple(line[1] if line else _ZERO for line in (now, before))
+        if printed == totals or tuple(-v for v in printed) == totals:
+            return names.pop()
 
 
 def _sold(read, spans, language):
@@ -206,21 +248,27 @@ def run(reader, spec, language, hr_gate, today):
 
     statements = []
     for span in spans:
-        statements.append(_statement(reader, *span, hr_gate))
-        if statements[-1] is None:
+        try:
+            statement = _statement(reader, *span, hr_gate)
+        except StatementLayoutError:
+            statement = None
+        if isinstance(statement, dict):
+            return _denied(ID, language, _REPORT, statement.get("why"))
+        if statement is None:
             return title, [], [text("no_report", name=text("statement"))]
-    (new, new_lines), (old, old_lines) = statements
+        statements.append(statement)
+    (new, new_line), (old, old_line) = statements
     if not new and not old:
         return title, [], [text("empty", name=text("statement"))]
     turned, chart = _turned(reader, hr_gate), read("read_accounts", "AccVc", "AccNumber AccType")
+    if "AccVc" in reader.denied_registers:
+        return _denied(ID, language, "AccVc")
     kinds = {r.get("AccNumber"): r.get("AccType", "0") for r in chart or []}
     # The report prints an account by the sign of its type. Without it a cost could look like an income.
     if turned is None or not all(code in kinds for code in (*new, *old)):
         return title, [], [text("no_signs", name=text("read_signs") if turned is None else text("read_accounts"))]
-    effect = lambda code, side: side[code][1] * (1 if kinds[code] in turned else -1) if code in side else _ZERO
-    accounts = {code: (effect(code, new), effect(code, old)) for code in {*new, *old}}
+    accounts = _effects(new, old, kinds, turned)
     totals = tuple(sum(pair, _ZERO) for pair in zip(*accounts.values()))
-    base = cmp._base_currency(reader)
 
     def row(what, code, name, pair):
         return text("row." + what, n=code) if what == "rest" else text("row." + what), "" if what == "rest" else code, name, *(_printed(v + _ZERO) for v in (*pair, pair[0] - pair[1]))         # no "-0.0"
@@ -228,6 +276,18 @@ def run(reader, spec, language, hr_gate, today):
     def biggest(sums):
         return sorted((c for c, (a, b) in sums.items() if a != b), key=lambda c: (-abs(sums[c][0] - sums[c][1]), c))
 
+    line = _proof(new_line, old_line, totals)
+    if not line:
+        shown = new_line or old_line
+        notes = [say(language, "cmp.object.mismatch"),
+                 text("unbalanced", new=money(totals[0]), old=money(totals[1]), line=shown[0], name=text("statement"),
+                      x=money(new_line[1] if new_line else _ZERO), y=money(old_line[1] if old_line else _ZERO))]
+        # Keep the diagnostic account sum separate from the profit. A subtotal cannot establish a result.
+        rows = []
+        if all(_named_result(v) for v in (new_line, old_line) if v):
+            rows.append(row("account", "", say(language, "cmp.column.total"), totals))
+        return title, rows, notes
+    base = cmp._base_currency(reader)
     top = biggest(accounts)
     top = top if len(top) <= _ROWS + 1 else top[:_ROWS]
     rest = [pair for c, pair in accounts.items() if c not in top and any(pair)]
@@ -236,12 +296,7 @@ def run(reader, spec, language, hr_gate, today):
         rows.append(row("rest", len(rest), "", tuple(sum(pair, _ZERO) for pair in zip(*rest))))
     change = totals[0] - totals[1]
     notes = [text("smaller" if change < 0 else "bigger" if change else "same", sum=f"{money(abs(change))} {base}".rstrip(), before=before, new=money(totals[0]), old=money(totals[1]))]
-    if line := _proof(new_lines, old_lines, totals):
-        notes.append(text("checked", line=line, name=text("statement")))
-    else:
-        shown = new_lines or old_lines or [("", _ZERO)]
-        notes.append(text("unbalanced", new=money(totals[0]), old=money(totals[1]), line=shown[-1][0], name=text("statement"),
-                          x=money(new_lines[-1][1] if new_lines else _ZERO), y=money(old_lines[-1][1] if old_lines else _ZERO)))
+    notes.append(text("checked", line=line, name=text("statement")))
     notes.append(text("rule", name=text("statement")))
 
     # What makes the comparison unfair, only when it is so.

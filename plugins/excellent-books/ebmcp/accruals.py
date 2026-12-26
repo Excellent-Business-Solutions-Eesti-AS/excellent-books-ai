@@ -12,7 +12,7 @@ from .year_check import _active, _read, _show, _valid
 
 _QUERY = (r"\b(accruals?|periodi[sz]ed|periodic entr|prepaid expense|simulations?|periodiseeri|"
           r"perioodilised kand|simulatsioon|tulevaste perioodide kul)|left to book.*spread")
-_DUE = (r"not (been )?(booked|turned)|unbooked|still need|left to book|due|forget|forgot|made up to|"
+_DUE = (r"not (yet )?(been )?(booked|turned|posted)|should have been (posted|booked)|unposted|unbooked|still need|left to book|due|forget|forgot|made up to|"
         r"kandmata|koostamata|tegemata|on tehtud|lõpuni kantud")
 _STAGES = ("Year End Stage 1", "Year End Stage 2")
 _ORIGINS = {"VIVc": "purchase", "IVVc": "sales", "": "draft"}

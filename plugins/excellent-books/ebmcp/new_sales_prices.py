@@ -34,7 +34,7 @@ _ASKED = (rf"\b(suggest\w*|propos\w*|recommend\w*|calculat\w*|work out|give me|t
           rf"\bprices?\b.*\b(go up|rise|raised?|increased?)\b.*\bto (what|how much|which (price|level))\b|"
           rf"\bhow much\b.*\b(raise|increase|put up)\b.*\b(sales?|selling|our|my|the) prices?\b|"
           r"\b(paku\w*|soovita\w*|arvuta\w*|leia|anna|koosta\w*|vaja|tee)\b.*\b(uu(ed|si|s|t|e|te)|kõrgema\w*|õige\w*) (müügi|baas)?hin[dn]\w*|"
-          r"\b(mis|milli\w*|kui suur\w*)\b.*\buu(ed|s) müügihin[dn]\w*|\bkui palju\b.*\b(müügi)?hin[dn]\w*\b.*\btõst\w*|\bkui palju\b.*\btõst\w*\b.*\b(müügi)?hin[dn]\w*|"
+          r"\b(mis|milli\w*|kui suur\w*)\b.*\buu(ed|s|e|t|si) müügihin[dn]\w*|\bkui palju\b.*\b(müügi)?hin[dn]\w*\b.*\btõst\w*|\bkui palju\b.*\btõst\w*\b.*\b(müügi)?hin[dn]\w*|"
           r"\b(müügi)?hin[dn]\w*\b.*\btõst\w*\b.*\b(mis tasemeni|millise hinnani|mille?ni|kui kõrgele)\b")
 _OTHER = (r"\b(how (do|to|can) (i |we |you |one )?|where|new purchase prices?|new (supplier|vendor|buying) prices?|below cost|under cost|customers?|clients?|"
           r"invoices?|orders?|contracts?|quot\w*|gross[ -]profit|(took|taken|came) (effect|into)|brutokasum\w*|salar\w*|wages|rent|electricity|price lists?|competitor\w*|"
