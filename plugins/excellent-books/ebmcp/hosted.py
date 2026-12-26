@@ -610,13 +610,8 @@ def _owned(owner, method):
     return call
 
 
-BUSY_QUEUE = ("The Books server is busy with other requests, probably your own sent at the same "
-              "time. Send Books requests one at a time: wait for the others to finish, then send "
-              "this one again once.")
-
-
-BUSY_WAITED = ("The Books server stayed busy with other requests for a minute. Wait for your other "
-               "Books requests to finish, then send this one again once.")
+BUSY_QUEUE = "The Books server is busy. " + erp.BUSY_ADVICE
+BUSY_WAITED = "The Books server stayed busy for a minute. " + erp.BUSY_ADVICE
 
 
 class NotAllowed(ValueError):

@@ -23,7 +23,7 @@ MANY_SECONDS = 45       # for the table of several items
 MOST = 25               # items in that table
 _HISTORY_SECONDS = 10   # one item with a very long history must not take the time of all the others
 _PERIODS = (30, 365)    # days
-_TABLE_PERIODS = (30, 90)
+_TABLE_PERIODS = (30, 90, 365)
 _INVOICED = ("IVVc", "IVCashVc")
 _TRIES = 3              # goods receipts to look at for a price: the last one can be free of charge
 _NAMED = 5
@@ -65,18 +65,18 @@ _OTHER = (r"\b(how (do|to|can|should) (i|we|you|one)?\b(?! (know|say|tell))|why|
           r"customers?|invoices?|deficiency|item status report|report|change|set|create|add|delete|close|"
           r"miks|millal|kus|kuhu|artik(lid|lite|leid)|too(ted|dete|teid)|kaubad|kaupade|kaar(t|di|did|dil)|klass\w*|vöötkood\w*|seeria\w*|partii\w*|liikumis\w*|ajalugu|"
           r"klien\w*|aruan\w*|muuda|muuta|lisa|lisada|loo|luua|kustuta\w*|sulge\w*)\b|arve(?!st)|\bcan (i|we) (deliver|ship)\b|\b(saan|saame|saab)\b.*\b(välja saata|lähetada)\b")
-# Two or more codes after "items": one table. A code has a digit in it.
-_CODE = r"[\w./-]*\d[\w./-]*"
+# Two or more codes after "items": one table. Letters alone can be a code too.
+_CODE = r"(?:(?=[\w./-]*\d)[\w./-]+|(?-i:[A-Z][A-Z_./-]*))(?![\w/-])"
 _LIST = (r"\b(items|products|articles|artik(lid|leid|lite|litest|litel|litele)|too(ted|teid|dete|detest|detel|detele)|kau(bad|pu|pade|padest|padel))"
          rf"( codes?| koodiga)?:? {_CODE}((, ?|; ?| & | and | or | ja | või )+{_CODE})+")
 _TABLE = r"\b(table (of|for) (up to \d+|several|many) items|item table|tabel kuni \d+ artikli\w*)\b"      # our own words for it
 _NOT_TABLE = (r"\b(how (do|to|can|should) (i|we|you|one)\b(?! (know|say|tell))|how long|why|when|where|which|cards?|groups?|bar ?codes?|serials?|batch\w*|movements?|history|share|"
               r"customers?|suppliers?|vendors?|orders|invoices?|bought|buy|report|change|set|create|add|delete|close|rename|arriv\w*|deliver\w*|run(s|ning)? out|go(ne)? up|went up|rise\w*|rose|"
-              r"increase\w*|suggest\w*|new|months?|monthly|weeks?|quarters?|years?|yesterday|(?!(30|90) )\d+ (days|päeva\w*)|"
+              r"increase\w*|suggest\w*|new|months?|monthly|weeks?|quarters?|years?|yesterday|(?!(30|90|365) )\d+ (days|päeva\w*)|"
               r"miks|millal|kus|kuhu|kuidas (lisa|muut|teha|luua)\w*|kui kauaks|mill(ine|ised|istel|istes)|kaar(t|di|did|dil|tidel)|klass\w*|vöötkood\w*|seeria\w*|partii\w*|liikumis\w*|ajalugu|"
               r"klien\w*|tarnija\w*|tellimused|arve\w*|ost(is|si|et|a|u)\w*|aruan\w*|muuda|muuta|lisa|lisada|loo|luua|kustuta\w*|sulge\w*|saabu\w*|jätku\w*|otsa|tõus\w*|paku|uu(s|ed|si|te)|"
               r"kuu|kuude|kuus|kuul|nädal\w*|aasta\w*|eile|"
-              # another period, or money: the table has the quantities of the last 30 and 90 days
+              # another period, or money: the table has the quantities of the last 30, 90 and 365 days
               r"(19|20)\d\d|january|february|march|april|may|june|july|august|september|october|november|december|today|since|between|"
               r"jaanuari\w*|veebruari\w*|märtsi\w*|aprilli\w*|mai|mais|juuni\w*|juuli\w*|augusti\w*|septembri\w*|oktoobri\w*|novembri\w*|detsembri\w*|täna|alates|"
               r"turnover|revenue|profit\w*|value|worth|käi(ve|be|bed)|\w*kasum\w*|\w*väärtus\w*)\b")
@@ -84,8 +84,12 @@ _NOT_TABLE = (r"\b(how (do|to|can|should) (i|we|you|one)\b(?! (know|say|tell))|h
 
 def matches(question, keywords):
     text, own = (part.casefold().replace("’", "'") for part in (f"{question or ''} {keywords or ''}", question or keywords or ""))
-    if re.search(f"{_LIST}|{_TABLE}", own):
-        rest = re.sub(f"{_LIST}|{_TABLE}", " ", own)
+    original = question or keywords or ""
+    if original.isupper():      # a question in capitals: only a digit tells a code from a word
+        original = original.casefold()
+    if re.search(f"{_LIST}|{_TABLE}", original, re.I):
+        rest = re.sub(f"{_LIST}|{_TABLE}", " ", original, flags=re.I).casefold()
+        rest = re.sub(r"\b((last|past) 12 months|(past|(during|in|over) the last) year|viimase (aasta(ga)?|12 kuu(ga)?))\b", " ", rest)
         if sum(bool(re.search(topic, rest)) for topic in _TOPICS) > 1:     # "what to order and which has the best margin": two columns
             rest = re.sub(r"\bwhich\b|\bmill(ine|ised|istel|isel)\b", " ", rest)
         return not re.search(_NOT_TABLE, rest)           # a code can look like a year

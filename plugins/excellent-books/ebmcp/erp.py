@@ -41,6 +41,10 @@ FORM_CONTENT_TYPE = "application/x-www-form-urlencoded; charset=UTF-8"
 MYSTANDARD_USER = "MyStandard"
 
 
+BUSY_ADVICE = ('Send slow questions one at a time and put several codes in one call, '
+               'for example run_report("MCP/customer-overview", {"customer":["10003", "10009"]}).')
+
+
 UUID_SORT_REFUSAL = ("Sorting by UUID restarts Excellent Books. Sort by the record's own key.")
 
 

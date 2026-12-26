@@ -1402,6 +1402,13 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             action = "total" if set(lines).intersection(sums or []) else "read"
             return "Nothing was read. " + _line_fields_note(register, entry, lines, action=action)
 
+    def posting_hint(names=None):
+        if register != "TRVc" or names is not None and not {"AccNumber", "DebVal", "CredVal", "Comment"}.intersection(names):
+            return ""
+        from .ready_lines import posting_call
+        call = posting_call(sort, range, where, match=match, group_by=group_by, example=True)
+        return " " + call if call else ""
+
     omitted = {}
     if fields and (entry is not None or declared is not None):
         available = readable
@@ -1450,6 +1457,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         if refused:
             if _retry and register_fields.refresh(session):
                 return retry()
+            refused["why"] += posting_hint(refused["unknown"])
             return refused
         # A server-side filter on a LINE field was never measured: refused, not guessed at. Nor
         # on a packed matrix, a base64 blob (release review 10-05, M9).
@@ -1461,7 +1469,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                     "why": ("%s is a line field of %s on this ERP, and a server-side filter on a "
                             "line field was never measured, so it is not sent. Use `where` "
                             "instead: it filters here, after the rows arrive."
-                            % (", ".join(on_lines), register))}
+                            % (", ".join(on_lines), register)) + posting_hint()}
     if entry is None:
         notes.append(f"{register}: field meanings are not described here; check a doubtful column with the person.")
 
@@ -1493,7 +1501,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                         "`where`, never totalled or grouped, because a record with several lines "
                         "would count once per line. Read the lines without sum and group_by, or "
                         "total and group without the line field."
-                        % (", ".join(named), "is" if len(named) == 1 else "are", register))}
+                        % (", ".join(named), "is" if len(named) == 1 else "are", register)) + posting_hint()}
     if entry is None and fields:
         # A `where` names what it filters: fetched with the named fields (a line field among
         # them is then seen on the lines, below, even with no listing).
@@ -1512,7 +1520,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                             "the ERP IGNORES a filter naming a field the register does not have "
                             "— it returns every row as though it had filtered, and says nothing. "
                             "Use `where` instead: it filters here, after the rows arrive."
-                            % register)}
+                            % register) + posting_hint(match)}
     if match and entry is not None:
         on_items = [f for f in match if f in item_lines]
         if on_items:
@@ -1936,7 +1944,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                                 "filtered with `where`, never totalled or grouped. Read the lines "
                                 "without sum and group_by, or total and group without it."
                                 % (", ".join(sorted(found)),
-                                   "is" if len(found) == 1 else "are", register))}
+                                   "is" if len(found) == 1 else "are", register)) + posting_hint()}
             declared_lines, declared_header = set(found), seen_head
             by_declared_line = by_line = True
     if by_line:

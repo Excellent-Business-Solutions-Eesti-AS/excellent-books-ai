@@ -109,6 +109,8 @@ class Report:
         """Rows as dicts. Cells that parse as numbers become floats; pass `numeric` (column
         labels) to restrict that to known amount columns."""
         named = self.keys()
+        if self.layout == "printed":  # Preserve cell positions, widths, transaction numbers and decimal strings.
+            return [dict(zip(named, row)) for row in self.rows]
         comma = any(_COMMA_AMOUNT.search(cell) for row in self.rows for cell in row)
         out = []
         for row in (self.rows if rows is None else rows):
@@ -161,7 +163,7 @@ def decode_checked(source) -> str:
     return text
 
 
-def parse_report(source, *, ledger: bool = False, statement: bool = False) -> Report:
+def parse_report(source, *, ledger: bool = False, statement: bool = False, keep_cells: bool = False) -> Report:
     text = decode_checked(source)
 
     lang_match = re.search(r"<lang>(.*?)</lang>", text, flags=re.S)
@@ -169,6 +171,10 @@ def parse_report(source, *, ledger: bool = False, statement: bool = False) -> Re
 
     trs = re.findall(r"<tr\b[^>]*>(.*?)</tr>", text, flags=re.S | re.I)
     raw_rows = [_cells(tr) for tr in trs]
+    if keep_cells:
+        # Nominal Ledger needs the single-cell account headings and the last account's footer.
+        rows = [r for r in raw_rows if any(r)]
+        return Report("", lang, [], [], rows, [], max(map(len, rows), default=0), layout="printed", empty=not rows)
     blocks = _parse_blocks(trs, raw_rows, lang)
     if blocks is not None:
         return blocks

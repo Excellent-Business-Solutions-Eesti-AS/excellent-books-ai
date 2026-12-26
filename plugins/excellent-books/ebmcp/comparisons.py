@@ -27,7 +27,8 @@ from . import fixed_assets
 from . import month_close
 from . import bills_to_confirm
 from . import profit_change
-from . import item_overview
+from . import postings
+from . import customer_overview, item_overview
 from . import what_to_pay
 
 LATE = "MCP/late-entries"
@@ -61,7 +62,9 @@ _CLOSE[month_close.ID] = month_close
 _CLOSE[fixed_assets.ID] = fixed_assets
 _CLOSE[bills_to_confirm.ID] = bills_to_confirm
 _CLOSE[profit_change.ID] = profit_change
+_CLOSE[postings.ID] = postings
 _CLOSE[item_overview.ID] = item_overview
+_CLOSE[customer_overview.ID] = customer_overview
 _CLOSE[what_to_pay.ID] = what_to_pay
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
@@ -286,7 +289,9 @@ _OWN_WORDS = sorted(((words, rid) for rid, several in {
     what_to_pay.ID: "what to pay; what to pay suppliers; what to pay to suppliers; which bills to pay; supplier payment proposal; one payment draft ready to plan",
     payment_reminders.ID: "whom to remind about unpaid invoices; late payers, reminders; reminders",
     payment_habits.ID: "late payers",
+    customer_overview.ID: "customer table; table of up to 25 customers",
     item_overview.ID: "item in full; everything about one item; item table; table of up to 25 items",
+    postings.ID: "postings: account, text, amount; TRVc postings: account, text, amount",
     INVOICE_CHANGE: "why an invoice cannot be changed or un-confirmed; can't confirm/change",
     EINVOICES: "e-invoices to enter",
     serial_numbers.EXPIRING: "serials, expiry; expiry",
@@ -316,6 +321,8 @@ def matches(rid, question, keywords):
         return False            # the same: the check before closing a month names the VAT, the ledgers and the late entries
     if rid != item_overview.ID and question and item_overview.matches(question, ""):
         return False            # the same: everything about one item names its stock, orders and prices
+    if rid != customer_overview.ID and question and customer_overview.matches(question, ""):
+        return False
     if rid in (purchase_rises.ID, GROSS_PROFIT, PRICES) and new_sales_prices.matches(question, keywords):
         return False            # "new prices with a margin of 30 %" asks for prices
     if rid in _CLOSE:
@@ -551,6 +558,7 @@ class _Reader(records._PageReads):
     """Reject an error or substituted range even on the first or an empty page."""
 
     pages = 0
+    check_company_access = False
     # For an answer made of several ready answers (today.py): the replies that its parts share, no extras that take long,
     # and what a part says about itself: a read without the right, what it could not read, what it cut.
     # unsure: all was read, but this was not compared (a sentence in the person's language). Only the month close check looks at it.
@@ -577,6 +585,8 @@ class _Reader(records._PageReads):
         reply = super().rest_get(path, **params)
         self.last_status = reply.status
         self.denied |= reply.status in (401, 403)
+        if self.check_company_access and reply.status in (401, 403) and b"no access to company" in reply.body.lower():
+            raise erp.CompanyAccessError(self.session.company)
         echo = erp.data_attrs(reply.body)
         body = reply.body.strip()
         root = erp._ROOT_DATA.match(body)
@@ -1045,16 +1055,38 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 title, values, notes = quotations.run(reader, rid, spec, language, hr_gate, date.today())
             else:
                 module = _CLOSE[rid]
-                header = module.headings(language, spec)
+                options = {"filtered": True} if rid == postings.ID and where else {}
+                header = module.headings(language, spec, **options)
                 if rid == contracts_due.ID:
                     contracts_due.check_sums(sums, language)
-                title, values, notes = module.run(reader, spec, language, hr_gate, date.today())
+                if rid == postings.ID:
+                    options["full_table"] = full_table
+                result = module.run(reader, spec, language, hr_gate, date.today(), **options)
+                if isinstance(result, dict):
+                    return result
+                title, values, notes = result
                 if rid == item_overview.ID and getattr(reader, "single_item", None):
                     single = {"item": [reader.single_item]}
                     header = module.headings(language, single)
                     select, where, sums, group_by = resolve_columns(rid, single, language, select, where, sums, group_by)
             rows = [dict(zip(header, row)) for row in values]
+            if rid == postings.ID and postings.who(spec):
+                person = header[-1]
+                filters = where or {}
+                needed = person in filters or person in (group_by if isinstance(group_by, tuple) else (group_by,))
+                if needed or not select or person in select:
+                    other = {k: v for k, v in filters.items() if k != person}
+                    all_rows = full_table or needed
+                    failure = postings.signs(reader, rows, header, notes, language, hr_gate, other,
+                                             len(rows) if all_rows else max_rows, all_rows, required=needed)
+                    if failure:
+                        return failure
             match = _exact(rows, where, code_fields=(header[1],)) if rid == CARD_GAPS else None
+            if rid == customer_overview.ID:
+                match = _exact(rows, where, code_fields=(header[0],))
+                selected = [] if reader.unread_cards else [r for r in rows if match(r)]
+                amounts = [header[i] for i in (2, 3, 5, 6, 8)]
+                sums = [name for name in sums or amounts if name in amounts and selected and all(r[name] != "" for r in selected)]
             if rid == quotations.FOLLOW and header[5] in (sums or []):
                 match = reports._prepare_where(where)
                 if len({row[header[6]] for row in rows if match(row)}) > 1:
@@ -1064,6 +1096,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             if not full_table and "budget_note" in reports.fit_budget(answer):
                 notes.append(answer.pop("budget_note"))
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
+            if rid == customer_overview.ID and reader.unread:
+                answer.update(not_read=reader.unread, partial=True)
             if (orders := getattr(reader, "purchase_orders", None)) and not full_table:
                 if where or group_by or answer["truncated"]:        # no order for a row that is not shown
                     suppliers = ", ".join(dict.fromkeys(o["fields"]["VECode"] for call in orders["calls"] for o in call.get("records", [call])))

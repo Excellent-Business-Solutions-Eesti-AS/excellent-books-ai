@@ -1611,7 +1611,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                 failed = report_html.ReportError("the ERP answered HTTP %d" % response.status)
                 failed.status = response.status
                 raise failed
-            report = report_html.parse_report(response.body, ledger=doc["repname"] in ("ARRn", "APRn"),
+            report = report_html.parse_report(response.body, keep_cells=raw and doc.get("id") == "NL/nominal-ledger",
+                                              ledger=doc["repname"] in ("ARRn", "APRn"),
                                               statement=doc["repname"] in ("APS2Rn", "ARS2Rn"))
             if probe_field is not None and not re.fullmatch(
                     rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?<report(?:\s[^>]*)?>.*</report>\s*",
@@ -1620,12 +1621,13 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     except report_html.ReportError as exc:
         if probe_field is not None and exc.errstr is not None:
             return _probe_books_refusal(response.body, probe_field) or {"error": "probe_unconfirmed"}
-        if exc.errstr is not None:
+        ledger_denied = doc.get("id") == "NL/nominal-ledger" and getattr(exc, "status", None) == 403
+        if exc.errstr is not None or ledger_denied:
             hosted = _hosted()
             # Hosted and plugin mode pass on neither Books' words nor the login (Astra
             # review of slice 2, MUST 4): the unconfirmed user code is the saved login itself.
             fixed = hosted or _stdio()
-            detail = ("Excellent Books refused this report." if fixed else
+            detail = ("Excellent Books refused this report." if fixed or ledger_denied else
                       "the ERP refused this report and said: %s." % exc.errstr)
             why = _ACCESS_DENIED % detail
             # The one clue that separates the two causes. If nothing confirmed the UserVc Code,
@@ -1723,6 +1725,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                            % (join.get("register"), safe_reason(exc)[:120])}
 
     if raw:
+        if report.empty and report.layout == "printed":
+            return {"records": [], "notes": _notes(doc, report, {"truncated": False}, lang)}
         return {"id": doc.get("id"), "records": records,
                 "seconds": getattr(response, "seconds", None)}
 

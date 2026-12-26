@@ -6,6 +6,33 @@ from . import page_texts
 
 
 TEXTS = {
+    "cmp.post.title": ("Postings", "Kanded"),
+    "cmp.post.question": ("What was posted to account 5110?", "Millised kanded on kontol 5110?"),
+    "cmp.post.account": ("Account", "Konto"),
+    "cmp.post.accounts": ("One account, a range or up to 10 accounts", "Üks konto, kontovahemik või kuni 10 kontot"),
+    "cmp.post.name": ("Account name", "Konto nimi"),
+    "cmp.post.transaction": ("Transaction", "Kanne"),
+    "cmp.post.credit": ("Credit", "Kreedit"),
+    "cmp.post.balance": ("Balance", "Saldo"),
+    "cmp.post.closing": ("Closing balance", "Lõppsaldo"),
+    "cmp.post.who": ("Posted by", "Kande koostaja"),
+    "cmp.post.start": ("Start date", "Alguskuupäev"),
+    "cmp.post.end": ("End date", "Lõppkuupäev"),
+    "cmp.post.none": ("No postings on account {code} in this period.", "Kontol {code} ei ole sel perioodil kandeid."),
+    "cmp.post.missing": ("Account {code} was not found among the accounts you may see.", "Ma ei leidnud kontot {code} nende kontode hulgast, mida sa näed."),
+    "cmp.post.empty": ("No postings match this search.", "Otsingule vastavaid kandeid ei ole."),
+    "cmp.post.totals": ("Transactions in this period with the requested total (IntYc/Number)", "Selle kogusummaga kanded perioodil (IntYc/Number)"),
+    "cmp.post.unread": ("I could not check all transaction totals.", "Ma ei saanud kõigi kannete kogusummasid kontrollida."),
+    "cmp.post.signs": ("Some user codes are unavailable.", "Osa kasutajakoode jäi leidmata."),
+    "cmp.post.shorter": ("Some user codes are unavailable. Ask for a shorter period.", "Osa kasutajakoode jäi leidmata. Vali lühem periood."),
+    "cmp.post.more": ("{n} more accounts with postings", "Kandeid on veel {n} kontol"),
+    "cmp.post.bad": ("Give an account, text or amount and a valid period. Without an account, use at most one year.", "Sisesta konto, tekst või summa ja sobiv periood. Kui sa kontot ei sisesta, võib periood olla kuni aasta pikk."),
+    "cmp.post.fields": ("I could not verify the nominal ledger filters", "Ma ei saanud pearaamatu filtreid kontrollida"),
+    "cmp.post.denied": ("Books did not allow access to the nominal ledger", "Books ei andnud juurdepääsu pearaamatule"),
+    "cmp.post.layout": ("I could not read the entire nominal ledger", "Ma ei saanud kogu pearaamatut lugeda"),
+    "cmp.post.none_total": ("No transaction total matches this amount in the period.", "Ühegi selle perioodi kande kogusumma ei vasta otsitud summale."),
+    "cmp.post.failed": ("Books could not provide the nominal ledger", "Books ei saanud väljastada pearaamatut"),
+    "cmp.post.blocked": ("{why} ({reason}). Use {call} one month at a time.", "{why} ({reason}). Kasuta {call} ühe kuu kaupa."),
     "cmp.year.rate": ("Exchange rate {day}, {code}", "Valuutakurss {day}, {code}"),
     "cmp.year.rate_ok": ("OK", "OK"),
     "cmp.year.rate_count": ("Exchange rates entered for {day}: {n} of {total}.",
@@ -1553,6 +1580,32 @@ TEXTS = {
     "cmp.way.order_unknown": (
         "I found no open sales order {order} with stocked goods left to deliver.",
         "Ma ei leidnud avatud müügitellimust {order}, millel on laokaupa lähetada."),
+
+    "cmp.customer.title": ("Customers side by side", "Klientide võrdlus"),
+    "cmp.customer.question": (
+        "Compare customers 10003 and 10009. Show sales, open invoices and orders.",
+        "Võrdle kliente 10003 ja 10009. Näita müüki, tasumata arveid ja tellimusi."),
+    "cmp.customer.spec": (
+        "Customer codes or names, up to 25 in a list or separated by commas",
+        "Kuni 25 kliendi koodi või nime, loendina või komadega eraldatult"),
+    "cmp.customer.sales": ("Sales this year", "Müük sel aastal"),
+    "cmp.customer.open": ("Open invoices", "Tasumata arved"),
+    "cmp.customer.overdue": ("Of which overdue", "Sellest üle tähtaja"),
+    "cmp.customer.orders": ("Open orders", "Avatud tellimused"),
+    "cmp.customer.last": ("Last invoice date", "Viimase arve kuupäev"),
+    "cmp.customer.undated": ("Overdue includes invoices without a due date", "Arvestasin ka tähtajata arved ületähtajaliste arvete hulka"),
+    "cmp.customer.first": (
+        "To find the biggest customers, run {call} first. Then give their codes.",
+        "Suurimate klientide leidmiseks käivita esmalt {call}. Seejärel anna nende koodid."),
+    "cmp.customer.several": (
+        "Several customers match “{name}”. Use a code from this list. {names}",
+        "Nimele „{name}“ vastab mitu klienti. Vali loendist kliendi kood. {names}"),
+    "cmp.customer.again": (
+        "Some data could not be read for {names}. Ask again for up to 25 customers at a time.",
+        "Ma ei saanud lugeda kõiki nende klientide andmeid: {names}. Küsi uuesti kuni 25 kliendi kohta korraga."),
+    "cmp.customer.basis": (
+        "Sales from 1 January through {today} and through {end} last year. Confirmed invoices without VAT, less credit notes. All amounts in base currency.",
+        "Müük 1. jaanuarist kuni {today} ja mullu kuni {end}. Arvestasin kinnitatud arveid ilma käibemaksuta ja lahutasin kreeditarved. Summad on baasvaluutas."),
 
     "cmp.item.name": ("Everything about one item", "Kõik ühe artikli kohta"),
     "cmp.item.question": (

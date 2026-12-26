@@ -93,32 +93,30 @@ RULES:
   sentence: hide personal and sensitive data first (GDPR). A reminder, not a reason to refuse.
 - REFUSALS STAND: respect `runnable: false` and `not_runnable`. Explain the refusal and offer
   an alternative if one is supplied.
-- An empty report usually lacks a setting (its pitfalls say which), never "there
-  is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
+- Empty report? Check settings and pitfalls, never "there is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
 find_report first for: what needs me today; month results; why profit changed; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
-month close, VAT check, late entries; e-invoices to enter; confirm purchase invoices; confirm goods receipts; prices: below cost, rises, new;
-orders: status, to invoice, deliver; incoming goods; item in full; item table; stock: free, unsold,
+month close, VAT check, late entries; postings: account, text, amount; e-invoices to enter; confirm purchase invoices; confirm goods receipts; prices: below cost, rises, new;
+orders: status, to invoice, deliver; incoming goods; item in full; item table; customer table; stock: free, unsold,
 to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
 contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
 Unknown field: describe_register.
 
-RUNNING:
-- find_report(question): add English keywords for other languages; never guess a report id.
-  Run its `run` card.
+One call at a time to Books.
+- find_report(question): English keywords for other languages; never guess a report id. Use its `run` card.
 - run_report(id, spec): `language`, `periods`. Use printed headings for `where`, `sum`, `group_by`.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. Many codes: where={key: [up to 100]}. Open receivables
   ARVc, payables APVc; RVal is OUTSTANDING, never turnover.
 - show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related: links=true.
-  For a file: download="pdf" or the attached file name. Relay `printed`.
-For Excel: download="excel" in run_report/find_records; give link/path.
+  File: download="pdf" or attachment name. Relay `printed`.
+Excel: download="excel" in run_report/find_records; give link/path.
 """
 
 # The Claude guide names Anthropic and Claude Desktop: the plugin points to none (its own skill
 # carries the rules; Astra review of slice 2, MUST 7).
-_GUIDE_LINE = """ Rules for the person: resource
+_GUIDE_LINE = """ User guide:
   guide://excellent-books-mcp, https://booksmcp.excellent.ee/guide."""
 _HOSTED_REPORTS_LINE = (
     "- not_runnable report (MyStandard sign-in): "
@@ -647,7 +645,7 @@ def _with_session(work, live=None, preflight=None, company=None,
 
 
 CALL_GONE = {"error": "cancelled", "why": "This call was cancelled before it reached Books."}
-_DESKTOP_READ_BUSY = {"error": "busy", "why": "Excellent Books is busy. Try this read again."}
+_DESKTOP_READ_BUSY = {"error": "busy", "why": "Excellent Books is busy. " + erp_mod.BUSY_ADVICE}
 
 
 def _desktop_read(tool):
@@ -1659,12 +1657,13 @@ async def find_report(question: Annotated[str, Field(description=(
     match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
     Deficiency List are right; prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
-    not invoiced; which delivered orders are not invoiced, with the invoices ready to plan; where an order is stuck, a customer's open or late
+    not invoiced; which delivered orders are not invoiced, with the invoices ready to plan; a table of up to 25 customers with sales, open invoices and orders;
+    where an order is stuck, a customer's open or late
     orders; which orders can be delivered today, with the deliveries ready to plan; everything about one item, or a table of up to 25 items with stock, sales, margin and prices; how much of an item is free to sell; goods that left stock twice
     or not at all; what is late or on the way from suppliers and when goods for a sales order arrive; where a serial or
     batch number is, who bought it, which batches expire soon; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods
     receipt or stock movement cannot be confirmed; which documents of a month look wrong before the VAT
-    return is filed; what was entered into a month after its VAT return;
+    return is filed; what was entered into a month after its VAT return; TRVc postings: account, text, amount (MCP/postings);
     accruals not booked; whether the depreciation is booked and the fixed assets match the ledger; year-end exchange rates; unpaid invoices already on an unconfirmed receipt or payment
     (before reminders); which purchase invoices are not confirmed, with the confirmation ready to plan; which goods receipts wait for confirmation, ready to plan;
     what to pay to suppliers this week or next, and what is overdue, with one payment draft ready to plan;
@@ -2210,6 +2209,8 @@ async def run_report(id: Annotated[str, Field(description=(
             if refusal := await asyncio.to_thread(comparisons.refusal, doc, spec, _hr_gate):
                 return refusal
             comparisons.check_spec(doc, spec, language)
+            if id == comparisons.postings.ID:
+                spec = comparisons.postings.with_person(spec, language, where, group_by, select)
             select, where, sum, group_by = comparisons.resolve_columns(id, spec, language, select, where, sum, group_by)
         else:
             reports.check_given(doc, spec or {})
@@ -2334,7 +2335,8 @@ async def find_records(register: Annotated[str, Field(description=(
     and their text is the line field `Text`.
 
     `INVc` — items. Key: `Code`. Fields include `Name`, `Group`, `InPrice` (cost price),
-    `Unittext` and `ItemType`. For transactions (`TRVc`), use `TransDate` for a date range.
+    `Unittext` and `ItemType`. For TRVc postings by account, text or amount use run_report("MCP/postings").
+    For transactions (`TRVc`), use `TransDate` for a date range.
     Both `IntYc` and `Number` identify a transaction.
 
     Catalogued so far:
@@ -2422,7 +2424,7 @@ async def find_records(register: Annotated[str, Field(description=(
         result = records.find(live, register, sort, range, columns, match, where, sum, max_rows, None, None,
                               group_by or None, **added, **table)
         if not download and "error" not in result and (
-                ready := ready_lines.after_records(live, register, sort, range, match, where, group_by, sum, monotonic())):
+                ready := ready_lines.after_records(live, register, sort, range, match, where, group_by, sum, monotonic(), result.get("reads", 1))):
             result["ready_answer"] = ready
         return result
 

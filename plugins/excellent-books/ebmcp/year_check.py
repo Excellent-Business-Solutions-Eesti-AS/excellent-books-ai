@@ -104,7 +104,7 @@ def time_limit(reader, seconds):
 
 
 def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, optional=False, existing=None,
-          lines="", record_cap=None, filters=None, first=None, known_only=False, codes=None):
+          lines="", record_cap=None, filters=None, first=None, first_timeout=1, known_only=False, codes=None):
     from . import comparisons as cmp
 
     names = fields.split() + lines.split()
@@ -131,7 +131,7 @@ def _read(reader, reg, fields, spec, language, hr_gate=None, period=None, *, opt
             return rows
         return
     if first:       # one page is enough: the caller sees by the count that there is more
-        reply = reader.rest_get("/" + reg, sort=names[0], range=period, fields=",".join(names), limit=first, timeout=1)
+        reply = reader.rest_get("/" + reg, sort=names[0], range=period, fields=",".join(names), limit=first, timeout=first_timeout)
         return records.list_records(reply.body, reg) if reader.remaining() > 0 else None
     if codes is not None:
         rows = cmp._cards(reader, reg, names, codes, language, filters=filters)

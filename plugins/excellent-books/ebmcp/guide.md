@@ -226,8 +226,10 @@ Examples:
 - How much do our customers owe us right now?
 - Which purchase invoices are unpaid?
 - Show me the trial balance for last month.
+- What was posted to account 5110 in November?
 - What is our stock worth?
 - How much did we sell to this customer in September?
+- Show sales, open invoices and orders for customers 10003, 10009 and 10012.
 - Give me an overview of this customer: what they owe, and their latest invoices, orders and activities.
 - How much do we owe this supplier? Show me their latest purchase invoices and purchase orders.
 - Show me the sales price of item 2007 and how many we have in each warehouse.

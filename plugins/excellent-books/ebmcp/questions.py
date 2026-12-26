@@ -12,7 +12,7 @@ NAMES = {"en": "English", "et": "Eesti", "fi": "Suomi", "lv": "Latviešu", "lt":
 GROUPS = {
     "month": {"today": "today", "month": "month-overview", "sales": "sales-by-month", "sales_customers": "sales-by-month",
               "profit": "gross-profit-by-month", "profit_change": "profit-change", "suppliers": "purchases-by-month"},
-    "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "not_invoiced": "customers-without-invoices",
+    "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "compare": "customer-overview", "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
     "stock": {"deliver": "deliver-today", "to_invoice": "orders-to-invoice", "order": "order-status", "late": "order-status", "free": "item-stock", "item": "item-overview",
               "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
@@ -27,7 +27,7 @@ GROUPS = {
                   "dearer": "purchase-price-rises",
                   "new_prices": "new-sales-prices"},
     "books": {"month_close": "month-close",
-              "trial": None, "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
+              "trial": None, "postings": "postings", "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
               "vat_check": "vat-check", "after_vat": "late-entries",
               "accruals": "accruals-due", "assets": "fixed-assets-check", "locked": "invoice-change-check", "year": "new-year-check"},
     "cards": {"items": "card-gaps", "contacts": "card-gaps"},
@@ -64,6 +64,8 @@ TEXTS = {
     "ask.customer": (
         "Give me an overview of customer 1010: debt, latest invoices and orders.",
         "Anna ülevaade kliendist 1010: võlg, viimased arved ja tellimused."),
+    "ask.compare": (
+        "Compare customers 1010 and 1020: sales, debt and open orders.", "Võrdle kliente 1010 ja 1020: müük, võlg ja avatud tellimused."),
     "ask.not_invoiced": (
         "Which customers have not been invoiced this year?", "Millistele klientidele pole sel aastal arvet tehtud?"),
     "ask.quotations": ("Which quotations should I follow up?", "Milliste pakkumiste kohta peaksin kliendilt üle küsima?"),
@@ -108,6 +110,7 @@ TEXTS = {
     "ask.group.books": ("Bookkeeping", "Raamatupidamine"),
     "ask.trial": ("Show the trial balance for last month.", "Näita eelmise kuu saldoaruannet."),
     "ask.month_close": ("Can I close December?", "Kas detsembri võib sulgeda?"),
+    "ask.postings": ("Show the postings on account 4010 last month.", "Näita konto 4010 eelmise kuu kandeid."),
     "ask.ledger": (
         "Why does the sales ledger not match its account?", "Miks müügireskontro ei klapi konto saldoga?"),
     "ask.stock_value": (

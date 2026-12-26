@@ -9,7 +9,7 @@ import re
 from datetime import timedelta
 
 from . import comparisons as cmp
-from . import control, item_overview, orders_to_invoice, payment_reminders, records, what_to_pay
+from . import control, customer_overview, item_overview, orders_to_invoice, payment_reminders, records, what_to_pay
 
 SECONDS = 600
 _IN_A_ROW = 3
@@ -21,7 +21,7 @@ _GOODS = ("What is late from suppliers, what arrives when, what is already on an
 _PAY = f"Which purchase invoices to pay, without those on a payment already, and with a ready payment draft, in one call: run_report {what_to_pay.ID}{{spec}}."
 _STATUS = f"run_report {cmp.ORDER_STATUS}{{spec}} says for one order or all open ones what is delivered, invoiced and stuck, and why."
 _ITEMS = (f"Several items in one call, one row for each: run_report {_ITEM} with spec={{items}}, up to {item_overview.MOST} items. It has the stock, what is free, "
-          "open orders, what was sold in the last 30 and 90 days, margin, last purchase price and sales price.")
+          "open orders, what was sold in the last 30, 90 and 365 days, margin, last purchase price and sales price.")
 _CUSTOMER, _SUPPLIER = {"CustCode", "CustName"}, {"VECode", "VEName"}
 # (two registers read together, the filters that the answer can take, not when this was read too, the line). The first pair that fits decides.
 _PAIRS = (
@@ -128,21 +128,73 @@ def _spec(**given):
     return json.dumps(given, ensure_ascii=False)
 
 
-def after_records(session, register, sort, span, match, where, group_by, sums, now):
+def posting_call(sort, span, where, *, match=None, group_by=None, example=False):
+    if group_by or (match or {}).keys() & (where or {}).keys():
+        return ""
+    spec = {}
+    conditions = {}
+    for field, value in {**(match or {}), **(where or {})}.items():
+        if field == "AccNumber" and 0 < len(codes := _values(value)) <= 10:
+            spec["account"] = codes[0] if len(codes) == 1 else codes
+        elif field in ("Text", "Stext") and isinstance(value, str) and "text" not in spec:
+            text = value.removeprefix("contains:").removeprefix("=").strip()
+            if not text or text.startswith(("!", "<", ">", "=")):
+                return ""
+            spec["text"] = text
+            conditions["Text"] = value
+        elif field in ("DebVal", "CredVal") and "amount" not in spec:
+            spec["amount"] = str(value).removeprefix("=")
+            if not spec["amount"].strip():
+                return ""
+            conditions["Debit" if field == "DebVal" else "Credit"] = value
+        else:
+            return ""
+    if not spec:
+        if not example:
+            return ""
+        spec["account"] = "4010"
+    if span:
+        if sort != "TransDate":
+            return ""
+        start, sep, end = span.partition(":")
+        spec.update({"from": start, "until": end if sep else start})
+    try:
+        cmp.postings._options(spec, cmp.date.today())
+    except (ValueError, TypeError, ArithmeticError):
+        return ""
+    filters = f", where={_spec(**conditions)}" if conditions else ""
+    return (f'For posting lines use run_report("{cmp.postings.ID}", spec={_spec(**spec)}{filters}). '
+            'If reports are unavailable, read TRVc with find_records one month at a time.')
+
+
+def after_records(session, register, sort, span, match, where, group_by, sums, now, reads=1):
     """After find_records. Four customers' AIs read orders and stock record by record, 14 calls a question."""
     seen = getattr(session, "read_lately", None)
     if seen is None:
         return ""
     fields = _filters(sort or "", span, match, where, group_by)
     field, values = next(iter(fields.items())) if len(fields) == 1 else ("", [])
+    # Contact names only need an equality check for pairs. Never keep them in the session.
+    names = {k for k in fields if k.casefold() == "custname" or (register.casefold() == "cuvc" and k.casefold() == "name")}
+    if names:
+        fields = {k: list(map(hash, v)) if k in names else v for k, v in fields.items()}
+        field = ""
     codes = _in_a_row(seen, register, "" if field in _MARKS or field == _PAST else field, values, now)
+    if register == "TRVc" and reads > 1 and (call := posting_call(sort, span, where, match=match, group_by=group_by)):
+        return _tell(seen, now, call)
     if line := _line(seen, register, fields, now):
         return line
     if not codes or register.casefold() in records._NEEDS_RANGE_FOLDED:
         return ""
     if (register, field) in (("ItemStatusVc", "Code"), ("ItemHistVc", "ArtCode")):         # stock or sales of some items
         return _tell(seen, now, _ITEMS.replace("{items}", _spec(item=codes)))
-    return _tell(seen, now, "Several codes in one call, not one call for each: find_records with "
+    lead = "Several codes in one call, not one call for each: "
+    if field == "CustCode" and register in ("IVVc", "ARVc", "ORVc"):
+        hint = f"Sales, open invoices and orders together: run_report {customer_overview.ID} with spec={_spec(customer=codes)}."
+        if not sums:
+            return _tell(seen, now, hint)
+        lead = hint + " For these sums: "
+    return _tell(seen, now, lead + "find_records with "
                             f"register={json.dumps(register)}, {f'sort={json.dumps(sort)}, ' if sort == field else ''}where={_spec(**{field: codes})}"
                             + (f", sum={json.dumps(sums)}, group_by={json.dumps(field)}" if sums else "") + " and no range.",
                  ("told", register))
