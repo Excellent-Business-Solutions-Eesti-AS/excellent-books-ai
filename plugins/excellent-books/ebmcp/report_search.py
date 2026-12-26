@@ -131,12 +131,69 @@ _INDEXES = {}
 _INDEX_LOCK = Lock()
 
 
+_ESTONIAN = re.compile(r"[õäöü]|\b(?:kas|kui|mis|kuidas|milli\w+|kes|ja|kust|kelle\w*|palju)\b")
+_COMMON_ET = frozenset("""
+näita palun anna tahan tahaks saada vajan välja koos eraldi kokku need järgi kaupa rohkem kõik igal iga
+millised millist milline millistel selle kellel kui kust kuidas mida miks kõige eelmise eelmisel seda siis
+meie me alles ajal vaja mulle näha
+""".split())
+
+
+def _et_words(words):
+    return {w for w in words if not w.isdigit() and w not in _COMMON_ET}
+
+
+def _grams(word):
+    text = "^" + word
+    return {text[i:i + 4] for i in range(max(1, len(text) - 3))}
+
+
+class _EstonianIndex:
+    """Match inflections and compounds without storing any customer questions."""
+
+    def __init__(self, rows):
+        fields = defaultdict(dict)
+        for row in rows:
+            for weight, words in row.pop("et_fields"):
+                for word in _et_words(words):
+                    fields[word][row["id"]] = max(weight, fields[word].get(row["id"], 0))
+        self.parts = defaultdict(list)
+        self.weights = {}
+        for word, entries in fields.items():
+            grams = _grams(word)
+            for part in grams:
+                self.parts[part].append(word)
+            idf = 1 - math.log(len(entries)) / math.log(len(rows) + 1)
+            self.weights[word] = len(grams), [(rid, (0.2 + idf) * w) for rid, w in entries.items()]
+
+    def bonus(self, wanted):
+        words = _et_words(wanted)
+        if len(words) < 4:
+            return {}
+        matches = defaultdict(list)
+        for token in words:
+            grams = _grams(token)
+            overlap = Counter(w for part in grams for w in self.parts.get(part, ()))
+            best = {}
+            for word, count in overlap.items():
+                size, entries = self.weights[word]
+                similarity = count / max(size, len(grams))
+                if similarity >= 0.46:
+                    for rid, weight in entries:
+                        best[rid] = max(best.get(rid, 0), weight * similarity)
+            for rid, weight in best.items():
+                matches[rid].append(weight)
+        return {rid: 5 * math.fsum(values) ** 1.5 / len(words)
+                for rid, values in matches.items() if len(values) >= 2}
+
+
 class _Index:
     """Look up each question word once across titles, phrases, routes and search terms."""
 
     def __init__(self, rows):
         self.rows = rows
         self.has_find = any(row["terms"] for row in rows)
+        self.estonian = _EstonianIndex(rows)
         self.prefixes = defaultdict(lambda: defaultdict(set))
         frequency = Counter()
         for row in rows:
@@ -242,6 +299,8 @@ def _index_row(row_id: str, entry: dict, **fields) -> dict:
             "answers": answers, "answer_words": frozenset().union(*(words for _, words in answers)),
             "routing": [(frozenset(_tokens(text)), target) for text, target in routes],
             "terms": frozenset(_tokens(find.get("en")) | _tokens(find.get("et"))),
+            "et_fields": ((0.8, _tokens(" ".join(entry.get("answers_et", [])))),
+                          (1.0, _tokens(find.get("et"))), (1.3, _tokens(title.get("et")))),
             "cue": cue, "rare": find.get("rare") is True,
             "country_words": country_words, **fields}
 
@@ -337,6 +396,7 @@ def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywor
             scored = [old[0]] + [t for t in scored if t[0] != winner]
     if not first and scored and scored[0][0]["rare"]:
         scored = _prefer_general(scored, evidence)
+    named = False
     if not first and scored:
         # Keep a named report from the original cards ahead of an answer on a
         # different subject. A more specific version of the same title can still win.
@@ -344,9 +404,18 @@ def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywor
         for candidate in old[:RUN_CARDS]:
             row, _, wanted = candidate
             if row["id"] in catalogue.reports and _names_report(exact, row):
+                named = True
                 if row["title_words"].isdisjoint(winner["title_words"] & wanted):
                     scored = [candidate] + [t for t in scored if t[0] != row]
                 break
+    if (catalog_index.has_find and not keywords and not first and not named and _ESTONIAN.search(exact)
+            and comparisons.ENTRIES.keys().isdisjoint(eligible)):
+        bonus = {rid: value for rid, value in catalog_index.estonian.bonus(phrasings[0]).items()
+                 if rid in eligible and not eligible[rid]["rare"]}
+        if bonus:
+            scored = [(row, score + bonus.get(row["id"], 0), wanted) for row, score, wanted in scored]
+            scored.extend((eligible[rid], bonus[rid], phrasings[0]) for rid in sorted(bonus) if best[rid][0] == 0)
+            scored.sort(key=lambda t: -t[1])
     return _Ranking(scored, old, evidence, first), eligible
 
 

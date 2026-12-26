@@ -479,6 +479,7 @@ PEOPLE_REPORTS = frozenset({
     "MCP/money-ahead",      # the biggest payer and payee of each week by name
     "MCP/what-to-pay",      # the suppliers by name
     "MCP/supplier-overview",  # suppliers by name
+    "MCP/item-prices",        # suppliers by name and prices for individual contacts
     "MCP/customer-overview",  # customers by name
     "MCP/payment-habits",   # who pays late, by name
     "MCP/payment-reminders",        # who owes, with the e-mail address

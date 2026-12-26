@@ -15,6 +15,7 @@ GROUPS = {
     "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "compare": "customer-overview", "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
     "stock": {"deliver": "deliver-today", "to_invoice": "orders-to-invoice", "order": "order-status", "late": "order-status", "free": "item-stock", "item": "item-overview",
+              "item_prices": "item-prices",
               "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
               "documents": "unconfirmed-stock-documents", "confirm": "confirm-check", "twice": "stock-twice",
               "settings": "stock-settings", "counters": "order-counters",
@@ -81,6 +82,7 @@ TEXTS = {
     "ask.late": ("Which sales orders are late?", "Millised müügitellimused on hiljaks jäänud?"),
     "ask.free": ("How many of item 2007 are free to sell?", "Kui palju artiklit 2007 saab veel müüa?"),
     "ask.item": ("Tell me everything about item 2007.", "Räägi mulle kõik artikli 2007 kohta."),
+    "ask.item_prices": ("What do we pay suppliers for item 2006 and what are its sales prices?", "Mis hinnaga me artiklit 2006 ostame ja müüme?"),
     "ask.buy": ("What must we buy for the open sales orders?", "Mida peame avatud müügitellimuste jaoks juurde ostma?"),
     "ask.run_out": (
         "Which items run out in the next weeks, and how much do I order?",

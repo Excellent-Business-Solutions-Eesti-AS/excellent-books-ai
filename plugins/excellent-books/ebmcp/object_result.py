@@ -3,6 +3,7 @@ import re
 from collections import Counter
 from datetime import date
 from functools import partial
+from itertools import product
 
 from . import item_overview, month_overview, profit_change, records, reports, vat_check
 from .comparison_texts import amount_text, say
@@ -12,14 +13,15 @@ from .year_check import _read, _valid, time_limit
 ID = "MCP/object-result"
 _LEDGER = "NL/nominal-ledger-object-result"
 _INCOME, _COST = "3", "4"
-_ONE, _ALL = 10, 45
+_ONE, _ALL, _MONTHS = 10, 45, 20
 _LISTED = 40                # codes named for each type
 _OBJECT = r"\b(objects?|tags?|departments?|cost cent(?:er|re)s?|kulukoh[at]\w*|objekt\w*|osakon\w*|silt\w*|sildid|sildi|märgend\w*)\b"
 _RESULT = (r"\b(results?|profit|loss|income|costs?|expenses?|revenue|compare|comparison|how did|"
            r"tulem\w*|kasum\w*|kahjum\w*|tulu\w*|kulu\w*|võrdle\w*|kuidas lä(ks|heb))\b")
 _OTHER = (r"\b(projects?|projekt\w*|fixed (?:objects?|assets?)|põhivara\w*|postings?|ledger|transactions?|budget\w*|balance sheet|gross profit|"
+          r"kulum(?:i|it|ile|iga)?|simulatsioon\w*|depreciation|simulations?|kontokontroll\w*|account control|"
           r"pearaamat\w*|kande\w*|kanne|eelarve\w*|bilans\w*|müügikat\w*)\b")
-_LABELS = {"object": "object.spec", "type": "object.type", "month": "late.spec.month",
+_LABELS = {"object": "object.spec", "type": "object.type", "month": "late.spec.month", "months": "object.months",
            "from": "post.start", "until": "post.end", "previous_year": "excel.previous_year"}
 
 
@@ -64,7 +66,9 @@ def entry(make, rid):
             for k, v in _LABELS.items()}
     doc = make(rid, "modNL", *(_text(lang, k) for k in ("title", "question") for lang in ("en", "et")), _OBJECT, spec)
     doc["run_hint"] = ("Give object codes or names, or one type. Leave both out to list types and counts. "
-                       "Use month or from and until. Default is year to date. Use TS reports for projects.")
+                       "Use month or from and until. Default is year to date. For 2 to 12 months give months "
+                       "as a list of YYYY-MM values. previous_year defaults to false for that list and true otherwise. "
+                       "Use TS reports for projects.")
     return doc
 
 
@@ -89,13 +93,25 @@ def _periods(spec, today):
     return spans
 
 
+def _groups(spec, today):
+    """Keep the caller's month order and the existing rules for last year's dates."""
+    if "months" not in spec:
+        return [("", _periods(spec, today))]
+    months = spec["months"]
+    if (not isinstance(months, list) or not 2 <= len(months) <= 12
+            or not all(isinstance(m, str) for m in months) or len(set(months)) != len(months)
+            or not spec.keys() & {"object", "type"} or spec.keys() & {"month", "from", "until"}):
+        raise ValueError
+    return [(m, _periods(dict(month=m, previous_year=spec.get("previous_year", False)), today)) for m in months]
+
+
 def check_spec(spec, language, today):
     if str(spec.get("previous_year", True)).strip().lower() not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
         raise reports.SpecError(_text(language, "previous"))
     try:
-        _periods(spec, today)
+        _groups(spec, today)
     except (ValueError, TypeError, OverflowError):
-        raise reports.SpecError(_text(language, "dates")) from None
+        raise reports.SpecError(_text(language, "bad_months" if "months" in spec else "dates")) from None
     if spec.keys() & {"object", "type"}:
         value = spec.get("object", spec.get("type"))
         many = isinstance(value, (list, tuple))
@@ -106,11 +122,11 @@ def check_spec(spec, language, today):
 
 
 def headings(language, spec):
-    from . import comparisons as cmp
-
     if spec.keys() & {"object", "type"}:
         keys = ["column.code", "column.name", "object.income", "object.cost", "object.result"]
-        if cmp._previous(spec):
+        if "months" in spec:
+            keys.insert(2, "column.month")
+        if reports._typed(spec.get("previous_year", "months" not in spec), "boolean"):
             keys += ["column.last_period", "column.change"]
         keys += ["lasts.remark"]
     else:
@@ -217,9 +233,11 @@ def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=No
     reader.report_calls = []
     asked = item_overview._asked(spec.get("object", spec.get("type", [])))
     started = records._now()
-    reader.deadline = min(reader.deadline, started + _ALL)
+    monthly = "months" in spec
+    groups = _groups(spec, today)
+    reader.deadline = min(reader.deadline, started + (_MONTHS if monthly else _ALL))
     header = headings(language, spec)
-    blanks = [""] * (len(header) - 3)
+    blanks = [""] * (len(header) - (4 if monthly else 3))
 
     def read(reg, fields):
         return _read(reader, reg, fields, {}, language, hr_gate)
@@ -230,9 +248,10 @@ def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=No
     failed = [reg for reg, data in (("ObjVc", cards), ("OTVc", types))
               if data is None or any(not r.get("Code") for r in data)]
     if failed:
-        reader.unread = asked or failed
+        reader.unread = [f"{name} {month}" if month else name for month, _ in groups for name in (asked or failed)]
         if "object" in spec:
-            rows = [(name, "", *blanks, say(language, "cmp.wait.unread", source="ObjVc")) for name in asked]
+            rows = [(name, "", *([month] if month else []), *blanks, say(language, "cmp.wait.unread", source="ObjVc"))
+                    for month, _ in groups for name in asked]
         return title, rows, [say(language, "cmp.asset.unread", names=", ".join(reader.unread))]
     if not asked:
         counts = Counter(c.get("OTCode", "") for c in cards)
@@ -268,10 +287,15 @@ def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=No
     if not selected:
         return title, [], notes
 
-    if len(selected) == 1:
-        reader.deadline = min(reader.deadline, started + _ONE)
-    spans = _periods(spec, today)
-    title += " · " + " / ".join(profit_change._named(*span) for span in spans)
+    if monthly:
+        fit = 60 // (len(selected) * len(groups[0][1]))
+        if len(groups) > fit:
+            raise reports.SpecError(text("month_limit", n=fit))
+        notes.append(text("month_detail"))
+    else:
+        if len(selected) == 1:
+            reader.deadline = min(reader.deadline, started + _ONE)
+        title += " · " + " / ".join(profit_change._named(*span) for span in groups[0][1])
     notes.append(text("overlap"))
     with time_limit(reader, _ONE):
         turned = profit_change._turned(reader, hr_gate)
@@ -279,14 +303,14 @@ def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=No
     if "AccVc" in reader.denied_registers:
         return profit_change._denied(ID, language, "AccVc")
     kinds = {r.get("AccNumber"): r.get("AccType", "0") for r in chart or []}
-    empty, empty_last, denials = [], [], []
-    for code, card in selected.items():
+    empty, empty_last, nothing, denials = [], [], [], []
+    for (month, spans), (code, card) in product(groups, selected.items()):
+        label = f"{code} {month}" if month else code
         remarks = [say(language, "cmp.column.closed")] if card.get("TerminateFlag") == "1" else []
         with time_limit(reader, _ONE):
             figures, statements, reason, fallback = _one(reader, code, spans, kinds, turned, language, hr_gate)
             if not card and figures is not None and not any(side for side, _ in statements):
-                notes.append(say(language, "cmp.item.missing", items=code))
-                continue
+                nothing.append(code)
             if not card:
                 remarks.append(text("no_card"))
             if isinstance(reason, dict):
@@ -295,11 +319,11 @@ def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=No
             if reason:
                 remarks.append(reason)
             if figures is None:
-                reader.unread.append(code)
+                reader.unread.append(label)
                 values = blanks
             else:
                 values, accounts = figures
-            row = (code, card.get("Comment", ""), *values, " ".join(remarks))
+            row = (code, card.get("Comment", ""), *([month] if month else []), *values, " ".join(remarks))
             rows.append(row)
             if where:
                 printed = dict(zip(header, row))
@@ -307,14 +331,14 @@ def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=No
                     continue
             if figures is None:
                 room = 3 - len(reader.report_calls)
-                if room and fallback and report_offered and report_offered(profit_change._REPORT, reader.session):
+                if not monthly and room and fallback and report_offered and report_offered(profit_change._REPORT, reader.session):
                     reader.report_calls.extend(_call(profit_change._REPORT, code, s) for s in fallback[:room])
                 continue
             if not statements[0][0]:
                 empty.append(code)
             elif len(statements) == 2 and not statements[1][0]:
                 empty_last.append(code)
-            if len(selected) == 1:
+            if not monthly and len(selected) == 1:
                 if accounts:
                     notes.extend(_detail(language, statements, accounts))
                 if report_offered and report_offered(_LEDGER, reader.session):
@@ -323,6 +347,12 @@ def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=No
                         reader.report_calls.append(_call(_LEDGER, code, spans[1]))
     if denials and len(denials) == len(rows):
         return denials[0]
+    # Name what holds for the whole question. A single empty month shows its zeros in the row.
+    nothing, empty, empty_last = ([c for c, n in Counter(codes).items() if n == len(groups)] for codes in (nothing, empty, empty_last))
+    if nothing:                 # no card and no posting: a wrong code
+        rows = [row for row in rows if row[0] not in nothing]
+        empty = [c for c in empty if c not in nothing]
+        notes.append(say(language, "cmp.item.missing", items=", ".join(nothing)))
     for key, codes in (("empty", empty), ("empty_last", empty_last)):
         if codes:
             notes.append(text(key, names=", ".join(codes)) if len(codes) <= 5 else text(key + "_count", n=len(codes)))

@@ -98,7 +98,7 @@ RULES:
 
 find_report first for: what needs me today; month results; why profit changed; object result; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
 month close, VAT check, late entries; postings: account, text, amount; e-invoices to enter; confirm purchase invoices; confirm goods receipts; prices: below cost, rises, new;
-orders: status, to invoice, deliver; incoming goods; item table; customer table; supplier table; stock: free, unsold,
+orders: status, to invoice, deliver; incoming goods; item prices; item table; customer table; supplier table; stock: free, unsold,
 to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
 contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
@@ -106,7 +106,7 @@ Unknown field: describe_register.
 
 One call at a time to Books.
 - find_report(question): English keywords if non-English; never guess a report id. Use its `run` card.
-- run_report(id, spec): `language`, `periods`. Printed headings for `where`, `sum`, `group_by`.
+- run_report(id, spec): `language`, `periods`. Headings for `where`, `sum`, `group_by`.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. Codes: where={key: [up to 100]}. Open receivables
   ARVc, payables APVc; RVal is OUTSTANDING, never turnover.
 - show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). links=true.
@@ -1656,7 +1656,8 @@ async def find_report(question: Annotated[str, Field(description=(
     remind about unpaid invoices today (`reminders` holds the data for the texts); sales, purchases or gross profit by month, customer or item; whether a month can be closed and what is still open in it; why the sales or purchase ledger does not
     match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
-    Deficiency List are right; prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
+    Deficiency List are right; item prices (one item's purchase prices by supplier, base price and sales prices by price list and contact);
+    prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
     not invoiced; which delivered orders are not invoiced, with the invoices ready to plan; a table of up to 25 customers with sales, open invoices and orders;
     a table of up to 25 suppliers with purchases, unpaid bills and open purchase orders; object result;
     where an order is stuck, a customer's open or late
@@ -2215,10 +2216,10 @@ async def run_report(id: Annotated[str, Field(description=(
             return refusal
     try:
         if periods is not None:
+            if id in comparisons.ENTRIES:
+                raise reports.SpecError(comparisons.period_help(doc))
             if download:
                 raise reports.SpecError("Leave download out when using periods because one file holds one period.")
-            if id in comparisons.ENTRIES:
-                raise reports.SpecError("Ready answers take their own months, so leave periods out.")
             if doc.get("reader") == "server_log":
                 raise reports.SpecError("Leave periods out when reading the server log.")
             period_specs, period_note = reports.period_specs(doc, spec, periods)
@@ -2487,7 +2488,8 @@ async def show_documents(register: Annotated[str, Field(description=(
             invoices, "PUVc" goods receipts, "SHVc" deliveries, "TRVc" transactions,
             "CUVc" customers and suppliers, "INVc" items
         numbers: 1 to 10 document numbers, e.g. ["2154"]. On Books 8.5.56.1381 or newer,
-            give TRVc numbers exactly as printed in the Books user's language ("ARVE.286", "2026.1").
+            give TRVc numbers as printed ("ARVE.286", "PAYMT.86", "2026.1"). For known prefixes,
+            the connector also tries the Estonian, English and Russian spellings.
             On any build, use "60:1" or "60/1" for a journal entry in fiscal year code 60,
             or "IVVc:286" or "201:286" for a transaction from a sales invoice.
             For an overview, give one contact or item code.

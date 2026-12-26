@@ -182,6 +182,8 @@ def after_records(session, register, sort, span, match, where, group_by, sums, n
         field = ""
     period = (sort, span) if span and sort and sort.endswith("Date") else None
     codes = _in_a_row(seen, register, "" if field in _MARKS or field == _PAST else field, values, now, period)
+    if (register, field) in (("PIVc", "ItemCode"), ("PLVc", "ArtCode")) and len(values) == 1 and not (group_by or sums):
+        return _tell(seen, now, f"{cmp.item_prices.text('en', 'hint')}: run_report {cmp.item_prices.ID} with spec={_spec(item=values[0])}.")
     if register == "TRVc" and reads > 1 and (call := posting_call(sort, span, where, match=match, group_by=group_by)):
         return _tell(seen, now, call)
     if line := _line(seen, register, fields, now):

@@ -287,7 +287,7 @@ def excerpts(answer, language, spec, group_by):
                 group[key] = label
 
 
-_ASKED = 20                 # printed numbers that Books may be asked about in one answer
+_ASKED = 20                 # requests per page, including translated prefixes
 
 
 def _printed_from(printed, name, comments, headers):
@@ -302,19 +302,24 @@ def _begins(own, printed):
 def _identities(reader, numbers):
     """Only Books can translate the company's printed prefixes and fiscal years to IntYc."""
     resolved = {}
+    allowance = iter(range(_ASKED))
     for number in dict.fromkeys(numbers):
         if reader.remaining() <= 0:
             break
         if "." not in number:
             continue
         try:
-            identity = documents._printed_transaction(reader.session, number, reader.remaining())
+            identity = documents._printed_transaction(reader.session, number, reader.remaining(), allowance)
         except (erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
             raise
         except (OSError, erp.ErpError, erp.HTTPException):
             continue
+        if identity is None:
+            break
         if isinstance(identity, list):
             resolved[number] = tuple(identity)
+        elif identity["error"] in ("noaccess", "blocked"):
+            resolved[number] = identity["error"]        # none of the transactions that we read
     return resolved
 
 
@@ -385,8 +390,8 @@ def signs(reader, rows, header, notes, language, hr_gate, spec, where, group_by,
     # A transaction the person may not see can share its number with another: the printed text tells them apart.
     fitting = {id(row): {identity: own for identity, own in candidates[key].items() if _printed_from(row[description], row[header[1]], *own[1:])}
                for row, key in zip(shown, keys)}
-    # Two transactions fit only rarely (a sale and a purchase with one number, day and sum). Only then ask Books: one call for each number.
-    asked = _identities(reader, list(dict.fromkeys(row[header[2]] for row in shown if len(fitting[id(row)]) > 1))[:_ASKED])
+    # Ask Books only when several transactions fit the same posting.
+    asked = _identities(reader, (row[header[2]] for row in shown if len(fitting[id(row)]) > 1))
     found = []
     for row, key in zip(shown, keys):
         fits = fitting[id(row)]

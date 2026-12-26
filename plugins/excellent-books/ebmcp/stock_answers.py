@@ -108,7 +108,7 @@ def _quantity(row, key):
     return Decimal(row.get(key) or 0)
 
 
-def _filtered(reader, reg, names, code, today):
+def _filtered(reader, reg, names, code, today, *, range_only=False):
     """Page a single repeated key by offset. A date window always needs both ends."""
     from . import comparisons
 
@@ -116,6 +116,8 @@ def _filtered(reader, reg, names, code, today):
     params = dict(fields=",".join(names), timeout=records.TIMEOUT, limit=records.READ_CAP + 1)
     if code and not (":" in code or "%" in code):
         params.update(sort=key, range=f"{code}:{code}")
+    elif range_only:
+        raise OSError
     if reg == "ItemHistVc":
         params["limit"] = HISTORY_ROWS + 1
     rows = []
@@ -125,7 +127,7 @@ def _filtered(reader, reg, names, code, today):
         try:
             reply = reader.rest_get("/" + reg, **params)
         except OSError:
-            if reader.last_status != 200 or "range" not in params:
+            if range_only or reader.last_status != 200 or "range" not in params:
                 raise
             del params["range"], params["sort"]
             continue

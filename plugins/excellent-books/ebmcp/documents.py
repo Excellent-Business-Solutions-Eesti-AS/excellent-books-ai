@@ -230,7 +230,9 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
     for index, (wanted, plain) in enumerate(addresses):
         try:
             lookup_date = date
+            printed = None
             if sub_key and "." in plain:
+                printed = plain
                 resolved = _printed_transaction(session, plain, _remaining(deadline))
                 if isinstance(resolved, dict):
                     if resolved["error"] == "notfound" and len(numbers) > 1:
@@ -259,13 +261,15 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
                              % (plain, len(matches) - len(exact), key))
             matches = exact
         if not matches:
-            missing.append(plain)
+            missing.append(printed or plain)
         elif sub_key and len(matches) > 1:
             ambiguous[plain] = [d["header"].get(sub_key, "") for d in matches]
         else:
             if len(matches) > 1:
                 notes.append("%s matched %d documents. Only the first is shown."
                              % (plain, len(matches)))
+            if printed:
+                matches[0]["printed_number"] = printed
             found.append(matches[0])
 
     if ambiguous:
@@ -851,8 +855,37 @@ def _register_of(sub_system: str) -> Optional[str]:
     return next((r for r, code in SUB_SYSTEMS.items() if code == sub_system), None)
 
 
-def _printed_transaction(session, number: str, timeout):
+# Estonian, English (also every other report language) and Russian. Measured on 5,201 postings, Books 8.5.56.1381.
+_PRINTED_PREFIXES = {
+    "201": ("ARVE", "S/INV", "СЧ/КЛ"),
+    "202": ("LAEK", "RECPT", "ПЛ/КЛ"),
+    "203": ("OST", "P/INV", "СЧ/П"),
+    "204": ("TAS", "PAYMT", "ПЛ/П"),
+    "205": ("SIS", "GREC", "ПСТПЛ"),
+    "206": ("LÄH", "DELIV", "ОТГР"),
+    "207": ("KULU", "EXPNS", "АВ/ОТЧЕТ"),
+    "209": ("LLIIK", "STMOV", "ПРМ"),
+    "213": ("LMK", "STDPR", "СПИС"),
+    "220": ("TAG", "RETURN", "ВОЗВРАТ"),
+    "237": ("TAGH", "RETPU", "ВЗВПС"),
+}
+_PRINTED_SUB = {prefix: sub for sub, forms in _PRINTED_PREFIXES.items() for prefix in forms}
+
+
+def _printed_forms(number):
+    """Try the company's own spelling first. Only translations need a subsystem check."""
+    yield number, None
+    prefix, _, digits = number.partition(".")
+    sub = _PRINTED_SUB.get(prefix)
+    if sub and re.fullmatch("[0-9]+", digits):
+        for other in dict.fromkeys(_PRINTED_PREFIXES[sub]):
+            if other != prefix:
+                yield f"{other}.{digits}", sub
+
+
+def _printed_transaction(session, number: str, timeout, allowance=None):
     """Only Books knows the printed prefix and the user's account access."""
+    deadline = time.monotonic() + timeout
     # A local session learns its build on the first login.
     if isinstance(session, erp.Session) and session.system_version is None and not session.cookie:
         session.login()
@@ -860,22 +893,35 @@ def _printed_transaction(session, number: str, timeout):
         return {"error": "printed_number_unavailable",
                 "why": ("Printed numbers require Books 8.5.56.1381 or newer. Give the "
                         "register and number (IVVc:286) or the number and transaction date.")}
-    response = session.sub_action("getreporttransaction", number=number, timeout=timeout)
-    try:
-        reply = response.json() if response.status == 200 else None
-    except ValueError:
-        reply = None
-    if isinstance(reply, dict):
+    for form, expected in _printed_forms(number):
+        left = _remaining(deadline)
+        if allowance is not None and next(allowance, None) is None:
+            return None
+        response = session.sub_action("getreporttransaction", number=form, timeout=left)
+        try:
+            reply = response.json() if response.status == 200 else None
+        except ValueError:
+            break
+        if not isinstance(reply, dict):
+            break
         error = reply.get("error")
-        if error == "notfound":
-            return {"error": error, "why": "Give the number exactly as printed in the Books user's language."}
+        if error == "notfound" and "trid" not in reply:
+            continue
         if error == "noaccess":
             return {"error": error, "why": "You do not have access to this transaction."}
         if error == "blocked":
             return {"error": error, "why": "This transaction includes an account you may not see."}
         trid = reply.get("trid")
         if not error and isinstance(trid, str) and re.fullmatch(r"[0-9]+/[0-9]+", trid):
-            return trid.split("/")
+            identity = trid.split("/")
+            if expected is None or identity[0] == expected:
+                return identity
+            continue            # here the prefix means something else
+        break
+    else:
+        why = ("Books could not find this transaction. Check the printed number and fiscal year."
+               if expected else "Give the number exactly as printed in the Books user's language.")
+        return {"error": "notfound", "why": why}
     return {"error": "erp_refused", "why": "Books could not resolve the printed transaction number."}
 
 
@@ -959,6 +1005,8 @@ def _summary(register: str, key: str, doc: dict) -> dict:
     sub_key = SUB_KEYS.get(register)
     if sub_key:
         summary["sub_system"] = header.get(sub_key)
+        if "printed_number" in doc:
+            summary["printed_number"] = doc["printed_number"]
     if line_count > len(doc["rows"]):
         summary["lines_omitted"] = line_count - len(doc["rows"])
     return summary

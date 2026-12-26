@@ -28,7 +28,7 @@ from . import month_close
 from . import bills_to_confirm
 from . import object_result, profit_change
 from . import postings
-from . import customer_overview, item_overview, supplier_overview
+from . import customer_overview, item_overview, item_prices, supplier_overview
 from . import what_to_pay
 
 LATE = "MCP/late-entries"
@@ -65,6 +65,7 @@ _CLOSE[profit_change.ID] = profit_change
 _CLOSE[object_result.ID] = object_result
 _CLOSE[postings.ID] = postings
 _CLOSE[item_overview.ID] = item_overview
+_CLOSE[item_prices.ID] = item_prices
 _CLOSE[customer_overview.ID] = customer_overview
 _CLOSE[supplier_overview.ID] = supplier_overview
 _CLOSE[what_to_pay.ID] = what_to_pay
@@ -299,6 +300,7 @@ _OWN_WORDS = sorted(((words, rid) for rid, several in {
     supplier_overview.ID: "supplier table; table of up to 25 suppliers",
     customer_overview.ID: "customer table; table of up to 25 customers",
     item_overview.ID: "item in full; everything about one item; item table; table of up to 25 items",
+    item_prices.ID: "item prices",
     postings.ID: "postings: account, text, amount; TRVc postings: account, text, amount",
     INVOICE_CHANGE: "why an invoice cannot be changed or un-confirmed; can't confirm/change",
     EINVOICES: "e-invoices to enter",
@@ -343,6 +345,9 @@ def matches(rid, question, keywords):
     if rid != customer_overview.ID and question and customer_overview.matches(question, ""):
         return False
     if rid == GROSS_PROFIT and object_result.matches(question, keywords):
+        return False
+    if rid == item_prices.ID and (new_sales_prices.matches(question, keywords) or purchase_rises.matches(question, keywords)
+                                 or any(re.search(ENTRIES[PRICES]["keywords"], s.casefold()) for s in (question, keywords) if s)):
         return False
     if rid in (purchase_rises.ID, GROSS_PROFIT, PRICES) and new_sales_prices.matches(question, keywords):
         return False            # "new prices with a margin of 30 %" asks for prices
@@ -521,6 +526,23 @@ def _listing(session, reg, fields, *, unchecked=None):
         refused = records._not_declared(reg, declared, fields)
         if not refused or attempt or not register_fields.refresh(session):
             return refused
+
+
+def period_help(doc):
+    """Direct the caller to the date choices this answer actually declares."""
+    spec = doc["spec"]
+    dates = {"sStartDate", "sEndDate", "month", "months", "from", "to", "until", "date", "since",
+             "filed", "year", "previous_year", "against", "days", "weeks", "period", "old"}
+    fields = [name for name, field in spec.items() if name in dates or field.get("type") == "date"]
+    if not fields:
+        return "This answer has no period selection. Leave periods out."
+    choices = ", ".join("spec." + name for name in fields)
+    if "by" in spec:
+        choices += " with by=month"
+    help_text = f"Leave periods out and choose the applicable fields from {choices}."
+    if doc["id"] == object_result.ID and "months" in spec:
+        help_text += " For several months, use spec.months with 2 to 12 distinct YYYY-MM values. Excel is available."
+    return help_text
 
 
 def check_spec(doc, spec, language="en"):
@@ -801,7 +823,10 @@ class _TooMany(Exception):
 def _cards(reader, reg, fields, codes, language, advice="", filters=None):
     """The records of these codes only. A company can have 275,000 item cards and open orders for 40 of them."""
     try:
-        rows = _needed(reader, reg, fields, codes, filters or {})
+        if (reg, fields[0]) in (("PIVc", "ItemCode"), ("PLVc", "ArtCode")) and len(codes) == 1 and not filters:
+            rows, _ = stock_answers._filtered(reader, reg, fields, next(iter(codes)), None, range_only=True)
+        else:
+            rows = _needed(reader, reg, fields, codes, filters or {})
     except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
         raise
     except _TooMany as exc:
@@ -1081,6 +1106,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 module = _CLOSE[rid]
                 options = {"filtered": True} if rid == postings.ID and where else {}
                 header = module.headings(language, spec, **options)
+                if rid == item_prices.ID and sums:
+                    raise reports.SpecError(item_prices.text(language, "no_sum"))
                 if rid == object_result.ID:
                     if sums:
                         raise reports.SpecError(say(language, "cmp.object.overlap"))
@@ -1104,6 +1131,10 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 if failure:
                     return failure
             match = _exact(rows, where, code_fields=(header[1],)) if rid == CARD_GAPS else None
+            if rid == item_prices.ID:
+                match = _exact(rows, where, code_fields=[header[i] for i in (1, 4, 5, 7)])
+                header = [h for h in header if h in (select or ()) or any(r[h] != "" for r in rows)]
+                select = select or header
             if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID):
                 match = _exact(rows, where, code_fields=(header[0],))
             if rid in (customer_overview.ID, supplier_overview.ID):
@@ -1129,7 +1160,7 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             if not full_table and "budget_note" in reports.fit_budget(answer):
                 notes.append(answer.pop("budget_note"))
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
-            if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID) and reader.unread:
+            if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID, item_prices.ID) and reader.unread:
                 answer.update(not_read=reader.unread, partial=True)
             if rid == object_result.ID and reader.report_calls and not full_table and not group_by:
                 shown = [r[header[0]] for r in rows if match(r)][:len(answer["rows"])]
