@@ -10,9 +10,9 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from functools import partial
 
-from . import erp, reports
+from . import erp, reports, stock_answers
 from . import purchase_rises as rises
-from .comparison_texts import amount_text, say
+from .comparison_texts import amount_text, decimal_sign, say
 from .ledger_check import _value
 from .money_ahead import _open
 from .payment_reminders import _spans
@@ -123,7 +123,7 @@ def _order(rows, drafted):
     return dict(n=head["SerNr"], h=head, items=items, open=open_, confirmed={i: invoiced[i] - drafted[i] for i in items},
                 wait={i: max(_ZERO, shipped[i] - invoiced[i]) for i in items},
                 bill={i: (ordered if every else shipped)[i] - invoiced[i] for i in items},
-                left=any(ordered[i] > shipped[i] for i in items), over=any(shipped[i] > ordered[i] for i in open_))
+                left=any(ordered[i] > shipped[i] for i in items), over=[i for i in items if i in open_ and shipped[i] > ordered[i]])
 
 
 def _first(o, deliveries):
@@ -173,8 +173,26 @@ def run(reader, spec, language, hr_gate, today):
     def listed(numbers):
         return ", ".join(numbers[:_NAMED]) + (" …" if len(numbers) > _NAMED else "")
 
-    customer, least = str(spec.get("customer", "")).strip().casefold(), _days(spec.get("days", 0))
-    lines = read("cmp.deliver.read_orders", "ORVc", "OSFlag SerNr " + _HEAD, "1", _ROWS, {"filter.Closed": "0"})
+    def quantities(o, rows, *fields):
+        """What the order itself says about these rows."""
+        names = [say(language, "cmp.order." + dict(Quant="ordered", Shipd2="delivered", Invd="invoiced")[f]).lower() for f in fields]
+        parts = [f"{o['items'][i]['ArtCode']}: " + ", ".join(f"{name} {decimal_sign(language, stock_answers._number(_value(o['items'][i], f)))}"
+                                                            for name, f in zip(names, fields)) for i in rows]
+        return " (" + "; ".join(parts[:_NAMED]) + ("; …" if len(parts) > _NAMED else "") + ")"
+
+    code, least = str(spec.get("customer", "")).strip(), _days(spec.get("days", 0))
+    customer, own = code.casefold(), bool(re.fullmatch(r"[^:,%]+", code))
+    # One customer: the orders this customer pays (the payer has no index, so Books filters the open orders), and the customer's own orders.
+    lines = read("cmp.deliver.read_orders", "ORVc", "OSFlag SerNr " + _HEAD, "1", _ROWS,
+                 {"filter.Closed": "0", **({"filter.InvoiceToCode": code} if own else {})})
+    if own and lines is not None:
+        paid = {rows[0]["SerNr"] for rows in lines}
+        more = read("cmp.deliver.read_orders", "ORVc", "CustCode SerNr OSFlag " + _HEAD.removeprefix("CustCode "), f"{code}:{code}", _ROWS,
+                    {"filter.OSFlag": "1", "filter.Closed": "0"})
+        if not lines and more == []:            # imported orders can lack the mark
+            more = read("cmp.deliver.read_orders", "ORVc", "CustCode SerNr OSFlag " + _HEAD.removeprefix("CustCode "), f"{code}:{code}", _ROWS,
+                        {"filter.Closed": "0"}) or []           # finished orders are seldom closed: too many of them are said in a note
+        lines = None if more is None else lines + [rows for rows in more if rows[0]["SerNr"] not in paid]
     if lines is None:
         return title, [], [text("unreadable", names=unread[0])]
     base = next((r["BaseCur1"] for r in read("cmp.month.base", "BaseCurBlock", "BaseCur1") or [] if r.get("BaseCur1")), "")
@@ -271,9 +289,9 @@ def run(reader, spec, language, hr_gate, today):
         if kind != "goods_left" and any(o["bill"][i] > o["wait"][i] for i in o["items"]):
             stops.append(text("undelivered"))
         if o["over"]:
-            stops.append(text("over"))
-        if any(q < 0 for q in o["bill"].values()):
-            stops.append(text("returned"))
+            stops.append(text("over") + quantities(o, o["over"], "Quant", "Shipd2"))
+        if minus := [i for i, q in o["bill"].items() if q < 0]:
+            stops.append(text("returned") + quantities(o, minus, "Quant", "Shipd2", "Invd"))
         if kind:
             stops.append(text(kind))
         if factor is None:

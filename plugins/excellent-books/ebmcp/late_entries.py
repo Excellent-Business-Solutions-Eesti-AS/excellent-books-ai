@@ -9,6 +9,7 @@ from .comparison_texts import amount_text, plural, say
 from .ledger_check import _value
 from .year_check import _read, _show, _valid
 
+_MOST = 50_000       # transactions of one month: only their headers, two seconds for 5,000 on the biggest test database
 _DOCUMENTS = {
     "201": ("sales_invoice", "IVVc"), "202": ("customer_receipt", "IPVc"),
     "203": ("purchase_invoice", "VIVc"), "204": ("supplier_payment", "OPVc"),
@@ -160,9 +161,10 @@ def run(reader, spec, language, hr_gate, today):
     title = text("title")
     codes = {y.get("IntYc", "") for y in years or []}
     audit = "year" in spec
+    unread = text("transactions", most=f"{records.READ_CAP if audit else _MOST:,}".replace(",", "," if language == "en" else " "))
     if not codes or any(not c.isdecimal() or c in _DOCUMENTS for c in codes):
         reader.cut = True
-        return title, [], [text("unread", name=text("years")), text("transactions")]
+        return title, [], [text("unread", name=text("years")), unread]
     if audit:
         year = str(spec["year"])
         selected = [y["IntYc"] for y in years if y.get("YearCode") == year]
@@ -174,12 +176,12 @@ def run(reader, spec, language, hr_gate, today):
     else:
         start, end, filed = _period(spec, today)
         title = text("month", month=_show(start[:7]), day=_show(filed))
-        rows = read("TRVc", "TransDate IntYc Number RegDate LastChangeDate DSum", period=f"{start}:{end}")
+        rows = read("TRVc", "TransDate IntYc Number RegDate LastChangeDate DSum", period=f"{start}:{end}", record_cap=_MOST)
     if rows is None or any(not (r.get("Number") and r.get("IntYc", "").isdecimal() and _valid(r.get("RegDate"))
                                  and _valid(r.get("TransDate")) and (audit or _valid(r.get("LastChangeDate"))))
                            for r in rows):
         reader.cut = True
-        return title, [], [text("transactions")]
+        return title, [], [unread]
     if audit:
         return title, *_audit(rows, language)
 

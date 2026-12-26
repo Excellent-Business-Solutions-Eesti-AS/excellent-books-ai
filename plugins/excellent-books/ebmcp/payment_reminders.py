@@ -9,7 +9,7 @@ from datetime import date
 from decimal import Decimal
 from functools import partial
 
-from . import payment_habits, reports, unconfirmed_payments
+from . import money_ahead, payment_habits, records, reports, unconfirmed_payments
 from .comparison_texts import amount_text, say
 from .ledger_check import _value
 from .money_ahead import _open
@@ -178,8 +178,16 @@ def run(reader, spec, language, hr_gate, today):
     customer, least = str(spec.get("customer", "")).strip().casefold(), _days(spec.get("days", 1))
     base = next((r["BaseCur1"] for r in read("BaseCurBlock", "BaseCur1") or [] if r.get("BaseCur1")), "")
     plain = customer if re.fullmatch(r"[^:,%]+", customer) else ""         # one customer: only their invoices are read
-    sales = read("ARVc", ("CustCode InvoiceNr" if plain else "InvoiceNr CustCode") + " CustName DueDate BookRVal RVal ARCurncyCode OfficialSerNr",
-                 f"{plain}:{plain}" if plain else None)
+    fields = ("CustCode InvoiceNr" if plain else "InvoiceNr CustCode") + " CustName DueDate BookRVal RVal ARCurncyCode OfficialSerNr"
+    sales = None
+    if reader.brief and not plain:          # one topic of many: no time for 100,000 open invoices
+        quiet = partial(_read, reader, spec={}, language=language, hr_gate=hr_gate, filters={})
+        sales = quiet("ARVc", fields, record_cap=records.READ_CAP)
+        if sales is None and money_ahead.far_too_many(quiet, "ARVc", today):
+            unread.append(say(language, "cmp.wait.ARVc"))
+            return failed()
+    if sales is None:
+        sales = read("ARVc", fields, f"{plain}:{plain}" if plain else None)
     if sales is None:
         return failed()
     ours = lambda r: not customer or r.get("CustCode", "").casefold() == customer

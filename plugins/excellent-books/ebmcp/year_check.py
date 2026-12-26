@@ -181,12 +181,12 @@ def stock_settings(session):
     return None if rows is None else (rows or [{}])[0]
 
 
-def plan_warnings(session, register, day, confirming, *, receipt=None, years=None):
-    """receipt: for a goods receipt, a function that gives its stock settings."""
-    if not _valid(day) or not (receipt or register in ("IVVc", "VIVc", "TRVc", "ExpVc", "IPVc", "OPVc")):
-        return []
+_LOCKS = {"IVVc": "SLLock", "VIVc": "PLLock", "TRVc": "TRLock"}
+
+
+def date_warnings(register, day, confirming, calendar, locks):
+    """What the fiscal years and the lock dates say about a posting date. A read that failed says nothing."""
     warnings = []
-    calendar = _optional(session, "YearBlock", "StartDate EndDate", years)
     if calendar and not _active(calendar, day):
         first, last = min(r["StartDate"] for r in calendar), max(r["EndDate"] for r in calendar)
         key, args = "year_gap", {}
@@ -197,10 +197,19 @@ def plan_warnings(session, register, day, confirming, *, receipt=None, years=Non
         if not confirming and register != "TRVc":
             key += "_draft"
         warnings.append(message(key, day=_show(day), **args))
-    if field := {"IVVc": "SLLock", "VIVc": "PLLock", "TRVc": "TRLock"}.get(register):
-        for row in _optional(session, "DBLockBlock", field) or []:
-            if day <= row.get(field, ""):
-                warnings.append(message("date_locked", day=_show(row[field])))
+    for row in locks or []:
+        if day <= row.get(_LOCKS[register], ""):
+            warnings.append(message("date_locked", day=_show(row[_LOCKS[register]])))
+    return warnings
+
+
+def plan_warnings(session, register, day, confirming, *, receipt=None, years=None):
+    """receipt: for a goods receipt, a function that gives its stock settings."""
+    if not _valid(day) or not (receipt or register in ("IVVc", "VIVc", "TRVc", "ExpVc", "IPVc", "OPVc")):
+        return []
+    calendar = _optional(session, "YearBlock", "StartDate EndDate", years)
+    locks = _optional(session, "DBLockBlock", _LOCKS[register]) if register in _LOCKS else []
+    warnings = date_warnings(register, day, confirming, calendar, locks)
     if receipt and (receipt() or {}).get("BKSHUpdOnPU") == "1":
         count = len(_optional(session, "SHVc", "OKFlag") or [])
         if count == 1 or count > 1000:

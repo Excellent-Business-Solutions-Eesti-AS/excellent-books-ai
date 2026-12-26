@@ -32,6 +32,8 @@ def supplier(session, header):
                                   "Nothing was planned." % code)
     if card is None:
         card = {**(more and changes._read_card(session, "CUVc", code) or {}), "unread": "1"}
+    if card.get("Code"):
+        header["VECode"] = card["Code"]         # in the letters of the card
     terms, given = str(card.get("VEPayDeal") or "").strip(), str(header.get("PayDeal") or "").strip()
     if not given and "unread" in card:
         raise changes.ChangeError("I could not read the card of supplier %s, so I do not know the payment terms. Give PayDeal and plan "

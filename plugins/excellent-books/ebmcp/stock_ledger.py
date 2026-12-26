@@ -181,7 +181,11 @@ def compare(lines, entries, openings, accounts, start, day, *, manual=(), balanc
 
 
 def _balances(reader, accounts, day, years, hr_gate):
-    """{account: what the balance sheet shows}, or None."""
+    return _sheet(reader, accounts, day, years, hr_gate) or None
+
+
+def _sheet(reader, accounts, day, years, hr_gate):
+    """{account: what the balance sheet shows}, or None. An account without a place on it is not there, whatever its balance is."""
     doc = remote_catalog.report("NL/balance-sheet")
     if not doc or hr_gate(doc=doc) or reports.gate(doc, reader.session) or reader.remaining() <= 0:
         return None
@@ -189,13 +193,15 @@ def _balances(reader, accounts, day, years, hr_gate):
     try:
         sheet = reports.run(doc, reader.session, dict(sStartDate=start, sEndDate=day, AccSpec=0), raw=True,
                             timeout=min(60, reader.remaining()))
-        rows = [list(r.values()) for r in sheet.get("records", [])] if "error" not in sheet else []
+        if "error" in sheet:
+            return None
+        rows = [list(r.values()) for r in sheet.get("records", [])]
         found = {str(r[0]).strip(): _cell(r[-1]) for r in rows if len(r) >= 4 and str(r[0]).strip() in accounts}
     except (erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
         raise
     except (OSError, erp.HTTPException, erp.ErpError, InvalidOperation):
         return None
-    return found or None
+    return found
 
 
 def _collect(read, first, day, keep):

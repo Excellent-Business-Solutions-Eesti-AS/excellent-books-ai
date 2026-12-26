@@ -199,8 +199,9 @@ def resolve_item(items: list, token, *, code_only=False) -> dict:
     fields = (("Code", "code"), ("BarCode", "barcode"),
               ("AlternativeCode", "alternative_code"), ("EUCodex", "eu_code"))
     for field, label in fields[:1] if code_only else fields:
-        hits = ([it for it in items if _clean(it.get(field)).casefold() == folded] if code_only
-                else [it for it in items if _clean(it.get(field)) == needle])
+        hits = [it for it in items if _clean(it.get(field)) == needle]
+        if code_only and not hits:
+            hits = [it for it in items if _clean(it.get(field)).casefold() == folded]
         if len(hits) == 1:
             return {"code": _clean(hits[0].get("Code")), "name": _clean(hits[0].get("Name")),
                     "matched_on": label, "closed": _is_closed(hits[0])}
@@ -212,6 +213,13 @@ def resolve_item(items: list, token, *, code_only=False) -> dict:
     if code_only:
         raise PlanError("This company has more than 20,000 items, so an item is found by its code "
                         f"only. Not found: {needle}. Find the code with find_records on INVc.")
+    hits = [it for it in items if _clean(it.get("Code")).casefold() == folded]
+    if len(hits) == 1:                          # the code in other letters: Books finds it too
+        return {"code": _clean(hits[0].get("Code")), "name": _clean(hits[0].get("Name")),
+                "matched_on": "code", "closed": _is_closed(hits[0])}
+    if len(hits) > 1:
+        raise Ambiguous("%r matches %d items by code: %s. Give the Books item code."
+                        % (needle, len(hits), ", ".join(_clean(h.get("Code")) for h in hits)))
     hits = [it for it in items if _clean(it.get("Name")).casefold() == folded]
     if len(hits) == 1:
         return {"code": _clean(hits[0].get("Code")), "name": _clean(hits[0].get("Name")),
@@ -682,6 +690,8 @@ def resolve_vendor(vendors: list, token) -> dict:
     for field, label in VENDOR_KEYS:
         hits = [v for v in vendors
                 if _clean(v.get(field)) and _clean(v.get(field)).replace(" ", "").casefold() == squashed]
+        if field == "Code":
+            hits = [v for v in hits if _clean(v.get(field)) == needle] or hits
         if len(hits) == 1:
             return {"code": _clean(hits[0].get("Code")), "name": _clean(hits[0].get("Name")),
                     "matched_on": label, "closed": _is_closed(hits[0])}

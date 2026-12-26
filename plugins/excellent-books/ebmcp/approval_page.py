@@ -21,7 +21,7 @@ import time
 import unicodedata
 from urllib.parse import parse_qs
 
-from . import attachments, config, page_texts, preview_texts, privacy, write_outcome
+from . import attachments, comparison_texts, config, page_texts, preview_texts, privacy, write_outcome
 from .approval import (ApprovalError, AttachmentError, AttachmentsBusy, ConnectionChanged, Declined,
                        Expired, Finished, InProgress, UploadReservation,
                        NotApproved, OwnerUnknown, UnfinishedWriteCheckRequired, UnfinishedWriteUnavailable,
@@ -1216,6 +1216,8 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
                                 blanks=kind == "record_change"))
         elif key == "price_note":
             parts.append(f"<p>{_value(value)}</p>")
+        elif key == "price_terms":              # what the price above is in
+            parts.append(_preview_pairs(value, register, language))
         elif key == "document_now" and (drawn := _document_now(value, copy, register, language)) is not None:
             document = drawn
         else:
@@ -1263,7 +1265,7 @@ def _records_drawn(data, copy, register, language, hide_secrets, pending):
     for heading, record in () if prices else _record_headings(data, register, language):
         parts.append(f'<h2 class="record">{_text(heading)}</h2>')
         if "document_now" in record:            # an invoice to confirm: the title says what is done to all of them
-            shown_now = preview_texts.invoice_digest(record["document_now"])
+            shown_now = preview_texts.invoice_digest(record["document_now"], register)
             parts.append(_preview_pairs(shown_now["header"], register, language))
             if shown_now["lines"]:
                 parts.append(_row_table(shown_now["lines"], copy, register, language))
@@ -1389,6 +1391,7 @@ _CHAT_PAYMENT_ROW_FIELDS = (
 )
 
 
+_CHAT_ROWS = 40         # of one invoice to confirm; the texts of the rows are left out first
 _CHAT_AMOUNT_FIELDS = ("Sum4", "PayVal", "CurPayVal", "RecVal", "BaseSum4", "BankVal")
 
 
@@ -1474,13 +1477,16 @@ def _pure_approval(envelope, data) -> bool:
 
 
 def chat_confirmation(envelope, register, language, *, company="", for_approval=True):
-    def text(item_names):
+    def text(item_names, most=_CHAT_ROWS):
         return _with_connector_names(envelope.kind in _CONNECTOR_KINDS, _chat_confirmation_text, envelope, register,
-                                     language, company=company, for_approval=for_approval, item_names=item_names)
+                                     language, company=company, for_approval=for_approval, item_names=item_names, most=most)
 
     full = text(True)
-    # A long document keeps its summary: the item names give way first (the page shows them).
-    return text(False) if full and len(full) > 2900 else full
+    # A long document keeps its summary: the item names give way first, then the last rows of an invoice (the page shows them).
+    for shorter in ((False, _CHAT_ROWS), (False, 15)):
+        if full and len(full) > 2900:
+            full = text(*shorter)
+    return full
 
 
 _ITEM = ("Code", "ArtCode", "Name", "item_name")
@@ -1507,6 +1513,41 @@ def _fields_of(part):
     return {field["field"]: field["value"] for field in part["fields"]}
 
 
+def _bill_lines(head, rows, register, language, item_names, between):
+    """A purchase invoice in one line, and one line for each cost row: "- 4000, Objects 02: 10.00, text". The currency is
+    beside the total and the supplier's name beside its code, so that ten fit in the chat."""
+    pairs = dict(zip(head, _chat_pairs(head, register, language)))
+    for field, beside, sign in (("CurncyCode", "PayVal", " "), ("VEName", "VECode", ", ")):
+        if field in pairs and beside in pairs:
+            pairs[beside] += sign + _chat_value(head[field])
+            del pairs[field]
+    yield between.join(pairs.values())
+    for row in rows:
+        value = {k: _chat_preview_value(register, k, v, language) for k, v in row.items()}
+        what = [value["AccNumber"]] if "AccNumber" in value else []
+        what += [f"{_chat_value(preview_texts.label(register, k, language))} {value[k]}" for k in ("Objects", "Item") if k in value]
+        if "Item" in value and "qty" in value:
+            what[-1] += f" × {value['qty']}"
+        text = [value["Comment"]] if "Comment" in value and (item_names or not what) else []          # last: Books' own text
+        yield "- " + ", ".join(filter(None, (": ".join(filter(None, (", ".join(what), value.get("Sum", "")))), *text)))
+
+
+def _row_lines(rows, register, language, item_names):
+    """One line for each row of a sales invoice or delivery: "- 2 × 10.00 = 20.00: code, name". The name last: Books' own text."""
+    for row in rows:
+        value = {k: _chat_preview_value(register, k, v, language) for k, v in row.items()}
+        amounts = value.get("Quant", "") + (f" × {value['Price']}" if "Price" in value else "") + (
+            f" − {value['vRebate']} %" if "vRebate" in value else "") + (f" = {value['Sum']}" if "Sum" in value else "")
+        names = [value[k] for k in ("ArtCode", "Spec") if k in value and (item_names or k == "ArtCode" or "ArtCode" not in value)]
+        yield "- " + ": ".join(filter(None, (amounts, ", ".join(names))))
+
+
+def _invoice_lines(head, rows, register, language, item_names, between="; "):
+    if register == "VIVc":
+        return [*_bill_lines(head, rows, register, language, item_names, between)]
+    return [between.join(_chat_pairs(head, register, language)), *_row_lines(rows, register, language, item_names)]
+
+
 def _short_lines(envelope, data, register, language, copy, *, for_approval, item_names):
     """Each invoice to confirm or delivery to make: one line with what it is and for whom, and one line for each row, so
     that ten fit in the chat. None = one of the invoices does not say enough for a yes in the chat, by the same rule as for one."""
@@ -1518,15 +1559,9 @@ def _short_lines(envelope, data, register, language, copy, *, for_approval, item
                                    and _chat_document_now(record["document_now"], register, copy, language)):
             return None
         else:
-            shown = preview_texts.invoice_digest(record["document_now"])
+            shown = preview_texts.invoice_digest(record["document_now"], register)
             head, rows = shown["header"], shown["lines"].values()
-        parts += ["", heading, "; ".join(_chat_pairs(head, register, language))]
-        for row in rows:
-            value = {k: _chat_preview_value(register, k, v, language) for k, v in row.items()}
-            amounts = value.get("Quant", "") + (f" × {value['Price']}" if "Price" in value else "") + (
-                f" − {value['vRebate']} %" if "vRebate" in value else "") + (f" = {value['Sum']}" if "Sum" in value else "")
-            names = [value[k] for k in ("ArtCode", "Spec") if k in value and (item_names or k == "ArtCode" or "ArtCode" not in value)]
-            parts.append("- " + ": ".join(filter(None, (amounts, ", ".join(names)))))           # the name last: Books' own text
+        parts += ["", heading, *_invoice_lines(head, rows, register, language, item_names)]
         said = [w for w in record.get("warnings", ()) if w != _NO_LINKS]
         parts += [f"{copy['warning']}: {_chat_value(warning)}"
                   for warning in _person_warnings(preview_texts.project(dict(record, warnings=said), language))]
@@ -1560,7 +1595,7 @@ def _chat_records(envelope, data, register, language, *, for_approval, item_name
     return "\n".join(parts)
 
 
-def _chat_confirmation_text(envelope, register, language, *, company, for_approval, item_names, headed=False):
+def _chat_confirmation_text(envelope, register, language, *, company, for_approval, item_names, headed=False, most=_CHAT_ROWS):
     """Summarise the stored preview and identify the existing document being approved."""
     try:
         data = json.loads(envelope.preview)
@@ -1606,6 +1641,7 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
             record = data.get("record_id") or copy["chat_new_record"]
             parts.append(f"{copy['chat_record']}: {_chat_value(record)}")
         parts.extend(_chat_fields(_named_fields(display), register, language))
+        parts.extend(_chat_pairs(data.get("price_terms", {}), register, language))
         if envelope.operation == "approve" or envelope.needs_ack:
             # Chat approval requires an existing record identified by the summary and changing
             # only its approval fields. The browser page shows the whole record for the rest.
@@ -1613,6 +1649,12 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
                       if _pure_approval(envelope, data) else None)
             if digest is None and for_approval:
                 return None
+            if digest and register in ("IVVc", "VIVc"):         # as each of several: what it is, for whom and its rows
+                shown = preview_texts.invoice_digest(data["document_now"], register)
+                rows = list(shown["lines"].values())
+                digest = _invoice_lines(shown["header"], rows[:most], register, language, item_names, between="\n")
+                if len(rows) > most:
+                    digest.append("- " + comparison_texts.say(language, "cmp.goods.more", n=len(rows) - most))
             parts.extend(digest or ())
     else:
         return None

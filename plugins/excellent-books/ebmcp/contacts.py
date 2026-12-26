@@ -297,6 +297,8 @@ def plan(session, store: approval.PlanStore, new_contacts: list,
         _check_registration_number(contact, existing.get(code, {}).get("CustType"))
         if changes.has_control(code):     # role-only codes skipped the field check (Sol, dcd94b9)
             raise ContactError(changes.CONTROL_REFUSAL % "code")
+        if role:
+            code = changes.own_letters(existing, code)
         if role and code not in existing:
             raise ContactError("No contact has the code %r. To create it, give its name and "
                                "details too; to add a role, give the code of one that exists."

@@ -530,7 +530,13 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
                 raise _Stop(sheet)
             return {str(c[0]).strip(): c for r in sheet.get("records", []) if len(c := list(r.values())) >= 4}
 
-        initial = count()
+        def shown():
+            if absent := accounts - printed.keys():
+                raise _Stop(dict(error="comparison_incomplete", why=text("absent", codes=", ".join(sorted(absent)))))
+
+        # A year can have 100,000 entries. Inside the month close check they are counted only when the account is on the balance
+        # sheet: the parts share their replies there, so the second count is the first one again and cannot show a change.
+        initial = None if reader.brief else count()
         printed = balance(start)
         field = "ARAcc" if sales else "APAcc"
         if "account" in spec:
@@ -539,13 +545,19 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
         else:
             category = "ARAcc" if sales else "AccAP"
             accounts = {r.get(field) for r in optional("AccBlock" if sales else "APAccBlock", field)}
-            for reg in (["CCatVc"] if sales else ["CCatVc", "CUVc"]):
-                accounts.update(r.get(category) for r in optional(reg, "Code " + category))
+            accounts.update(r.get(category) for r in optional("CCatVc", "Code " + category))
             accounts.update(r.get("AccNumber") for r in optional("SLAccBlock", "stp AccNumber")
                             if r.get("stp") == ("1" if sales else "2"))
             accounts.discard(None)
+            shown()             # before the long reads
+            if not sales:       # only the cards with an account of their own: a company can have 100,000 cards
+                own = optional("CUVc", "Code " + category, filters={"filter." + category: "!:~"})
+                accounts.update(r[category] for r in own if r.get(category))
+        shown()
         base = (optional("BaseCurBlock", "BaseCur1") or [{}])[0].get("BaseCur1", "")
         gen = optional("TRGenBlock", " ".join(k + "GenTrans " + k + "StartDate" for k in ("IV", "IP", "VI", "OP")))
+        if initial is None:
+            initial = count()
         begin, data = _window(read, (("transactions", tr), ("invoices", inv), ("payments", pay), ("openings", fb)),
                               start, day, initial)
         if begin and begin != start:
@@ -561,8 +573,7 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
             notes.append(text("fallback"))
             if not accounts:
                 raise _Stop(dict(error="comparison_incomplete", why=text("no_account")))
-        if absent := accounts - printed.keys():
-            raise _Stop(dict(error="comparison_incomplete", why=text("absent", codes=", ".join(sorted(absent)))))
+        shown()
         codes = sorted(accounts)
         total = lambda i: sum((_cell(printed[a][i]) for a in codes), _ZERO)
         data.update(account_total=total(-1), forward=total(2), accounts=accounts, limited=not begin)
@@ -624,7 +635,7 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
                                   opened=opened_here if opened_here is not None else "?",
                                   difference=difference if difference is not None else "?"))
         _report_line(optional, sales, day, today, summary, result, notes, text)
-        return summary, result["findings"], names, notes, initial != count(), result["unread"]
+        return summary, result["findings"], names, notes, not reader.brief and initial != count(), result["unread"]
 
     try:
         doc = remote_catalog.report("NL/balance-sheet")

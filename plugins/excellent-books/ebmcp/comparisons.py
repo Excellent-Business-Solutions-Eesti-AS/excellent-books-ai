@@ -23,7 +23,9 @@ from . import purchase_rises
 from . import new_sales_prices
 from . import vat_check
 from . import today
+from . import fixed_assets
 from . import month_close
+from . import bills_to_confirm
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -53,6 +55,8 @@ _CLOSE[vat_check.ID] = vat_check
 _CLOSE[orders_to_invoice.ID] = orders_to_invoice
 _CLOSE[today.ID] = today
 _CLOSE[month_close.ID] = month_close
+_CLOSE[fixed_assets.ID] = fixed_assets
+_CLOSE[bills_to_confirm.ID] = bills_to_confirm
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -1058,6 +1062,12 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                     deliveries = dict(calls=[], why="The ready deliveries are left out, because this table does not show every order. For them run "
                                                     "this answer again without a filter, or with customer for one customer.")
                 answer["next"] = deliveries
+            if (bills := getattr(reader, "confirmations", None)) and not full_table:
+                shown = {row[header[0]] for row in rows[:len(answer["rows"])]}
+                if where or group_by or not all(record["record_id"] in shown for call in bills["calls"] for record in call.get("records", [call])):
+                    bills = dict(calls=[], why="The ready confirmation is left out, because this table does not show every invoice. For it run "
+                                               "this answer again without a filter, or with supplier for one supplier.")
+                answer["next"] = bills
             if (changes := getattr(reader, "price_changes", None)) and not full_table:
                 if where or group_by or answer["truncated"]:        # no change of a price that is not shown
                     items = ", ".join(dict.fromkeys(str(row[header[0]]) for row in rows if row[header[9]] != ""))

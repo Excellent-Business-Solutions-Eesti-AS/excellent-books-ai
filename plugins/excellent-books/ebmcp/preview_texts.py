@@ -199,6 +199,7 @@ _OVERRIDES = {
     ("trvc", "curncy"): ("Currency", "Valuuta"),
     ("trvc", "intyc"): ("Subsystem", "Alamsüsteem"),
     ("vivc", "invoicenr"): ("Supplier’s invoice number", "Tarnija arve number"),
+    ("vivc", "payval"): _COMMON["sum4"],
     **{(register, "transdate"): ("Posting date", "Kande kuupäev")
        for register in ("ivvc", "vivc", "opvc", "trvc")},
     **{(register, "addr0"): ("Customer name on document", "Kliendi nimi dokumendil")
@@ -220,6 +221,7 @@ _ALIASES = {
         "unit_price": "uprice", "vendor_item_code": "veitemcode",
         "purchase_order": "ponr", "order_row": "ordrow", "currency": "curncycode",
     },
+    "vivc": {"item": "artcode", "qty": "quant"},
 }
 
 _CHECKBOXES = frozenset({"okflag", "doneflag", "orderedflag", "terminated", "inclvat"})
@@ -285,9 +287,9 @@ def _invoice_type(preview):
 
 def record_type(register, preview, language):
     key = register.casefold() if isinstance(register, str) else ""
-    if key == "ivvc":
+    if key in ("ivvc", "vivc"):           # Books keeps the total of a credit note positive: the name is the only sign of it
         code = _number_key(_invoice_type(preview))
-        if names := _BOOKS_VALUES[(key, "invtype")].get(code):
+        if names := _BOOKS_VALUES[("ivvc", "invtype")].get(code):
             return translated(language, "books.ivvc.invtype." + code, names)
     names = _RECORD_TYPES.get(key)
     return translated(language, "record." + key, names) if names else register or ""
@@ -299,17 +301,22 @@ def is_credit_note(preview):
 
 _INVOICE_FIELDS = ("InvDate", "Sum4", "CurncyCode", "CredInv", "CustCode", "Addr0")          # the name last: Books' own text
 _INVOICE_ROW_FIELDS = ("ArtCode", "Spec", "Quant", "Price", "vRebate", "Sum")
+_BILL_FIELDS = ("InvDate", "DueDate", "PayVal", "VATVal", "CurncyCode", "CredInv", "InvoiceNr", "VECode", "VEName")
+_BILL_ROW_FIELDS = ("AccNumber", "Objects", "Item", "qty", "Sum", "Comment")
 
 
-def invoice_digest(document):
-    """What a person confirms on one of several invoices: customer, date, total and rows."""
+def invoice_digest(document, register):
+    """What a person confirms on one of several invoices: customer or supplier, dates, total and rows."""
     def some(fields, names):
         return {name: fields[name] for name in names if str(fields.get(name) or "").strip()}
-    header = document["header"]
+    header, names, row_names = document["header"], _INVOICE_FIELDS, _INVOICE_ROW_FIELDS
+    if register == "VIVc":                # without the supplier's own VAT total Books posts the one it calculated
+        header = dict(header, VATVal=header.get("VATVal") or header.get("CalcVATVal"))
+        names, row_names = _BILL_FIELDS, _BILL_ROW_FIELDS
     posted = ("TransDate",) if header.get("TransDate") != header.get("InvDate") else ()         # the ledger has another date
-    return {"header": some(header, (_INVOICE_FIELDS[0], *posted, *_INVOICE_FIELDS[1:])),
+    return {"header": some(header, (names[0], *posted, *names[1:])),
             # A row with none of these only links the credited invoice, which is above.
-            "lines": {number: shown for number, row in document["lines"].items() if (shown := some(row, _INVOICE_ROW_FIELDS))}}
+            "lines": {number: shown for number, row in document["lines"].items() if (shown := some(row, row_names))}}
 
 
 def label(register, field, language):
@@ -997,6 +1004,19 @@ _MESSAGES = {
         "Kõik need arved kinnitatakse ja Excellent Books teeb nende kohta raamatupidamiskanded. Kinnitatud "
         "arvet saab tühistada kreeditarvega. Kreeditarve saab koostada ka siin. Kui teie ettevõte saadab "
         "e-arveid automaatselt, saadab Books need arved kinnitamisel ka klientidele. Seda ei saa tagasi võtta."),
+    "bills_confirm_title": (
+        "{invoices} purchase invoices will be confirmed (OK).",
+        "Kinnitatakse {invoices} ostuarvet."),
+    "bill_approval": (
+        "This approves the purchase invoice (OK). Excellent Books posts it to the ledger. It cannot be "
+        "undone through this connector: only a person in Excellent Books can correct it.",
+        "Ostuarve kinnitatakse ja Excellent Books teeb selle kohta raamatupidamiskande. "
+        "Kinnitamist ei saa siin tagasi võtta. Vigu saab parandada ainult Excellent Booksis."),
+    "bills_approval": (
+        "This approves all these purchase invoices (OK). Excellent Books posts them to the ledger. It cannot be "
+        "undone through this connector: only a person in Excellent Books can correct them.",
+        "Kõik need ostuarved kinnitatakse ja Excellent Books teeb nende kohta raamatupidamiskanded. "
+        "Kinnitamist ei saa siin tagasi võtta. Vigu saab parandada ainult Excellent Booksis."),
     "credits_approval": (
         "Credit notes among them: {numbers}. A confirmed credit note lowers the customer's balance.",
         "Nende seas on kreeditarved: {numbers}. Kinnitatud kreeditarve vähendab kliendi saldot."),
@@ -1345,6 +1365,8 @@ _TOOL_TEMPLATES = {
     "document_approval": _MESSAGES["document_approval"][0] + _APPROVAL_DIRECTION,
     "invoice_approval": _MESSAGES["invoice_approval"][0] + _APPROVAL_DIRECTION,
     "invoices_approval": _MESSAGES["invoices_approval"][0] + _APPROVAL_DIRECTION,
+    "bill_approval": _MESSAGES["bill_approval"][0] + _APPROVAL_DIRECTION,
+    "bills_approval": _MESSAGES["bills_approval"][0] + _APPROVAL_DIRECTION,
     "expense_approval": _MESSAGES["expense_approval"][0] + _APPROVAL_DIRECTION,
     "activity_done": _MESSAGES["activity_done"][0] + _APPROVAL_DIRECTION,
     "payment_approval": _MESSAGES["payment_approval"][0] + _PAYMENT_DIRECTION,
@@ -1508,6 +1530,9 @@ def _project(preview, format_message, *, tool=False, language="en"):
             and result.get("warning") == message("document_approval")):
         # Keep the original warning key in the stored preview, which the approval digest binds.
         result["warning"] = message("expense_approval")
+    elif (isinstance(register, str) and register.casefold() == "vivc"
+            and result.get("warning") == message("document_approval")):
+        result["warning"] = message("bill_approval")
     elif (isinstance(register, str) and register.casefold() == "ivvc"
             and result.get("warning") == message("document_approval")):
         # An approved sales invoice is reversed by a credit note, which this connector plans

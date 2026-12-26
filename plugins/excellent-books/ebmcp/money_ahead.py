@@ -130,7 +130,7 @@ _SIDES = {"ARVc": "InvoiceNr CustCode CustName DueDate BookRVal ARCurncyCode", "
 _BY_DUE_DATE = {register: " ".join(["DueDate", *(f for f in fields.split() if f != "DueDate")]) for register, fields in _SIDES.items()}
 _YEAR = timedelta(days=365)
 _OLD_SECONDS = 20       # for the older invoices of each side
-_OLD_MOST = 100_000     # and when there are clearly more of them, the reading does not start
+_OLD_MOST = 50_000      # and when there are clearly more of them, the reading does not start: 5,000 take two seconds on a big company
 _SAMPLE = 500
 
 
@@ -146,10 +146,30 @@ def _by_due_date(read, register, today):
     return rows, day
 
 
-def _too_many(sample, day):
-    """The pace of the oldest due dates, over the whole time until `day`."""
-    dates = [date.fromisoformat(r["DueDate"]) for r in sample if _valid(r.get("DueDate"))]
-    return bool(dates) and len(dates) * (day - dates[0]).days > _OLD_MOST * ((dates[-1] - dates[0]).days + 1)
+def _too_many(read, register, sample, day):
+    """The pace of the oldest due dates, over the whole time until `day`. Old invoices that were brought over at once have a few
+    due dates too: so the pace in the middle of the time must say the same."""
+    def pace(rows, start):
+        dates = [date.fromisoformat(r["DueDate"]) for r in rows if _valid(r.get("DueDate"))]
+        return bool(dates) and len(dates) * (day - start(dates)).days > _OLD_MOST * ((dates[-1] - dates[0]).days + 1)
+    if not pace(sample, lambda dates: dates[0]):
+        return False
+    first = next(date.fromisoformat(r["DueDate"]) for r in sample if _valid(r.get("DueDate")))
+    middle = first + (day - first) / 2
+    later = read(register, _BY_DUE_DATE[register], period=f"{middle.isoformat()}:{(day - timedelta(days=1)).isoformat()}", first=_SAMPLE)
+    return later is None or len(later) == _SAMPLE and pace(later, lambda _: first)
+
+
+def far_too_many(read, register, today):
+    """So many open invoices are older than a year that an answer with a part of the time cannot read them all."""
+    day = today - _YEAR
+    try:
+        sample = read(register, _BY_DUE_DATE[register], period=f":{(day - timedelta(days=1)).isoformat()}", first=_SAMPLE)
+    except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
+        raise
+    except (OSError, erp.HTTPException, erp.ErpError):
+        return False
+    return sample is not None and len(sample) == _SAMPLE and _too_many(read, register, sample, day)
 
 
 def _older(reader, read, register, day):
@@ -160,7 +180,7 @@ def _older(reader, read, register, day):
             sample = read(register, _BY_DUE_DATE[register], period=span, first=_SAMPLE)
             if sample is None or len(sample) < _SAMPLE:
                 return sample
-            return None if _too_many(sample, day) else read(register, _BY_DUE_DATE[register], period=span)
+            return None if _too_many(read, register, sample, day) else read(register, _BY_DUE_DATE[register], period=span)
     except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
         raise
     except (OSError, erp.HTTPException, erp.ErpError):

@@ -1038,6 +1038,36 @@ def _merged_lines(lines: list, current_lines: dict | None) -> list:
     return list(merged.values())
 
 
+def bill_warnings(read, header, record_id=None):
+    """The same number of the supplier on another purchase invoice. read(register, fields, range) gives the rows or None.
+    One at a time: a later read that fails does not take the first warnings away."""
+    def identifiers(code):
+        if not code or ":" in code:
+            return set()
+        cards = read("CUVc", "Code RegNr1 VATNr", f"{code}:{code}")
+        return {(k, r[k].casefold()) for r in cards or [] if r.get("Code", "").casefold() == code.casefold()
+                for k in ("RegNr1", "VATNr") if r.get(k)}
+
+    nr, code = header.get("InvoiceNr", "").strip(), header.get("VECode", "").strip()
+    if not nr or not code or ":" in nr:
+        return
+    # To confirm: the invoice itself and the cancelled ones are no duplicates of it.
+    bills = [r for r in read("VIVc", "InvoiceNr SerNr VECode Invalid", f"{nr}:{nr}") or []
+             if not record_id or r.get("SerNr") != record_id and r.get("Invalid", "0") in ("", "0")]
+    others = {}
+    for r in bills:
+        if r.get("InvoiceNr", "").casefold() != nr.casefold() or not r.get("SerNr"):
+            continue
+        if r.get("VECode", "").casefold() == code.casefold():
+            yield message("bill_exists", invoice=r["SerNr"], number=nr)
+        elif r.get("VECode"):
+            others[r["SerNr"]] = r["VECode"]
+    ours = identifiers(code) if others else set()
+    for invoice, other in others.items():
+        if ours and ours & identifiers(other):
+            yield message("bill_contact", invoice=invoice, number=nr, contact=other)
+
+
 def _waiting_warnings(session, register, header, lines, record_id, current_lines):
     from . import comparisons, records, unconfirmed_payments
 
@@ -1056,31 +1086,10 @@ def _waiting_warnings(session, register, header, lines, record_id, current_lines
                                  period=span, record_cap=records.READ_CAP)
         return data if isinstance(data, list) else None
 
-    def identifiers(code):
-        if not code or ":" in code:
-            return set()
-        cards = read("CUVc", "Code RegNr1 VATNr", f"{code}:{code}")
-        return {(k, r[k].casefold()) for r in cards or [] if r.get("Code", "").casefold() == code.casefold()
-                for k in ("RegNr1", "VATNr") if r.get(k)}
-
     try:
         if register == "VIVc":
-            nr, code = header.get("InvoiceNr", "").strip(), header.get("VECode", "").strip()
-            if not nr or not code or ":" in nr:
-                return []
-            bills = read("VIVc", "InvoiceNr SerNr VECode", f"{nr}:{nr}")
-            others = {}
-            for r in bills or []:
-                if r.get("InvoiceNr", "").casefold() != nr.casefold() or not r.get("SerNr"):
-                    continue
-                if r.get("VECode", "").casefold() == code.casefold():
-                    warnings.append(message("bill_exists", invoice=r["SerNr"], number=nr))
-                elif r.get("VECode"):
-                    others[r["SerNr"]] = r["VECode"]
-            ours = identifiers(code) if others else set()
-            for invoice, other in others.items():
-                if ours and ours & identifiers(other):
-                    warnings.append(message("bill_contact", invoice=invoice, number=nr, contact=other))
+            for warning in bill_warnings(read, header, record_id):
+                warnings.append(warning)
         else:
             buy = register == "OPVc"
             key, value, currency = ("VISerNr", "PInvVal", "PInvCurncy") if buy else ("InvoiceNr", "InvVal", "InvCurncy")
@@ -1556,6 +1565,59 @@ def _read_whole(session, register: str, record_id: str, *, created_with_files=Fa
     return None, {}, ""
 
 
+# A code typed in other letters (1.0.91). Books finds "a1" for "A1" too, and keeps a code on a document as it was sent.
+_CODE_FIELDS = {"custcode": "CUVc", "cucode": "CUVc", "invoicetocode": "CUVc", "vecode": "CUVc", "artcode": "INVc",
+                "itemcode": "INVc", "item": "INVc", "plcode": "PLDefVc"}
+_CODE_KEYS = {"invc": "Code", "cuvc": "Code", "pldefvc": "Code", "plvc": "ArtCode"}
+
+
+def own_letters(codes, typed: str) -> str:
+    """The code as Books has it. A code that exists as it was typed, or in two other spellings, stays as it is."""
+    same = {code for code in codes if code.casefold() == typed.casefold()}
+    return same.pop() if len(same) == 1 else typed
+
+
+def _own_codes(session, rows, skip=()) -> None:
+    """Item, customer, supplier and price list codes in the letters of their cards. A failed read leaves them as typed."""
+    seen = {}
+    for fields in rows:
+        for name, code in fields.items():
+            card = _CODE_FIELDS.get(name.casefold())
+            if card and name.casefold() not in skip and code.upper() != code.lower():
+                if (card, code) not in seen:
+                    if len(seen) == 30:         # one read each, as in _preview_rows
+                        return
+                    seen[card, code] = (_read_card(session, card, code, "Code") or {}).get("Code") or code
+                fields[name] = seen[card, code]
+
+
+def _find_whole(session, register: str, record_id: str) -> tuple:
+    """The record's number or code as Books has it, and `_read_whole` of that record."""
+    found = _read_whole(session, register, record_id)
+    sort = _CODE_KEYS.get(register.casefold())
+    stored = found[0] and _composite_id(register, found[0])
+    # _read_whole compares the letters of an item and a contact, not those of a price and a price list.
+    if not sort or found[0] and (stored == record_id or register.casefold() in ("invc", "cuvc")):
+        return (record_id, *found)
+    code = record_id.split("/")[1 if sort == "ArtCode" else 0]
+    try:
+        response = _get(session, "/" + register, sort=sort, range=f"{code}:{code}",
+                        fields="PLCode,ArtCode,CustCode" if sort == "ArtCode" else "Code,StartDate" if register.casefold() == "pldefvc" else "Code")
+        keys = [_composite_id(register, record) for record in write_outcome.checked_records(response, register)]
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+        raise
+    except Exception:
+        keys = []
+    if not keys:                # the preview shows the record that Books gives for these letters
+        return (stored or record_id, *found)
+    own = own_letters(keys, record_id)
+    if stored != own:           # the path found nothing, or the same code in other letters
+        found = _read_whole(session, register, own)
+        if found[0] is not None and _composite_id(register, found[0]) != own:
+            found = None, {}, ""
+    return (own, *found)
+
+
 def _read(session, register: str, record_id: str) -> tuple:
     """(the record's header, {line: fields}) or (None, {})."""
     header, lines, _ = _read_whole(session, register, record_id)
@@ -1608,7 +1670,9 @@ def _check_contact(session, register: str, header: dict, current=None, *,
 
     def read(fields):
         response = _get(session, "/CUVc", fields=",".join(fields), sort="Code", range="%s:%s" % (code, code))
-        return [r for r in erp.list_records(response.body if response else b"", "CUVc") if r.get("Code") == code]
+        rows = erp.list_records(response.body if response else b"", "CUVc")
+        own = own_letters((r.get("Code", "") for r in rows), code)
+        return [r for r in rows if r.get("Code") == own]
 
     found = []
     if more:
@@ -1650,7 +1714,8 @@ def _read_card(session, register, code, fields="Code,Name", *, timeout=None):
                 return None
             return {}
         # Books finds "a1" for "A1": the card is the right one, whatever letters the row has.
-        return next((record for record in records if record.get("Code", "").casefold() == code.casefold()), None)
+        own = own_letters((record.get("Code", "") for record in records), code)
+        return next((record for record in records if record.get("Code") == own), None)
     except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
         raise
     except Exception:
@@ -1670,6 +1735,12 @@ def _preview_rows(session, preview, lines, warnings):
             if remaining <= 0:
                 break
             cards[code] = _read_card(session, "INVc", code, fields, timeout=remaining)
+        own = {code: card["Code"] for code, card in cards.items() if card}
+        for line in lines:
+            if line.get("ArtCode") in own:
+                line["ArtCode"] = own[line["ArtCode"]]
+        cards = {own.get(code, code): card for code, card in cards.items()}
+        codes = dict.fromkeys(own.get(code, code) for code in codes)
         missing = [code for code, card in cards.items() if card == {} and re.fullmatch(r"[\w ./-]+", code)]
         if len(missing) == 1:
             warnings.append(message("unknown_item_code", code=missing[0]))
@@ -2018,6 +2089,10 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     drawn = _draft(session, register, fields, rows, record_id, language=language, attach=attach)
     if isinstance(drawn, dict):
         return drawn                            # stopped by the control file
+    register = drawn.payload["register"]
+    if PRICE_FIELDS.get(register) in dict(drawn.payload["header"]):
+        if terms := _price_terms(session, drawn.payload["document_header"] or dict(drawn.payload["header"]), register, {}):
+            drawn.preview["price_terms"] = terms
     return _issue_change(session, store, *drawn[:3], attach, drawn.before, approving=drawn.approving)
 
 
@@ -2053,7 +2128,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
     if attach_only and not record_id:
         raise ChangeError("Give the number or code of an existing record to attach files.")
     if attach_only:
-        current, current_lines, raw = _read_whole(session, register, record_id)
+        record_id, current, current_lines, raw = _find_whole(session, register, record_id)
         if current is None:
             raise ChangeError("No %s record %s was found." % (register, record_id))
         preview = {"status": "planned", "register": register, "action": "update",
@@ -2079,7 +2154,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
     current, current_lines, current_raw = None, {}, ""
     if contact_reg_nr and record_id:
         # A read error keeps its own answer (review S3 of 2026-12-01); both fail closed.
-        current, current_lines, current_raw = _read_whole(session, register, record_id)
+        record_id, current, current_lines, current_raw = _find_whole(session, register, record_id)
         # Books leaves CustType out of a one-record read when it is 0, a company (measured
         # on pkorea 1377, review M1 of 2026-12-01); a person reads "1".
         if any(name.casefold() == "custtype" and str(value).strip() not in ("", "0")
@@ -2109,6 +2184,11 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
         if register.casefold() == "povc":
             supplier, terms = purchase_lines.supplier(session, header)
         _check_required(register, header, lines, record_id)
+    # Before _dates, which copies the header. Cards that are read below anyway give their letters there (as_on_card, _preview_rows).
+    contact = CONTACT_SIDE.get(register.casefold(), (None,))[0] or not record_id and {
+        "orvc": "custcode", "qtvc": "custcode", "povc": "vecode", "vivc": "vecode"}.get(register.casefold())
+    _own_codes(session, [header, *lines], {contact, "artcode" if not record_id and register.casefold() in (
+        "ivvc", "orvc", "qtvc", "povc") else None})
     header, lines, shown, date_format, variants, date_checks = _dates(
         session, entry, register, header, lines, record_id)
     if register.casefold() == "trvc":
@@ -2154,7 +2234,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
     before, line_before = {}, {}
     if record_id:
         if not (contact_reg_nr or is_activity):
-            current, current_lines, current_raw = _read_whole(session, register, record_id)
+            record_id, current, current_lines, current_raw = _find_whole(session, register, record_id)
         if current is None:
             raise ChangeError("No %s record %s was found." % (register, record_id))
         if register.casefold() == "trvc":
@@ -2207,6 +2287,15 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
                               if k not in header]
         if lines:
             preview["lines"] = lines
+
+    def as_on_card(card):
+        """The contact's code in the letters of its card, in all that is shown and sent."""
+        name = next((k for k in header if k.casefold() == contact), None)
+        if name and card.get("Code"):
+            for fields in (header, *variants):
+                fields[name] = card["Code"]
+            next(f for f in preview["fields"] if f["field"] == name)["after" if record_id else "value"] = card["Code"]
+
     effective = _effective_credit_header(header, current) if is_invoice else {}
     planned_fields = {k.casefold() for k in header}
     setting_customer = not record_id or "custcode" in planned_fields
@@ -2217,6 +2306,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
     default_currency = _check_contact(session, register, header, current, card=card, more=more,
                                       read_currency=use_default_currency,
                                       preview=preview if (is_invoice or is_activity) and not record_id else None)
+    as_on_card(card)
     warnings = payment_warnings(session, register, lines, current if record_id else None,
                                 current_lines if record_id else None)
     if not record_id and register.casefold() == "opvc":
@@ -2242,15 +2332,15 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
     build = getattr(session, "system_version", None)
     if reason := vivc_build_reason(register, build, session):
         raise VivcBuildUnverified(reason)
-    contact = {"orvc": "custcode", "qtvc": "custcode", "povc": "vecode", "vivc": "vecode"}.get(register.casefold())
     code = next((v for k, v in header.items() if k.casefold() == contact), "")
-    if not record_id and code:
+    if not record_id and code and register.casefold() not in CONTACT_SIDE:
         card = supplier if supplier is not None else _read_card(session, "CUVc", code, ",".join(("Code", "Name", *more)))
         if more and not card:
             card = _read_card(session, "CUVc", code)
         if card == {}:                  # read, and not there. None: the read failed
             warnings.append(message("contact_missing", code=code))
         card = card or {}
+        as_on_card(card)
         if name := _preview_name(card):
             preview["contact_name"] = name
     warnings += terms
@@ -2267,6 +2357,12 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
             record_id=record_id, approving=approving, current_lines=current_lines, preview=preview)
     if register in ("IPVc", "OPVc") or register == "VIVc" and not record_id:
         warnings += _waiting_warnings(session, register, header, lines, record_id, current_lines)
+    if approving and [name.casefold() for name in header] == ["okflag"]:
+        if register == "VIVc":                  # the check of a new one; two of one plan with one number are found too
+            warnings += _waiting_warnings(session, register, current, (), record_id, None)
+        elif register == "IVVc" and current.get("UpdStockFlag") == "1" and not (
+                current.get("OrderNr") or "").strip("0 "):          # with an order Books ignores the tick
+            warnings.append(message("invoice_stock"))
     if warnings:
         preview["warnings"] = warnings
     if approving:
@@ -2305,7 +2401,8 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
 
 
 # One yes for several records: new purchase orders (1.0.88), price changes and invoices from sales
-# orders (1.0.89), deliveries from sales orders and confirmations of sales invoices (1.0.90).
+# orders (1.0.89), deliveries from sales orders and confirmations of sales invoices (1.0.90) and of purchase
+# invoices (1.0.91).
 # Another register or form needs its own measured recipe first.
 MAX_RECORDS = 10
 MAX_PRICES = 50
@@ -2314,6 +2411,7 @@ _BATCH = {                          # register: (its form, how many)
     "POVc": ('{"fields": {...}, "rows": [...]}', MAX_RECORDS),
     "IVVc": ('{"from_record": "ORVc:<number>"} for a new invoice, or each {"record_id": "<invoice>", "fields": {"OKFlag": "1"}} to '
              'confirm an invoice', MAX_RECORDS),
+    "VIVc": ('{"record_id": "<invoice>", "fields": {"OKFlag": "1"}} to confirm a purchase invoice', MAX_RECORDS),
     "SHVc": ('{"from_record": "ORVc:<number>"}', MAX_RECORDS),
     "PLVc": ('{"record_id": "<price list>/<item>", "fields": {"ExVatPrice": "12.90"}}', MAX_PRICES),
     "INVc": ('{"record_id": "<item>", "fields": {"UPrice1": "12.90"}}', MAX_PRICES)}
@@ -2327,13 +2425,14 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
     register = next((name for name in _BATCH if name.casefold() == str(register or "").strip().casefold()), None)
     if register is None:
         raise ChangeError("records plans several new purchase orders (POVc), deliveries (SHVc) or invoices (IVVc) from sales orders, "
-                          "confirmations of sales invoices (IVVc) or price changes (PLVc, INVc). Plan every other record on its own. "
+                          "confirmations of sales invoices (IVVc) or purchase invoices (VIVc), or price changes (PLVc, INVc). "
+                          "Plan every other record on its own. "
                           "Nothing was planned.")
     form, most = _BATCH[register]
     if not isinstance(records, list) or not 2 <= len(records) <= most:
         raise ChangeError("Give 2 to %d records of %s in records, each %s. Plan one record without records. "
                           "Nothing was planned." % (most, register, form))
-    confirming = register == "IVVc" and isinstance(records[0], dict) and "record_id" in records[0]
+    confirming = register == "VIVc" or register == "IVVc" and isinstance(records[0], dict) and "record_id" in records[0]
     one = (_draft_price if register in PRICE_FIELDS else _draft_confirmation if confirming else _draft_invoice if register == "IVVc"
            else _draft_delivery if register == "SHVc" else _draft_order)
     drafts, seen, names = [], {}, {}
@@ -2364,7 +2463,7 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
     preview = {"status": "planned", "register": register, "action": "batch", "title": _batch_title(register, drafts, confirming),
                "records": shown, "note": approval.APPLY_NOTE}
     if confirming:                              # what the yes does, once: it is the same for all of them
-        preview["warning"] = message("invoices_approval")
+        preview["warning"] = message("invoices_approval" if register == "IVVc" else "bills_approval")
         for record in shown:
             record.pop("warning")
     if notes := [r["price_note"] for r in shown if "price_note" in r]:
@@ -2388,7 +2487,7 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
                 own.append(warning)
         if own:
             record["warnings"] = own
-    if confirming and (credits := [r["record_id"] for r in shown if preview_texts.is_credit_note(r)]):
+    if confirming and register == "IVVc" and (credits := [r["record_id"] for r in shown if preview_texts.is_credit_note(r)]):
         once["credits"] = message("credits_approval", numbers=", ".join(credits))
     if once:
         preview["warnings"] = list(once.values())
@@ -2405,7 +2504,8 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
         "register": register, "preview_language": language, "system_version": first["system_version"],
         "records": tuple(d.payload for d in drafts), **unfinished_write.plan_identity(session)})
     if confirming:                              # the page shows every whole invoice; ten of them are no use to the AI
-        preview["records"] = [dict(r, document_now=preview_texts.invoice_digest(r["document_now"])) for r in shown]
+        preview["records"] = [dict(r, document_now=preview_texts.invoice_digest(r["document_now"], register),
+                                   **({"document_type": "credit note"} if preview_texts.is_credit_note(r) else {})) for r in shown]
     return preview_texts.tool_preview(preview, language)
 
 
@@ -2472,19 +2572,16 @@ def _draft_delivery(session, register, record, language) -> Draft | dict:
 
 
 def _draft_confirmation(session, register, record, language) -> Draft | dict:
-    """An ordinary approval of one sales invoice, and nothing else."""
+    """An ordinary approval of one sales or purchase invoice, and nothing else."""
+    kind = "sales" if register == "IVVc" else "purchase"
     if not isinstance(record, dict) or record.keys() != {"record_id", "fields"} or not str(record["record_id"] or "").strip():
-        raise ChangeError('Give record_id and fields {"OKFlag": "1"}, and nothing else: each one confirms a sales invoice. '
-                          "Invoices from sales orders are a plan of their own.")
+        raise ChangeError('Give record_id and fields {"OKFlag": "1"}, and nothing else: each one confirms a %s invoice. ' % kind
+                          + ("Invoices from sales orders are a plan of their own." if register == "IVVc" else
+                             "A new purchase invoice is a plan of its own."))
     fields = record["fields"]
     if not isinstance(fields, dict) or [str(name).casefold() for name in fields] != ["okflag"]:
-        raise ChangeError('Several sales invoices are only confirmed: give {"OKFlag": "1"} in fields. Plan every other change on its own.')
-    draft = _draft(session, register, fields, None, record["record_id"], language=language)
-    if not isinstance(draft, dict):
-        now = draft.payload["document_header"]
-        if now.get("UpdStockFlag") == "1" and not (now.get("OrderNr") or "").strip("0 "):        # with an order Books ignores the tick
-            draft.preview["warnings"] = [*draft.preview.get("warnings", ()), message("invoice_stock")]
-    return draft
+        raise ChangeError('Several %s invoices are only confirmed: give {"OKFlag": "1"} in fields. Plan every other change on its own.' % kind)
+    return _draft(session, register, fields, None, record["record_id"], language=language)
 
 
 def _warned(draft: Draft, *keys):
@@ -2492,30 +2589,34 @@ def _warned(draft: Draft, *keys):
 
 
 def _stored_key(payload) -> str:
-    """The key as Books stores it, without case: Books finds "a1/x" for "A1/X"."""
-    return (_composite_id(payload["register"], payload["document_header"]) or payload["record_id"]).casefold()
+    """The key as Books stores it."""
+    return _composite_id(payload["register"], payload["document_header"]) or payload["record_id"]
 
 
 def _price_terms(session, header, register, seen: dict) -> dict:
-    """What a price is in, where the reader could take it for another one: another currency than the base currency, or with VAT."""
-    def one(name, path, **query):
+    """The currency of a price, and whether VAT is in it. What could not be read is left out."""
+    def one(name, path, own="", **query):
         if name not in seen:
             try:
-                seen[name] = (erp.list_records(_get(session, path, **query).body, path.strip("/")) or [{}])[0]
+                rows = write_outcome.checked_records(_get(session, path, **query), path.strip("/"))
+                own = own and own_letters((r.get("Code", "") for r in rows), own)
+                seen[name] = next((r for r in rows if not own or r.get("Code") == own), None)
             except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
                 raise
             except Exception:
-                seen[name] = {}
+                seen[name] = None
         return seen[name]
 
+    def terms(currency, card, field):
+        currency = currency or (one("BaseCurBlock", "/BaseCurBlock", fields="BaseCur1") or {}).get("BaseCur1")
+        return {**({"CurncyCode": currency} if currency else {}), "InclVAT": "0" if card.get(field, "0") in ("", "0") else "1"}
+
     if register == "INVc":
-        return {"InclVAT": "1"} if one("AccBlock", "/AccBlock", fields="BasePriceInclVAT").get("BasePriceInclVAT", "0") not in ("", "0") else {}
+        block = one("AccBlock", "/AccBlock", fields="BasePriceInclVAT")
+        return {} if block is None else terms("", block, "BasePriceInclVAT")
     code = header.get("PLCode", "")
-    plist = one("list " + code, "/PLDefVc", sort="Code", range=f"{code}:{code}", fields="Code,CurncyCode,InclVAT")
-    currency = plist.get("CurncyCode", "")
-    if currency in ("", one("BaseCurBlock", "/BaseCurBlock", fields="BaseCur1").get("BaseCur1")):
-        currency = ""
-    return {**({"CurncyCode": currency} if currency else {}), **({"InclVAT": "1"} if plist.get("InclVAT", "0") not in ("", "0") else {})}
+    plist = one("list " + code, "/PLDefVc", own=code, sort="Code", range=f"{code}:{code}", fields="Code,CurncyCode,InclVAT")
+    return {} if plist is None else terms(plist.get("CurncyCode"), plist, "InclVAT")
 
 
 def _shown_price(session, draft: Draft, names: dict) -> dict:
@@ -2536,7 +2637,7 @@ def _shown_price(session, draft: Draft, names: dict) -> dict:
 def _batch_title(register, drafts, confirming=False) -> dict:
     count = len(drafts)
     if confirming:
-        return message("confirm_title", invoices=count)
+        return message("confirm_title" if register == "IVVc" else "bills_confirm_title", invoices=count)
     if register == "SHVc":
         return message("deliveries_title", deliveries=count)
     if register == "INVc":

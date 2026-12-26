@@ -443,7 +443,7 @@ def _sign_in_companies(sessions, origin, companies, keeper, available, publish):
     session = None
     refused = []
     rest_off = False
-    with ExitStack() as opened:
+    with erp.one_connection(), ExitStack() as opened:       # a login for each company, and nothing is written here
         for company in companies:
             timeout = available()
             try:

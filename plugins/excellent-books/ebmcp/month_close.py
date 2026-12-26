@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import accruals, contracts_due, late_entries, ledger_check, orders_to_invoice, records, stock_answers, stock_ledger, vat_check, year_check
+from . import accruals, contracts_due, fixed_assets, late_entries, ledger_check, orders_to_invoice, records, stock_answers, stock_ledger, vat_check, year_check
 from .comparison_texts import amount_text, say
 from .today import _Day, _Found, _look, _some, _waiting
 from .year_check import _read, _show, _valid
@@ -82,6 +82,7 @@ class _Close(_Day):
         super().__init__(language, hr_gate, today)
         self.text = partial(_text, language)
         first, last = vat_check._month(spec, today)
+        self.gone = set()           # topics that this company does not have
         self.first, self.last, self.balance = first.isoformat(), last.isoformat(), min(last, today).isoformat()
         self.next_year = (last + timedelta(days=1)).isoformat() if last.month == 12 else ""
         # The month before. Its VAT return can still be open: then nothing is late in it, and the month before that is checked.
@@ -189,6 +190,17 @@ def _accruals(day, reader):
                    *_some(sorted(first, key=lambda r: -r[3]), lambda r: f"{r[1] or r[0]}: {day.money(r[3])}")][:_TOP])
 
 
+def _assets(day, reader):
+    rows, notes = day.rows(fixed_assets, reader, {"month": day.last[:7]})
+    if getattr(reader, "no_assets", False):
+        day.gone.add("assets")
+        return None
+    if not hasattr(reader, "open_rows"):
+        return _not_read(notes)
+    rows = rows[:reader.open_rows]
+    return _Found(len(rows), reader.unbooked or None, _some(rows, lambda r: f"{r[0]}: {r[2] or r[1]}" + (f" ({day.money(r[6])})" if r[6] != "" else "")))
+
+
 def _late(day, reader):
     rows = day.rows(late_entries, reader, {"month": day.before})[0]
     after, changed = ([r for r in rows if r[0] == day.word("cmp.late." + group)] for group in ("after", "later"))
@@ -256,7 +268,7 @@ def _year(day, reader):
 _Topic = namedtuple("_Topic", "key find answer name turn")
 _TOPICS = (
     _Topic("sales", _sales, None, "", 0),
-    _Topic("purchases", _purchases, None, "", 1),
+    _Topic("purchases", _purchases, "MCP/purchase-invoices-to-confirm", "", 1),
     _Topic("receipts", _receipts, None, "", 2),
     _Topic("payments", _payments, None, "", 3),
     _Topic("einvoices", _einvoices, "MCP/e-invoices-not-entered", "cmp.today.topic.einvoices", 8),
@@ -264,12 +276,13 @@ _TOPICS = (
     _Topic("contracts", _contracts, contracts_due.ID, "cmp.today.topic.contracts", 4),
     _Topic("documents", _documents, "MCP/unconfirmed-stock-documents", "cmp.goods.waiting", 5),
     _Topic("accruals", _accruals, "MCP/accruals-due", "cmp.accrual.title", 6),
+    _Topic("assets", _assets, fixed_assets.ID, "cmp.asset.name", 14),
     _Topic("late", _late, "MCP/late-entries", "", 7),
     _Topic("vat", _vat, vat_check.ID, "cmp.vat.name", 10),
     _Topic("customers", partial(_ledger, "customers"), None, "", 11),
     _Topic("suppliers", partial(_ledger, "suppliers"), None, "", 12),
     _Topic("stock", _stock, "MCP/stock-against-ledger", "cmp.value.name", 13),
-    _Topic("year", _year, "MCP/new-year-check", "cmp.year.title", 14),
+    _Topic("year", _year, "MCP/new-year-check", "cmp.year.title", 15),
 )
 
 
@@ -298,7 +311,7 @@ def run(reader, spec, language, hr_gate, today):
         if why and not (found[topic.key] and found[topic.key].count is None):       # else the row says why
             missing[why].append(topic.key)
 
-    topics = [t for t in topics if t.key != "year" or day.next_year]
+    topics = [t for t in topics if (t.key != "year" or day.next_year) and t.key not in day.gone]
     name = lambda topic: day.word(topic.name) if topic.name else day.text("topic." + topic.key, month=when["before"])
     groups, states = {"look": [], "unchecked": [], "ok": []}, {}
     for topic in topics:

@@ -338,8 +338,9 @@ def run(reader, spec, language, hr_gate, today):
         earlier = None
         if everything:
             counted.append((text("transactions"), len(entries)))
-            earlier, since = history("TRVc", len(entries), "TransDate", _LEDGER_LINES)
-            if earlier is not None:
+            # Without an entry in the month there is nothing to compare with the months before.
+            earlier, since = history("TRVc", len(entries), "TransDate", _LEDGER_LINES) if entries else ([], _earlier(first, 0))
+            if earlier is not None and entries:
                 since_days.append(since)
         if earlier is None:         # what is usual on an account is not known
             left_out.append(("ledger", ""))

@@ -272,8 +272,13 @@ def run(reader, spec, language, hr_gate, today):
         last = max((i for i, o in enumerate(orders) if o["n"] in ready[:_READY]), default=0)
         reader.order_deliveries = calls(ready, language, [o for o in orders[:last] if o["unchecked"] and not o["stop"]])
 
+    unsure = set(groups["unchecked"])           # the ones that come before an order that gets goods
+    going_out = {*groups["full"], *groups["part"]}
+    served = max((i for i, o in enumerate(orders) if o["n"] in going_out), default=0)
+    first = any(o["n"] in unsure for o in orders[:served])
     notes = [" ".join([text("sum", **{a: count(groups[a]) for a in ("full", "part", "none")}),
-                       *(text("sum_" + a, n=count(groups[a])) for a in ("confirm", "stopped", "unchecked") if groups[a])])]
+                       *(text("sum_" + a, n=count(groups[a])) for a in ("confirm", "stopped", "unchecked") if groups[a]),
+                       *([text("same_goods")] if first else [])])]
     if unread:
         notes.append(text("unread", names=", ".join(unread)))
     if blocked:

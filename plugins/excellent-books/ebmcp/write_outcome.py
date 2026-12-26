@@ -154,6 +154,12 @@ FIELD_REFUSALS = {
                             % FIELD_SOURCES["accnumber"]),
     ("1120", "VECode"): ("Books does not know this supplier code. Choose the supplier, %s."
                          % FIELD_SOURCES["vecode"]),
+    # Confirming a purchase invoice, measured on pkorea 2026-12-26 (write recipes section 24).
+    ("20872", "VECode"): ("Books refuses this because the supplier is closed. Check the supplier's contact card in "
+                          "Excellent Books."),
+    ("20869", "VECode"): ("Books refuses this because the supplier is on hold. Find out who put the supplier on hold."),
+    ("1030", "PayVal"): ("Books refuses this because the document has no amounts and there is nothing to post. Enter the "
+                         "amounts on its rows first."),
     # Contacts and items, measured on pkorea 2026-12-03 (write recipes section 17).
     ("1256", "PayDeal"): ("Books needs a payment term it knows. Choose one, %s."
                           % FIELD_SOURCES["paydeal"]),

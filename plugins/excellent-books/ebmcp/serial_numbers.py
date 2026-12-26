@@ -229,6 +229,9 @@ def _run_number(reader, spec, language, hr_gate, today):
     # One line for each document and warehouse. A revaluation takes the goods out and in again: nothing moved.
     for o in found.values():
         total, day = Counter(), {}
+        # A credit note that leaves the stock as it is has a history line too: a plus quantity that does not count. An invalid invoice can have one as well.
+        o.credits = dict.fromkeys((r.get("TransNr", ""), r.get("TransDate", "")) for r in o.moves if r.get("FileName") == "IVVc" and _value(r, "Qty") > 0
+                                  and r.get("StockAffectf") != "1" and r.get("Invalid") != "1")
         for r in o.moves:
             if r.get("StockAffectf") == "1" and r.get("Invalid") != "1" and not r.get("FileName", "").startswith("Fut"):
                 key = r.get("FileName", ""), r.get("TransNr", "").strip("0") and r["TransNr"], r.get("Location", ""), r.get("TransDate", "")
@@ -243,6 +246,9 @@ def _run_number(reader, spec, language, hr_gate, today):
         head = (read("documents", kind, _CONTACT[kind], f"{n}:{n}") or [{}])[0]
         contacts[kind, n] = head.get(code, ""), head.get(name) or head.get(code, "")
     who = lambda kind, n: contacts.get((kind, n), ("", ""))[1]
+    for o in found.values():
+        o.credits = [(n, day) for n, day in list(o.credits)[:_NAMED]
+                     if (read("documents", "IVVc", "SerNr InvType", f"{n}:{n}") or [{}])[0].get("InvType") == "3"]
 
     def document(kind, n, day, name, q=None):
         parts = [document_name(language, kind, n).rstrip() if "cmp.goods." + kind in TEXTS else f"{kind} {n}".rstrip(), _show(day), name,
@@ -281,6 +287,8 @@ def _run_number(reader, spec, language, hr_gate, today):
                 out.append(text("returned", items=_listed(language, [document(k, n, day, who(k, n), q) for k, n, day, q in returned], "; ")))
         elif sales:
             out.append(text("back"))
+        if o.credits:
+            out.append(text("credited", numbers=_listed(language, [f"{n} ({_show(day)})" for n, day in o.credits])))
         if unknown:
             out.append(text("no_customer", items=_listed(language, list(unknown))))
         if left:

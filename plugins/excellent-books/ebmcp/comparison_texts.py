@@ -123,6 +123,36 @@ TEXTS = {
     "cmp.close.unchecked": (
         "could not check",
         "kontrollimata"),
+    "cmp.bills.name": (
+        "Purchase invoices not confirmed",
+        "Kinnitamata ostuarved"),
+    "cmp.bills.question": (
+        "Which purchase invoices are not confirmed?",
+        "Millised ostuarved on kinnitamata?"),
+    "cmp.bills.spec.month": (
+        "Month of posting (YYYY-MM, default all)",
+        "Kande kuu (AAAA-KK, vaikimisi kõik)"),
+    "cmp.bills.bad_month": (
+        "Give the month as YYYY-MM.",
+        "Sisesta kuu kujul AAAA-KK."),
+    "cmp.bills.sum": (
+        "Purchase invoices not confirmed: {n}. Total including VAT: {amount}.",
+        "Kinnitamata ostuarveid: {n}. Summa koos käibemaksuga: {amount}."),
+    "cmp.bills.look": (
+        "With a remark: {n}. Look at these before you confirm them.",
+        "Märkusega arveid: {n}. Vaata need enne kinnitamist üle."),
+    "cmp.bills.zero": (
+        "the total is zero: check the rows",
+        "arve summa on null: kontrolli ridu"),
+    "cmp.bills.none": (
+        "There are no unconfirmed purchase invoices.",
+        "Kinnitamata ostuarveid ei ole."),
+    "cmp.bills.unreadable": (
+        "I could not read the purchase invoices, so I cannot say which are not confirmed.",
+        "Ostuarveid ei õnnestunud lugeda, seega ma ei tea, millised on kinnitamata."),
+    "cmp.bills.reach": (
+        "I looked for the supplier's number on other invoices only for the first {n} invoices without a remark. The others are checked when it is their turn.",
+        "Kontrollisin ainult esimese {n} märkuseta arve puhul, kas tarnija arve number on juba mõnel teisel arvel. Ülejäänud arveid kontrollin siis, kui nende kord tuleb."),
     "cmp.close.topic.sales": (
         "Unconfirmed sales invoices",
         "Kinnitamata müügiarved"),
@@ -171,6 +201,9 @@ TEXTS = {
     "cmp.close.ask.accruals": (
         "Which accruals are due by {end} and not booked?",
         "Millised periodiseerimised on seisuga {end} tähtajaks kandmata?"),
+    "cmp.close.ask.assets": (
+        "Is the depreciation of {month} booked, and do the fixed assets match the ledger?",
+        "Kas kuu {month} amortisatsioon on kantud ja kas põhivara klapib pearaamatuga?"),
     "cmp.close.ask.late": (
         "What was entered in {before} after we filed the VAT return?",
         "Mida sisestati kuusse {before} pärast käibedeklaratsiooni esitamist?"),
@@ -232,8 +265,218 @@ TEXTS = {
         "I closed nothing. You close the month in Books yourself, in the setting “{setting}”.",
         "Ma ei sulgenud midagi. Kuu sulged Booksis sina ise, seadistuses „{setting}“."),
     "cmp.close.not_here": (
-        "Not checked here: salaries, fixed assets and the bank reconciliation. Check them yourself before you close.",
-        "Siin ei ole kontrollitud palku, põhivara ega seda, kas pangakontod klapivad väljavõttega. Kontrolli need enne sulgemist ise üle."),
+        "Not checked here: salaries and the bank reconciliation. Check them yourself before you close.",
+        "Siin ei ole kontrollitud palku ega seda, kas pangakontod klapivad väljavõttega. Kontrolli need enne sulgemist ise üle."),
+    "cmp.asset.name": (
+        "Fixed assets check",
+        "Põhivara kontroll"),
+    "cmp.asset.question": (
+        "Is the depreciation of the month booked? Do the fixed assets match the ledger?",
+        "Kas kuu amortisatsioon on kantud? Kas põhivara klapib pearaamatuga?"),
+    "cmp.asset.examples": (
+        "Fixed assets check\nWhich assets have no depreciation this month?\nWhy do the fixed assets not match the balance sheet?",
+        "Põhivara kontroll\nMillistel põhivaradel on selle kuu amortisatsioon kandmata?\nMiks põhivara ei klapi bilansiga?"),
+    "cmp.asset.what": (
+        "What",
+        "Mida kontrolliti"),
+    "cmp.asset.code": (
+        "Asset or class",
+        "Põhivara või klass"),
+    "cmp.asset.asset_name": (
+        "Name",
+        "Nimetus"),
+    "cmp.asset.account": (
+        "Account",
+        "Konto"),
+    "cmp.asset.by_assets": (
+        "By the assets",
+        "Põhivara järgi"),
+    "cmp.asset.in_ledger": (
+        "In the ledger",
+        "Pearaamatus"),
+    "cmp.asset.row.not_booked": (
+        "Depreciation not booked",
+        "Amortisatsioon kandmata"),
+    "cmp.asset.row.amount": (
+        "Depreciation booked with another sum",
+        "Amortisatsioon kantud teise summaga"),
+    "cmp.asset.row.double": (
+        "Simulation still active after the booking",
+        "Pärast kannet jäi simulatsioon alles"),
+    "cmp.asset.row.no_account": (
+        "Class without a usable account",
+        "Klassil puudub sobiv konto"),
+    "cmp.asset.row.card": (
+        "Books cannot depreciate this asset",
+        "Books ei saa seda põhivara amortiseerida"),
+    "cmp.asset.row.value": (
+        "Purchase value",
+        "Ostuväärtus"),
+    "cmp.asset.row.used": (
+        "Depreciation so far",
+        "Seni arvestatud amortisatsioon"),
+    "cmp.asset.row.booked": (
+        "Depreciation booked",
+        "Amortisatsioon kantud"),
+    "cmp.asset.do.same": (
+        "In order.",
+        "Klapib."),
+    "cmp.asset.do.not_booked": (
+        "Assets: {assets}. Run “{maintenance}” in the Assets module. If you book depreciation once a quarter or a year, it can wait until then.",
+        "Põhivarad: {assets}. Käivita Põhivarade moodulis hooldus „{maintenance}“. Kui kannad amortisatsiooni kord kvartalis või aastas, võib see oodata."),
+    "cmp.asset.do.waits": (
+        "It is in a simulation: {numbers}. Check it and make the entry from it.",
+        "See on simulatsioonis: {numbers}. Kontrolli simulatsiooni ja koosta sellest kanne."),
+    "cmp.asset.do.double": (
+        "The depreciation of the month is booked, but this simulation is still active: {numbers}. An entry from it would book the depreciation twice.",
+        "Kuu amortisatsioon on juba kantud, aga see simulatsioon on veel aktiivne: {numbers}. Kui teed sellest kande, saab amortisatsioon kaks korda kantud."),
+    "cmp.asset.do.less": (
+        "Less is booked than Books calculates. Look for an asset that was added or changed after the entry.",
+        "Kantud on vähem, kui Books arvutab. Vaata, kas mõni põhivara lisati või seda muudeti pärast kande tegemist."),
+    "cmp.asset.do.more": (
+        "More is booked than Books calculates. Check if the depreciation of the month is booked twice, or if the entry also covers an earlier month or an asset that is now gone.",
+        "Amortisatsiooni on kantud rohkem, kui Books arvutab. Kontrolli, kas kuu on kantud kaks korda või on kandes ka varasema kuu või sellise põhivara amortisatsioon, mida enam ei ole."),
+    "cmp.asset.do.empty": (
+        "Fill in the {fields} for this class in the setting “{setting}”.",
+        "Lisa sellele klassile seadistuses „{setting}“: {fields}."),
+    "cmp.asset.do.unknown": (
+        "Not in the chart of accounts: {codes}. Add the account or correct it on the class.",
+        "Kontoplaanis puudub: {codes}. Lisa konto või paranda see klassi juures."),
+    "cmp.asset.do.card": (
+        "Missing on the asset card: {fields}.",
+        "Põhivara kaardil puudub: {fields}."),
+    "cmp.asset.do.not_shown": (
+        "The Balance Sheet does not show account {account}. The account has no balance, or it is missing from the Balance Sheet.",
+        "Bilansis ei ole kontot {account}: kontol pole saldot või on konto bilansi kirjeldusest puudu."),
+    "cmp.asset.do.value": (
+        "Look for a purchase without an asset card, or for an asset bought, sold or written off without an entry.",
+        "Otsi ostu, millel pole põhivara kaarti, või põhivara, mille ostust, müügist või mahakandmisest pole kannet."),
+    "cmp.asset.do.used": (
+        "Check if the depreciation of the earlier months is booked, and if an asset was changed or added later. Books calculates it again from the start date.",
+        "Kontrolli, kas varasemate kuude amortisatsioon on kantud ja kas mõnda põhivara muudeti või lisati hiljem. Books arvutab amortisatsiooni iga kord alguskuupäevast uuesti."),
+    "cmp.asset.do.explained": (
+        "The difference comes from this month's depreciation row above.",
+        "Vahe tuleb selle kuu amortisatsioonist, vaata rida ülal."),
+    "cmp.asset.maintenance": (
+        "Create Depreciation Transactions",
+        "Koosta amortisatsiooni kanded"),
+    "cmp.asset.setting": (
+        "Assets N/L Classes",
+        "Põhivaraklassid"),
+    "cmp.asset.field.Asset1Acc": (
+        "asset account",
+        "põhivara konto"),
+    "cmp.asset.field.Depr1Acc": (
+        "depreciation account",
+        "amortisatsiooni konto"),
+    "cmp.asset.field.Cost1Acc": (
+        "cost account",
+        "kulukonto"),
+    "cmp.asset.card.value": (
+        "purchase value",
+        "ostuväärtus"),
+    "cmp.asset.card.class": (
+        "class",
+        "põhivaraklass"),
+    "cmp.asset.card.model": (
+        "depreciation model",
+        "amortisatsioonimudel"),
+    "cmp.asset.card.start": (
+        "start date",
+        "alguskuupäev"),
+    "cmp.asset.card.percent": (
+        "percentage or years on the depreciation model",
+        "amortisatsioonimudeli protsent või aastad"),
+    "cmp.asset.read_assets": (
+        "asset cards",
+        "põhivara kaardid"),
+    "cmp.asset.read_classes": (
+        "asset classes",
+        "põhivaraklassid"),
+    "cmp.asset.read_categories": (
+        "asset categories",
+        "põhivarakategooriad"),
+    "cmp.asset.read_models": (
+        "depreciation models",
+        "amortisatsioonimudelid"),
+    "cmp.asset.read_disposals": (
+        "asset disposals",
+        "põhivara mahakandmised"),
+    "cmp.asset.read_revaluations": (
+        "asset revaluations",
+        "põhivara ümberhindlused"),
+    "cmp.asset.read_entries": (
+        "entries of the month",
+        "kuu kanded"),
+    "cmp.asset.read_simulations": (
+        "simulations of the month",
+        "kuu simulatsioonid"),
+    "cmp.asset.read_years": (
+        "fiscal years",
+        "arvestusaastad"),
+    "cmp.asset.read_accounts": (
+        "chart of accounts",
+        "kontoplaan"),
+    "cmp.asset.read_report": (
+        "the report “Depreciations Report”",
+        "aruanne „Amortisatsiooni aruanne“"),
+    "cmp.asset.none": (
+        "There are no fixed assets in Excellent Books, so there is nothing to check.",
+        "Excellent Booksis pole ühtegi põhivara, seega pole midagi kontrollida."),
+    "cmp.asset.unreadable": (
+        "I could not check the fixed assets, because I could not read: {names}.",
+        "Põhivara ei saanud kontrollida, sest lugeda ei õnnestunud: {names}."),
+    "cmp.asset.unread": (
+        "Not checked, because I could not read: {names}.",
+        "Osa jäi kontrollimata, sest lugeda ei õnnestunud: {names}."),
+    "cmp.asset.sum": (
+        "Depreciation for {month}: Books calculates {calculated}, booked {booked}.",
+        "Amortisatsioon kuus {month}: Books arvutab {calculated}, kantud on {booked}."),
+    "cmp.asset.fine": (
+        "The fixed assets are in order. I found nothing to fix.",
+        "Põhivaraga on kõik korras. Ma ei leidnud midagi parandada."),
+    "cmp.asset.fine_partly": (
+        "I found nothing to fix in what I could check.",
+        "Selles, mida sain kontrollida, ma midagi parandada ei leidnud."),
+    "cmp.asset.how.model": (
+        "The booked sum matches the calculation by the period of the depreciation model.",
+        "Kantud summa klapib, kui arvutada amortisatsioonimudeli perioodi järgi."),
+    "cmp.asset.how.days": (
+        "The booked sum matches the calculation by days.",
+        "Kantud summa klapib, kui arvutada päevade järgi."),
+    "cmp.asset.how.quarter": (
+        "The booked sum matches the depreciation from the start of the quarter to the end of this month.",
+        "Kantud summa vastab amortisatsioonile kvartali algusest selle kuu lõpuni."),
+    "cmp.asset.how.year": (
+        "The booked sum matches the depreciation from the start of the fiscal year to the end of this month.",
+        "Kantud summa vastab amortisatsioonile arvestusaasta algusest selle kuu lõpuni."),
+    "cmp.asset.no_sheet": (
+        "I could not read the Balance Sheet, so I did not compare the values with the ledger.",
+        "Bilanssi ei õnnestunud lugeda, seepärast jäid väärtused pearaamatuga võrdlemata."),
+    "cmp.asset.left.both": (
+        "Values not compared on account {codes}: the class uses one account for the asset and its depreciation.",
+        "Väärtused jäid kontol {codes} võrdlemata: klassil on põhivara ja amortisatsiooni jaoks sama konto."),
+    "cmp.asset.left.revalued": (
+        "Values not compared on account {codes}: an asset there was revalued.",
+        "Väärtused jäid kontol {codes} võrdlemata: seal on ümberhinnatud põhivara."),
+    "cmp.asset.left.partly": (
+        "Values not compared on account {codes}: a part of an asset there was sold or written off.",
+        "Väärtused jäid kontol {codes} võrdlemata: osa sealsest põhivarast on müüdud või maha kantud."),
+    "cmp.asset.left.unknown": (
+        "Values not compared on account {codes}: the Depreciations Report does not show every asset there.",
+        "Väärtused jäid kontol {codes} võrdlemata: amortisatsiooni aruandes pole kõiki sealseid põhivarasid."),
+    "cmp.asset.left.sold": (
+        "Depreciation of the month not compared on account {codes}: an asset there was sold or written off in the month.",
+        "Kuu amortisatsioon jäi kontol {codes} võrdlemata: sealne põhivara müüdi või kanti selles kuus maha."),
+    "cmp.asset.left.inactive": (
+        "Depreciation so far not compared on account {codes}: an inactive asset there may or may not be depreciated.",
+        "Seni arvestatud amortisatsioon jäi kontol {codes} võrdlemata: seal on mitteaktiivne põhivara ja pole teada, kas seda amortiseeritakse."),
+    "cmp.asset.resting": (
+        "Inactive assets, not checked for missing depreciation: {names}.",
+        "Mitteaktiivsed põhivarad, mille puhul ei kontrollitud, kas amortisatsioon on kandmata: {names}."),
+    "cmp.asset.rule": (
+        "The figures of the assets come from the Depreciations Report in Books, with depreciation model 1. The booked sum is the total of the entries of the month on the depreciation account. A difference of a cent for each asset counts as rounding.",
+        "Põhivara summad tulevad Booksi aruandest „Amortisatsiooni aruanne“, amortisatsioonimudeli 1 järgi. Kantud summa on kuu kannete summa amortisatsiooni kontol. Ühesendine vahe põhivara kohta loetakse ümardamiseks."),
     "cmp.today.name": (
         "What needs me today",
         "Mis vajab täna tähelepanu"),
@@ -396,6 +639,9 @@ TEXTS = {
     "cmp.deliver.sum_unchecked": (
         "Not checked, because of a structured item, a variety or a missing item card: {n}.",
         "Kontrollimata, sest real on struktuurartikkel või teisend või puudub artiklikaart: {n}."),
+    "cmp.deliver.same_goods": (
+        "They may need the same goods as the other orders.",
+        "Neil võib vaja olla sama kaupa mis teistel tellimustel."),
     "cmp.deliver.shared": (
         "The Books report “Deliverable List” can show more orders, because it promises the same stock to every order. Here each piece goes to one order only.",
         "Booksi aruanne „Lähetatavad tellimused“ võib näidata rohkem tellimusi, sest see lubab sama kauba igale tellimusele. Siin on iga ühik arvestatud ainult ühele tellimusele."),
@@ -772,8 +1018,8 @@ TEXTS = {
         "more is delivered than ordered: check the quantities first",
         "lähetatud on rohkem kui tellitud: kontrolli enne koguseid"),
     "cmp.toinvoice.returned": (
-        "goods that are invoiced came back: the invoice would have a minus row",
-        "arveldatud kaupa on tagastatud: arvele tuleks miinusega rida"),
+        "too much is invoiced, for example after a return: the invoice would have a minus row",
+        "arveldatud on liiga palju, näiteks pärast tagastust: arvele tuleks miinusega rida"),
     "cmp.toinvoice.services": (
         "only services or plain items, which Books counts as delivered at once: is the work done?",
         "ainult teenused või tavaartiklid, mille Books loeb kohe lähetatuks: kas töö on tehtud?"),
@@ -1359,6 +1605,9 @@ TEXTS = {
         "It was sold, but it came back or was credited.",
         "See müüdi, kuid tuli tagasi või krediteeriti."),
     "cmp.serial.returned": ("Came back: {items}.", "Tagasi tuli: {items}."),
+    "cmp.serial.credited": (
+        "Credited, but the stock did not change: credit note {numbers}.",
+        "Krediteeritud, aga laoseis ei muutunud: kreeditarve {numbers}."),
     "cmp.serial.no_customer": ("I could not read the customer of: {items}.", "Järgmistelt dokumentidelt ei õnnestunud kliendi andmeid lugeda: {items}."),
     "cmp.serial.left": ("Left stock without a sale: {items}.", "Läks laost välja ilma müügita: {items}."),
     "cmp.serial.known": (
@@ -1838,8 +2087,8 @@ TEXTS = {
                          "Selle liigi puhul ei näe ma hilisemaid kandeid ega muudatusi ({kind})."),
     "cmp.late.years": ("the fiscal year codes", "arvestusaastate koodid"),
     "cmp.late.no_year": ("I could not identify fiscal year {year}.", "Ma ei leidnud üheselt arvestusaastat {year}."),
-    "cmp.late.transactions": ("I could not check the ledger transactions. The read limit is 5,000.",
-                              "Ma ei saanud finantskandeid kontrollida. Korraga saan lugeda kuni 5000 kannet."),
+    "cmp.late.transactions": ("I could not check the ledger transactions. The read limit is {most}.",
+                              "Ma ei saanud finantskandeid kontrollida. Korraga saan lugeda kuni {most} kannet."),
     "cmp.late.open.one": ("I see {count} unconfirmed document dated in the month — {detail}. It enters the ledger on confirmation.",
                           "Kuu kuupäevaga on kinnitamata {count} dokument — {detail}. Kinnitamisel tekib kanne."),
     "cmp.late.open.few": ("I see {count} unconfirmed documents dated in the month — {detail}. They enter the ledger on confirmation.",

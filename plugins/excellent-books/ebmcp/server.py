@@ -97,9 +97,9 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: what needs me today; how a month went; money ahead; late payers, reminders; sales/purchases/gross profit by month; ledger/stock vs account; year change;
-month close, VAT check, late entries; invoices on draft payments; e-invoices to enter; prices below cost, purchase rises, new prices;
-orders: status, to invoice, deliver; goods on the way; stock: free, unsold,
+find_report first for: what needs me today; month results; money ahead; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
+month close, VAT check, late entries; invoices on drafts; e-invoices to enter; confirm purchase invoices; prices: below cost, rises, new;
+orders: status, to invoice, deliver; incoming goods; stock: free, unsold,
 to buy, runs out, order counters, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
 contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
@@ -107,7 +107,7 @@ Unknown field: describe_register.
 
 RUNNING:
 - find_report(question): add English keywords for other languages; never guess a report id.
-  Run with its `run` card.
+  Run its `run` card.
 - run_report(id, spec): optional `language`, `periods`. Use printed headings for `where`, `sum`, `group_by`.
   `catalogue_unavailable`: tell the person, no retry.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. Open receivables
@@ -1666,8 +1666,9 @@ async def find_report(question: Annotated[str, Field(description=(
     batch number is, who bought it, which batches expire soon; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods
     receipt or stock movement cannot be confirmed; which documents of a month look wrong before the VAT
     return is filed; what was entered into a month after its VAT return;
-    accruals not booked; year-end exchange rates; unpaid invoices already on an unconfirmed receipt or payment
-    (before reminders); received e-invoices that are not purchase invoices yet;
+    accruals not booked; whether the depreciation is booked and the fixed assets match the ledger; year-end exchange rates; unpaid invoices already on an unconfirmed receipt or payment
+    (before reminders); which purchase invoices are not confirmed, with the confirmation ready to plan;
+    received e-invoices that are not purchase invoices yet;
     which quotations to chase and how many were won; why an invoice cannot be changed or un-confirmed;
     contracts due for invoicing; what is missing or double on item and customer cards; what the person can ask here.
 
@@ -3007,7 +3008,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     register="POVc", {"fields": {...}, "rows": [...]}: new purchase orders, up to 10.
     register="IVVc", {"from_record": "ORVc:336"}: unconfirmed invoices from sales orders, up to 10.
     register="SHVc", {"from_record": "ORVc:336"}: unconfirmed deliveries from sales orders, up to 10.
-    register="IVVc", {"record_id": "858", "fields": {"OKFlag": "1"}}: confirm sales invoices, up to 10.
+    register="IVVc" or "VIVc", {"record_id": "858", "fields": {"OKFlag": "1"}}: confirm sales or purchase invoices, up to 10.
     register="PLVc", {"record_id": "<price list>/<item>", "fields": {"ExVatPrice": "12.90"}} or register="INVc",
     {"record_id": "<item>", "fields": {"UPrice1": "12.90"}}: new sales prices, up to 50.
     They are saved one after the other. The first that is refused or uncertain stops the rest. Only after a confirmation
@@ -3294,6 +3295,9 @@ def _already_applied(outcome: dict) -> dict:
         if outcome.get("attachments"):
             return dict(outcome, replayed=True)
         return dict(outcome)
+    if outcome.get("records_planned") and not any(outcome.get(bucket) for bucket in (
+            "created", "updated", "not_as_planned", "not_found_after_create", write_outcome.UNVERIFIED)):
+        return dict(outcome)            # several records, and none of them was written
     return dict(outcome, already_applied=True)
 
 
