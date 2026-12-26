@@ -286,7 +286,7 @@ _OWN_WORDS = sorted(((words, rid) for rid, several in {
     what_to_pay.ID: "what to pay; what to pay suppliers; what to pay to suppliers; which bills to pay; supplier payment proposal; one payment draft ready to plan",
     payment_reminders.ID: "whom to remind about unpaid invoices; late payers, reminders; reminders",
     payment_habits.ID: "late payers",
-    item_overview.ID: "item in full; everything about one item",
+    item_overview.ID: "item in full; everything about one item; item table; table of up to 25 items",
     INVOICE_CHANGE: "why an invoice cannot be changed or un-confirmed; can't confirm/change",
     EINVOICES: "e-invoices to enter",
     serial_numbers.EXPIRING: "serials, expiry; expiry",
@@ -556,6 +556,8 @@ class _Reader(records._PageReads):
     # unsure: all was read, but this was not compared (a sentence in the person's language). Only the month close check looks at it.
     # shared: the fields of the reads that the parts have in common, when they are not those of today.py.
     kept, shared, brief, denied, unread, cut, unsure = None, today._SHARED, False, False, (), False, ""
+    # common, wanted: what several items of one answer share, and their codes (stock_answers.once).
+    common, wanted = None, ()
 
     def _same(self, path, params):
         """The name of a reply that the parts share. A part asks for the fields of all of them, so one read is enough."""
@@ -752,32 +754,10 @@ def _still_open(read, reg, head):
     return [r for _, r in sorted({int(r[0].get("SerNr", 0)): r for r in rows}.items())] if isinstance(rows, list) else rows
 
 
-_READY_SECONDS = 600
-_READY = {
-    ("ORVc", "ItemStatusVc"): f"Orders and stock together have ready answers for all orders at once, one run_report call each: "
-                              f"{ORDERS} (what is short, what to buy) and {DELIVER} (what can go out today).",
-    ("ORVc", "IVVc"): f"run_report {ORDER_STATUS} says for one order or all open ones what is delivered, invoiced and stuck, and why.",
-    ("ORVc", "SHVc"): f"run_report {ORDER_STATUS} says for one order or all open ones what is delivered, invoiced and stuck, and why.",
-}
 # The blind test of 2026-12-25: this answer lists items, and the AI looked for the orders and the arrival dates in 14 more calls.
 AFTER = {ORDERS: f"These rows are items. One row for each open order, with what can go out today and what is missing: "
                  f"run_report {DELIVER}. When the missing goods arrive, and who waits: run_report {GOODS_WAY}.",
          purchase_rises.ID: f"New sales prices that keep the margin, with ready plan calls: run_report {new_sales_prices.ID}."}
-
-
-def ready_answer(session, register, now):
-    """After two registers that belong together, name the answer that reads both. Four customers' AIs read orders and
-    stock record by record, 14 calls a question (usage log, 2026-12-25). Once in ten minutes."""
-    seen = getattr(session, "read_lately", None)
-    if seen is None:
-        return ""
-    seen[register] = now
-    for pair, text in _READY.items():
-        if (register in pair and all(now - seen.get(reg, -_READY_SECONDS) < _READY_SECONDS for reg in pair)
-                and now - seen.get(text, -_READY_SECONDS) >= _READY_SECONDS):
-            seen[text] = now
-            return text
-    return ""
 
 
 class _TooMany(Exception):
@@ -1069,6 +1049,10 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 if rid == contracts_due.ID:
                     contracts_due.check_sums(sums, language)
                 title, values, notes = module.run(reader, spec, language, hr_gate, date.today())
+                if rid == item_overview.ID and getattr(reader, "single_item", None):
+                    single = {"item": [reader.single_item]}
+                    header = module.headings(language, single)
+                    select, where, sums, group_by = resolve_columns(rid, single, language, select, where, sums, group_by)
             rows = [dict(zip(header, row)) for row in values]
             match = _exact(rows, where, code_fields=(header[1],)) if rid == CARD_GAPS else None
             if rid == quotations.FOLLOW and header[5] in (sums or []):
@@ -1101,8 +1085,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                                                     "this answer again without a filter, or with customer for one customer.")
                 answer["next"] = deliveries
             if (arrived := getattr(reader, "order_receipts", None)) and not full_table:
-                call, = arrived["calls"]
-                numbers = {r["from_record"].partition(":")[2] for r in call.get("records", ())} or {call["purchase_order"]}
+                numbers = {r["from_record"].partition(":")[2] for call in arrived["calls"] for r in call.get("records", ()) if "from_record" in r}
+                numbers |= {call["purchase_order"] for call in arrived["calls"] if "purchase_order" in call} | getattr(reader, "receipt_orders", set())
                 if where or group_by or numbers & {row[header[0]] for row in rows[len(answer["rows"]):]}:
                     arrived = dict(calls=[], why="The ready goods receipts are left out, because this table does not show every order. For them run "
                                                  "this answer again without a filter, or with supplier for one supplier.")

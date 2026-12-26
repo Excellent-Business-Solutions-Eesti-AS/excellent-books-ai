@@ -398,7 +398,8 @@ def setting_labels(doc: dict) -> dict:
     blocked = {box(name) for name in boxes(ACTION_FLAGS, doc) | boxes(WRITE_REACHING_FLAGS, doc)}
 
     def label(value):
-        text = str(value or "").replace("_", "").strip()
+        label, dot, choices = str(value or "").partition(" · ")       # our own choices, such as goods_receipts, are typed as they stand
+        text = (label.replace("_", "") + dot + choices).strip()
         return "" if text.lower().startswith("unverified") else text
 
     labels = {}

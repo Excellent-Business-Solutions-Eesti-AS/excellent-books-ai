@@ -119,7 +119,7 @@ HEADER_LABELS = {
     "CredInv": "Krediteeritav arve",
     "SalesMan": "Müügimees", "OurContact": "Meie esindaja", "CustContact": "Nende esindaja",
     "RefStr": "Viitenumber", "Objects": "Objektid", "ObjStr": "Objektid",
-    "Location": "Ladu", "ProjNr": "Projekt", "InvoiceNr": "Tarnija arve nr",
+    "Location": "Ladu", "ProjNr": "Projekt", "PONr": "Ostutellimuse nr", "InvoiceNr": "Tarnija arve nr",
     "OfficialSerNr": "Amet. ser.nr.", "CustOrdNr": "Kliendi tell. nr.",
     "Comment": "Kommentaar", "OKFlag": "Kinnitatud", "ShipDate": "Lähetuse kp.",
 }
@@ -127,7 +127,7 @@ HEADER_LABELS = {
 REGISTER_LABELS = {("ActVc", "TransDate"): "Alguskp."}
 HEADER_ORDER = ["IntYc", "InvDate", "OrdDate", "TransDate", "RegDate", "ShipDate", "PayDeal",
                 "PayDate", "DueDate", "CurncyCode", "Rate", "SalesMan", "OurContact",
-                "CustContact", "RefStr", "CustOrdNr", "InvoiceNr", "CredInv", "OfficialSerNr",
+                "CustContact", "RefStr", "CustOrdNr", "PONr", "InvoiceNr", "CredInv", "OfficialSerNr",
                 "Objects", "ObjStr", "Location", "ProjNr", "OKFlag", "Comment"]
 
 # The grid, in the Books column order: Artikkel | Kogus | Nimetus | Ühikuhind | % | Summa.
@@ -909,7 +909,7 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
     docs = []
     for inner in re.findall(r"<%s\b[^>]*>(.*?)</%s>" % (register, register), text, re.S):
         header = {k: _unescape(v.strip()) for k, v in _FIELD.findall(inner.split("<rows", 1)[0])
-                  if v.strip()}
+                  if v.strip() and not (k == "PONr" and v.strip() in ("0", "-1"))}          # made without a purchase order
         rows, line_refs = [], []
         for place, (attrs, chunk) in enumerate(
                 re.findall(r"<row\b([^>]*)>(.*?)</row>", inner, re.S)):

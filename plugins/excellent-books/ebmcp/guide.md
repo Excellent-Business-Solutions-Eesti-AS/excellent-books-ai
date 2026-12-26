@@ -270,6 +270,7 @@ Approving can do more than save a record. Approving (OK) a document does what ap
 
 - “Make a sales order from quotation 322.” After you approve the preview, Books creates an unconfirmed order linked to the quotation.
 - “Receive the rest of purchase order 86 into location PL.” Check the quantities and prices before you approve the stock increase.
+- “Confirm today's goods receipts.” The preview lists each receipt with its rows. One approval confirms up to 10 receipts, oldest first, and the goods go into stock.
 - **Credit note**: ask for a credit note for an invoice. The AI plans it with the invoice number and positive quantities and prices. The connector checks that the invoice is approved and belongs to the same customer, and warns when the credit is more than was invoiced or is still open. An approved credit note is corrected in Excellent Books.
 - **Payment with a bank fee**: give the full amount the customer paid and the fee the bank kept, not the net amount that reached the account. Books books the fee to bank costs.
 - **Expense claim**: one line per receipt with its account, amount including VAT, VAT code, date, supplier and receipt number. A line without a VAT code gets a code Books picks itself; the preview says so. An approved claim is not changed through the connector.

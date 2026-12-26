@@ -33,7 +33,7 @@ from typing import Callable, Iterator, Optional
 from xml.etree import ElementTree
 
 from .config import Config, ConfigError, _API_COMPANY_PATH, _company_code, _decode_company_code
-from . import approval, attachments
+from . import approval, attachments, kept_names
 
 
 # A form without a charset is read as Latin-1 by the ERP: "OÜ" is stored as "OÃ" (measured 15.10).
@@ -776,7 +776,8 @@ class Session:
         # The connector alone can schedule field-list retries in its shared ERP turn.
         self.schedule_field_retry: Optional[Callable[..., None]] = None
         self._in_login = False          # True while login() resolves the user code
-        self.read_lately = {}           # comparisons.ready_answer: when each register was last read
+        self.read_lately = {}           # ready_lines: what was read and run in the last minutes
+        self.kept_names = kept_names.KeptNames()    # records.find: this sign-in's and company's own list
         # (method, url) -> None, raising NotSent: the connector's live check of its write switch,
         # connection and consent, right before every protected dispatch (Astra review of slice 2,
         # MUST 2). The server sets it; a session made elsewhere has none.
@@ -1145,6 +1146,7 @@ class Session:
             # Checked, not consumed: a login that fails next sent nothing (Task 11 review NIT).
             if not matching_approval() or form is None or not approved.peek_next(*triple):
                 raise UnapprovedWrite("The approval does not cover this write. Nothing was sent.")
+            self.kept_names.clear()         # a new item is found by its name right after this
             if budget:
                 budget.check_write()
             if upload and type(body) is str:
@@ -1599,6 +1601,7 @@ class HostedSession(Session):
 
     def end(self) -> None:
         self.cookie = None
+        self.kept_names.clear()
 
     def request(self, url: str, body: bytes | str | None = None, headers: Optional[dict] = None,
                 timeout: Optional[float] = None, method: Optional[str] = None,
@@ -1713,6 +1716,7 @@ class MyStandardSession(HostedSession):
         self.tokens.end(evict=evict)
         for session in tuple(self._company_sessions.values()):
             session.cookie = None
+            session.kept_names.clear()
 
     def logout_companies(self) -> None:
         for session in tuple(self._company_sessions.values()):

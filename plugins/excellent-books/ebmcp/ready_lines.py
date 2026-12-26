@@ -1,0 +1,175 @@
+"""One line in the answer to a read that names the ready answer or the one call the AI is putting together itself.
+
+Design: docs/superpowers/specs/2026-12-26-1.0.93-design.md, part B. Usage log of 2026-12-26: 471 direct reads against 7 searches for a
+report, so a ready answer is found only where the AI looks. A wrong line costs trust: none after a read with a filter that the ready
+answer cannot take, none for an answer that was run already, one line at most, each once in ten minutes.
+"""
+import json
+import re
+from datetime import timedelta
+
+from . import comparisons as cmp
+from . import control, item_overview, orders_to_invoice, payment_reminders, records, what_to_pay
+
+SECONDS = 600
+_IN_A_ROW = 3
+_MARKS = {"Closed", "OKFlag", "OSFlag", "ShipFlag", "PUFlag", "InvFlag", "Invalid", "DoneFlag", "InvType", "Location", "DueDate", "PlanShip", "PlanShipDate"}
+_PAST = "a period that is over"            # the ready answers show the state of today
+_ITEM = item_overview.ID
+_GOODS = ("What is late from suppliers, what arrives when, what is already on an unconfirmed goods receipt and which sales orders wait for it, in one call: "
+          f"run_report {cmp.GOODS_WAY}{{spec}}.")
+_PAY = f"Which purchase invoices to pay, without those on a payment already, and with a ready payment draft, in one call: run_report {what_to_pay.ID}{{spec}}."
+_STATUS = f"run_report {cmp.ORDER_STATUS}{{spec}} says for one order or all open ones what is delivered, invoiced and stuck, and why."
+_ITEMS = (f"Several items in one call, one row for each: run_report {_ITEM} with spec={{items}}, up to {item_overview.MOST} items. It has the stock, what is free, "
+          "open orders, what was sold in the last 30 and 90 days, margin, last purchase price and sales price.")
+_CUSTOMER, _SUPPLIER = {"CustCode", "CustName"}, {"VECode", "VEName"}
+# (two registers read together, the filters that the answer can take, not when this was read too, the line). The first pair that fits decides.
+_PAIRS = (
+    ({"ORVc", "ItemStatusVc"}, _CUSTOMER | {"ArtCode", "Code", "SerNr"}, (),
+     f"Orders and stock together have ready answers for all orders at once, one run_report call each: {cmp.ORDERS} (what is short, what to buy) and "
+     f"{cmp.DELIVER} (what can go out today)."),
+    ({"ORVc", "IVVc"}, _CUSTOMER | {"SerNr", "OrderNr"}, (), _STATUS),
+    ({"ORVc", "SHVc"}, _CUSTOMER | {"SerNr", "OrderNr"}, (), _STATUS),
+    ({"ORVc", "POVc"}, _SUPPLIER, ("ItemStatusVc",), _GOODS),
+    ({"POVc", "PUVc"}, _SUPPLIER, (), _GOODS),
+    ({"SHVc", "IVVc"}, _CUSTOMER, (),
+     f"Delivered orders that are not invoiced yet, with the sum and ready invoices, in one call: run_report {orders_to_invoice.ID}{{spec}}."),
+    ({"VIVc", "OPVc"}, _SUPPLIER, (), _PAY),
+    ({"APVc", "OPVc"}, _SUPPLIER, (), _PAY),
+    ({"ARVc", "IPVc"}, _CUSTOMER, (),
+     f"Which customers to remind about overdue invoices, and whom not because of an unconfirmed receipt, in one call: run_report {payment_reminders.ID}{{spec}}."),
+    ({"INVc", "ItemStatusVc"}, {"Code", "Name"}, ("ORVc", "POVc"), _ITEMS),
+)
+# Reports of Books that show what a register holds. Only without a filter other than the period.
+_AS_REGISTER = {"IN/stock-list": "ItemStatusVc", "SL/sales-ledger": "ARVc", "PL/purchase-ledger": "APVc", "SO/order-journal": "ORVc", "PO/purchase-order-journal": "POVc",
+                "PL/purchase-invoice-journal": "VIVc", "SL/receipt-journal": "IPVc", "PL/payment-journal": "OPVc",
+                "IN/goods-receipt-journal": "PUVc", "IN/delivery-journal": "SHVc"}
+_ONE_ITEM = {_ITEM: "item", cmp.ITEM_STOCK: "item", "SL/item-sales-statistics": "f1"}
+
+
+def _values(condition):
+    """The plain values asked for; none for a comparison, a part of a name or a span."""
+    listed = condition if isinstance(condition, (list, tuple)) else [condition]
+    found = [str(v).strip() for v in listed if isinstance(v, (str, int)) and not isinstance(v, bool)]
+    plain = [v for v in found if v and not re.match(r"[<>=!]|contains:", v) and ":" not in v]
+    return plain if len(plain) == len(listed) else []
+
+
+def _past(end, days=31):
+    try:
+        return cmp.date.fromisoformat(str(end)[:10]) < cmp.date.today() - timedelta(days=days)
+    except ValueError:
+        return False
+
+
+def _filters(sort, span, match, where, group_by):
+    """{field: its plain values} of everything that narrows or splits a read"""
+    fields = {name.partition(":")[0].strip(): [] for name in str(group_by or "").split(",") if name.strip()}
+    for given in (match, where):
+        fields |= {name: _values(value) for name, value in (given or {}).items()}
+    if span:
+        start, colon, end = str(span).strip().partition(":")
+        if sort.endswith("Date") and sort not in _MARKS:
+            fields |= {_PAST: []} if _past(end if colon else start) else {}
+        else:
+            fields[sort] = [start] if start and end in ("", start) and not (colon and not end) else []
+    return fields
+
+
+def _tell(seen, now, text, key=None):
+    """The line, once in ten minutes, and not when its answer was run already or is switched off."""
+    answers = [rid for rid in re.findall(r"MCP/[\w-]+", text) if rid in cmp.ENTRIES]
+    key = key or ("told", *answers)
+    lately = lambda what: now - seen.get(what, -SECONDS) < SECONDS
+    if lately(key) or any(lately(("run", rid)) or control.report_refusal(cmp.ENTRIES[rid]) for rid in answers):
+        return ""
+    seen[key] = now
+    return text
+
+
+def _in_a_row(seen, source, field, values, now):
+    """The codes, when this is the third read in a row of the same source for one code each."""
+    if not field or len(values) != 1:
+        seen.pop("row", None)
+        return []
+    previous, codes = seen.get("row", (None, {}))
+    codes = {code: at for code, at in codes.items() if now - at < SECONDS} if previous == (source, field) else {}
+    codes[values[0]] = now
+    if len(codes) > item_overview.MOST:
+        del codes[next(iter(codes))]
+    seen["row"] = (source, field), codes
+    return list(codes) if len(codes) >= _IN_A_ROW else []
+
+
+def _line(seen, register, fields, now):
+    seen[register], seen["by", register] = now, fields
+    for pair, known, without, text in _PAIRS:
+        if register not in pair or any(now - seen.get(reg, -SECONDS) >= SECONDS for reg in pair):
+            continue
+        left, right = (seen.get(("by", reg), {}) for reg in sorted(pair))
+        contacts = [{k: set(v) for k, v in read.items() if v and k in _CUSTOMER | _SUPPLIER} for read in (left, right)]
+        if all(contacts) and contacts[0] != contacts[1]:
+            continue
+        by = left | right
+        if by.keys() - _MARKS - known:
+            continue
+        if any(now - seen.get(reg, -SECONDS) < SECONDS for reg in without):
+            return ""
+        if text is _ITEMS:
+            if "Code" not in seen["by", "ItemStatusVc"] or not (codes := by["Code"]):       # the whole stock is another question
+                return ""
+            return _tell(seen, now, text.replace("{items}", _spec(item=codes[:item_overview.MOST])))
+        one = {name: by[field][0] for name, field in (("customer", "CustCode"), ("supplier", "VECode")) if len(by.get(field, ())) == 1}
+        return _tell(seen, now, text.replace("{spec}", " with spec=" + _spec(**one) if one else ""))
+    return ""
+
+
+def _spec(**given):
+    return json.dumps(given, ensure_ascii=False)
+
+
+def after_records(session, register, sort, span, match, where, group_by, sums, now):
+    """After find_records. Four customers' AIs read orders and stock record by record, 14 calls a question."""
+    seen = getattr(session, "read_lately", None)
+    if seen is None:
+        return ""
+    fields = _filters(sort or "", span, match, where, group_by)
+    field, values = next(iter(fields.items())) if len(fields) == 1 else ("", [])
+    codes = _in_a_row(seen, register, "" if field in _MARKS or field == _PAST else field, values, now)
+    if line := _line(seen, register, fields, now):
+        return line
+    if not codes or register.casefold() in records._NEEDS_RANGE_FOLDED:
+        return ""
+    if (register, field) in (("ItemStatusVc", "Code"), ("ItemHistVc", "ArtCode")):         # stock or sales of some items
+        return _tell(seen, now, _ITEMS.replace("{items}", _spec(item=codes)))
+    return _tell(seen, now, "Several codes in one call, not one call for each: find_records with "
+                            f"register={json.dumps(register)}, {f'sort={json.dumps(sort)}, ' if sort == field else ''}where={_spec(**{field: codes})}"
+                            + (f", sum={json.dumps(sums)}, group_by={json.dumps(field)}" if sums else "") + " and no range.",
+                 ("told", register))
+
+
+def after_report(session, rid, spec, rows, now):
+    """After run_report, with or without rows"""
+    seen = getattr(session, "read_lately", None)
+    if seen is None:
+        return rows and cmp.AFTER.get(rid, "")
+    if rid in cmp.ENTRIES:
+        seen["run", rid] = now
+    field = _ONE_ITEM.get(rid, "")
+    if field and any(k not in (field, "sStartDate", "sEndDate") and v not in ("", None) and (k, v) != ("history", "no") for k, v in spec.items()):
+        field = ""
+    if field and ("sStartDate" in spec or "sEndDate" in spec):
+        today = cmp.date.today()
+        starts = {(today - timedelta(days=n - 1)).isoformat() for n in item_overview._TABLE_PERIODS}
+        if spec.get("sStartDate") not in starts or spec.get("sEndDate") != today.isoformat():
+            field = ""
+    codes = _in_a_row(seen, rid, field, _values(spec.get(field)), now)
+    if codes and rows:
+        seen.pop(("run", _ITEM), None)         # it was run for one item each time
+        return _tell(seen, now, _ITEMS.replace("{items}", _spec(item=codes)))
+    if rid in cmp.AFTER and rows:
+        return _tell(seen, now, cmp.AFTER[rid])
+    if rid in _AS_REGISTER:
+        given = {name: [] for name, value in spec.items() if value not in ("", None) and not name.startswith(("flags", "sStartDate", "sEndDate", "d1", "ArtMode", "Language"))}
+        return _line(seen, _AS_REGISTER[rid], given | ({_PAST: []} if _past(spec.get("sEndDate") or spec.get("d1")) else {}), now)
+    return ""

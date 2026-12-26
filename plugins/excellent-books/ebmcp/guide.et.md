@@ -270,6 +270,7 @@ Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK)
 
 - „Koosta pakkumise nr 322 põhjal müügitellimus.“ Kui kiidate eelvaate heaks, koostab Books kinnitamata müügitellimuse ja seob selle pakkumisega.
 - „Võta ostutellimuse nr 86 ülejäänud kaup lattu PL.“ Enne laosissetuleku kinnitamist kontrollige koguseid ja hindu.
+- „Kinnita tänased laosissetulekud.“ Eelvaates on iga laosissetulek koos ridadega. Ühe kinnitusega saab kinnitada kuni 10 laosissetulekut, vanemad enne, ja kaup läheb lattu.
 - **Kreeditarve**: paluge kreeditarvet mõnele arvele. Tehisintellekt koostab selle arve numbriga ning positiivsete koguste ja hindadega. Ühendus kontrollib, et arve on kinnitatud ja kuulub samale kliendile, ning hoiatab, kui krediteeritakse rohkem, kui arvel oli või on veel tasumata. Kinnitatud kreeditarvet parandatakse Excellent Booksis.
 - **Laekumine pangatasuga**: andke summa, mille klient tegelikult maksis, ja pangatasu, mitte kontole jõudnud netosumma. Books kirjendab tasu pangakuludesse.
 - **Kulutus**: iga tšekk eraldi real koos konto, käibemaksuga summa, käibemaksukoodi, kuupäeva, tarnija ja dokumendi numbriga. Kui real pole käibemaksukoodi, valib Books koodi ise; eelvaade ütleb seda. Kinnitatud kulutust ühenduse kaudu ei muudeta.

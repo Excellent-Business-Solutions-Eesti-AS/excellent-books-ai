@@ -27,6 +27,12 @@ QUOTATION_UPDATE_REFUSED_ET = (
     + " Muudatus tuleb teha Excellent Booksis."
 )
 
+REASONS_ET = {
+    "reason.field.1265.VECode": "Books keeldus, sest tarnija on suletud või ootel. Kontrollige tarnija kontaktikaarti Excellent Booksis.",
+    "reason.field.1266.ArtCode": "Books keeldus, sest artikkel on suletud. Kontrollige artiklikaarti Excellent Booksis.",
+    "reason.field.26200.TransDate": "Books ei luba seda kuupäeva kasutada, sest samal artiklil on hilisem laokanne. Valige hilisem kuupäev või kontrollige artikli ajalugu Excellent Booksis.",
+}
+
 WRITE_SUMMARY = {
     "saved": ("Saved.", "Salvestatud."),
     "unconfirmed": ("Saved, not confirmed.", "Salvestatud, kinnitamata."),
@@ -34,6 +40,8 @@ WRITE_SUMMARY = {
     "unsaved": ("Not saved.", "Salvestamata."),
     "changed": ("Not saved: this record was changed in Excellent Books after the preview.",
                 "Salvestamata: seda kirjet muudeti Excellent Booksis pärast eelvaadet."),
+    "confirmation_changed": ("This approval did not confirm the record because it changed after the preview — check it in Excellent Books.",
+                             "See kinnitus kirjele ei rakendunud, sest seda muudeti pärast eelvaadet. Kontrollige kirjet Excellent Booksis."),
     "partial": ("Some changes were not saved.", "Osa muudatusi jäi salvestamata."),
     "uncertain": ("The save could not be confirmed. Check in Excellent Books before trying again.",
                   "Salvestamist ei õnnestunud kinnitada. Enne uuesti proovimist kontrollige Excellent Booksis."),

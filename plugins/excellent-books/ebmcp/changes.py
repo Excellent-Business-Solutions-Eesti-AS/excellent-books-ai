@@ -66,7 +66,7 @@ from time import monotonic
 from typing import NamedTuple, Optional
 from xml.etree import ElementTree
 
-from . import (approval, apps, attachments, audit, config, control, credentials, customer_lines, dates, erp,
+from . import (approval, apps, attachments, audit, config, control, credentials, customer_lines, dates, erp, page_texts,
                preview_texts, privacy, purchase_lines, receipt_warnings, register_fields, remote_catalog, report_html, unfinished_write, write_outcome, year_check)
 from .attachments import AttachedFile
 from .money import pad as pad_money, total as money_total
@@ -259,6 +259,9 @@ DONE_ACTIVITY_REFUSED = (
     "Activity %s is done (OK) in Excellent Books, and Books refuses every change to a done "
     "activity and cannot reopen it. Change it in Excellent Books, or "
     "plan a new activity. Nothing was planned.")
+CONFIRMED_RECEIPT_REFUSED = (
+    "Goods receipt %s is confirmed (OK) in Excellent Books already, and Books refuses every change to a confirmed "
+    "receipt. A correction is made in Excellent Books. Nothing was planned.")
 UPDATE_REFUSED = ("%s of an existing %s is not changed through this connector: Excellent Books "
                   "refuses that change through its API in every date form. "
                   "Set it in Excellent Books itself. Nothing was planned.")
@@ -271,6 +274,7 @@ DATE_TYPE = "M4Date"            # register_fields type of a real date field (sen
 # is still named. `new_line`: on a line the plan adds, compared with an empty line, Books' own
 # fill is left out; the plan's own fields there are checked as `not_saved`.
 DERIVED = {
+    "puvc": {"approve": ("LocOKNr",)},          # a counter of the warehouse, write recipes section 26
     "ivvc": {
         "approve": ("OKBy", "Prntdf", "RegTime"),
         "approve_if_blank": ("RefStr",),
@@ -310,7 +314,8 @@ _SECRET = ("{name} holds credentials, keys, tokens, certificates or API settings
 _PREPAYMENT = ("{name} holds prepayments, which Excellent Books keeps itself from the payments. "
                "Change the payment instead, in Excellent Books.")
 CLOSED = {
-    "puvc": "Goods receipts go through plan_goods_receipt, which knows their own rules.",
+    "puvc": ("Goods receipts go through plan_goods_receipt, which knows their own rules. Here a receipt that exists "
+             "can only be confirmed: give record_id and in fields only OKFlag, set to 1."),
     "accessvc": _ACCESS, "apiinterfacevc": _ACCESS,
     "timedmaintvc": _TIMED, "timedimportvc": _TIMED,
     "remotecloudservervc": _SERVER,
@@ -646,7 +651,8 @@ def _listing(session, register: str, *, retry=True):
     return register, {} if every else None
 
 
-def _register(register, *, attaching=False, writing_fields=True, language=None) -> str:
+def _register(register, *, attaching=False, writing_fields=True, language=None, confirming=False) -> str:
+    """confirming: the only change is the confirmation of a record that exists. A goods receipt is open for nothing else."""
     name = str(register or "").strip()
     if not _NAME.match(name):
         raise ChangeError("%r is not a register name." % name)
@@ -659,7 +665,7 @@ def _register(register, *, attaching=False, writing_fields=True, language=None) 
     if privacy.is_explicitly_blocked(name):
         raise ChangeError(privacy.refusal(name)["why"])
     reason = closed_reason(name)
-    if reason:
+    if reason and not (confirming and name.casefold() == "puvc"):
         raise ChangeError(reason)
     return name
 
@@ -2111,6 +2117,9 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     if isinstance(drawn, dict):
         return drawn                            # stopped by the control file
     register = drawn.payload["register"]
+    if register == "PUVc":
+        from . import receipts_to_confirm
+        receipts_to_confirm.add_checks(session, drawn, receipts_to_confirm.reader(session))
     if PRICE_FIELDS.get(register) in dict(drawn.payload["header"]):
         if terms := _price_terms(session, drawn.payload["document_header"] or dict(drawn.payload["header"]), register, {}):
             drawn.preview["price_terms"] = terms
@@ -2134,7 +2143,8 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
     if attach is not None and not isinstance(attach, list):
         raise ChangeError("Give attach as a list of files.")
     attach_only = bool(attach) and not fields and not rows
-    register = _register(register, attaching=bool(attach), writing_fields=not attach_only, language=language)
+    confirms = bool(str(record_id or "").strip()) and not rows and not attach and isinstance(fields, dict) and [str(k).casefold() for k in fields] == ["okflag"]
+    register = _register(register, attaching=bool(attach), writing_fields=not attach_only, language=language, confirming=confirms)
     _check_write_crash(session, register)
     record_id = _record_id(register, record_id)
     if record_id and register.casefold() == "pldefvc" and "/" not in record_id:
@@ -2169,7 +2179,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
     register, entry = _listing(session, register)
     # Again on Books' own spelling: the listing may resolve "excautotaskvc" to a name a
     # case-sensitive W1 pattern closes (Task 22 gate round 4, Sol MUST).
-    _register(register, attaching=bool(attach), language=language)
+    _register(register, attaching=bool(attach), language=language, confirming=confirms)
     if reason := vivc_build_reason(register, getattr(session, "system_version", None), session):
         raise VivcBuildUnverified(reason)
     current, current_lines, current_raw = None, {}, ""
@@ -2276,6 +2286,8 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
             raise ChangeError(APPROVED_PURCHASE_INVOICE_REFUSED % record_id)
         if register.casefold() == "expvc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(APPROVED_EXPENSE_CLAIM_REFUSED % record_id)
+        if register.casefold() == "puvc" and str(current.get("OKFlag", "")).strip() == "1":
+            raise ChangeError(CONFIRMED_RECEIPT_REFUSED % record_id)
         _check_required(register, header, lines, record_id, current_lines)
         before = {k: current.get(k, "") for k in header}
         preview["record_id"] = record_id
@@ -2425,7 +2437,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
 
 # One yes for several records: new purchase orders (1.0.88), price changes and invoices from sales
 # orders (1.0.89), deliveries from sales orders and confirmations of sales invoices (1.0.90) and of purchase
-# invoices (1.0.91).
+# invoices (1.0.91), confirmations of goods receipts (1.0.93).
 # Another register or form needs its own measured recipe first.
 MAX_RECORDS = 10
 MAX_PRICES = 50
@@ -2437,7 +2449,8 @@ _BATCH = {                          # register: (its form, how many)
              'confirm an invoice', MAX_RECORDS),
     "VIVc": ('{"record_id": "<invoice>", "fields": {"OKFlag": "1"}} to confirm a purchase invoice', MAX_RECORDS),
     "SHVc": ('{"from_record": "ORVc:<number>"}', MAX_RECORDS),
-    "PUVc": ('{"from_record": "POVc:<number>"}', MAX_RECORDS),
+    "PUVc": ('{"from_record": "POVc:<number>"} for a new receipt, or each {"record_id": "<receipt>", "fields": {"OKFlag": "1"}} to '
+             'confirm a receipt', MAX_RECORDS),
     "PLVc": ('{"record_id": "<price list>/<item>", "fields": {"ExVatPrice": "12.90"}}', MAX_PRICES),
     "INVc": ('{"record_id": "<item>", "fields": {"UPrice1": "12.90"}}', MAX_PRICES)}
 # The same words under every record are said once for the plan.
@@ -2451,14 +2464,17 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
     register = next((name for name in _BATCH if name.casefold() == str(register or "").strip().casefold()), None)
     if register is None:
         raise ChangeError("records plans several new purchase orders (POVc), deliveries (SHVc) or invoices (IVVc) from sales orders, goods receipts (PUVc) from purchase orders, "
-                          "confirmations of sales invoices (IVVc) or purchase invoices (VIVc), or price changes (PLVc, INVc). "
+                          "confirmations of sales invoices (IVVc), purchase invoices (VIVc) or goods receipts (PUVc), or price changes (PLVc, INVc). "
                           "Plan every other record on its own. "
                           "Nothing was planned.")
     form, most = _BATCH[register]
     if not isinstance(records, list) or not 2 <= len(records) <= most:
         raise ChangeError("Give 2 to %d records of %s in records, each %s. Plan one record without records. "
                           "Nothing was planned." % (most, register, form))
-    confirming = register == "VIVc" or register == "IVVc" and isinstance(records[0], dict) and "record_id" in records[0]
+    confirming = register == "VIVc" or register in ("IVVc", "PUVc") and isinstance(records[0], dict) and "record_id" in records[0]
+    if confirming and register == "PUVc":
+        from . import receipts_to_confirm
+        checks = receipts_to_confirm.reader(session)
     one = (_draft_price if register in PRICE_FIELDS else _draft_confirmation if confirming else _draft_invoice if register == "IVVc"
            else _draft_delivery if register == "SHVc" else _draft_receipt if register == "PUVc" else _draft_order)
     drafts, seen, names, refused, started = [], {}, {}, [], monotonic()
@@ -2467,6 +2483,8 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
             draft = one(session, register, record, language)
             if isinstance(draft, dict):
                 return draft                    # stopped by the control file
+            if confirming and register == "PUVc":
+                receipts_to_confirm.add_checks(session, draft, checks)
             # The approval counts its writes one by one. Two equal ones could not be told apart, and
             # the same record twice is a mistake of the caller.
             existing = bool(draft.payload["record_id"])
@@ -2488,6 +2506,8 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
     if register == "SHVc":
         from . import conversions
         conversions.add_quantities(session, drafts)
+    if confirming and register == "PUVc":
+        drafts.sort(key=lambda d: receipts_to_confirm.age(d.payload))
     first = drafts[0].payload
     if register in PRICE_FIELDS:
         shown = [_shown_price(session, d, names) for d in drafts]
@@ -2496,7 +2516,7 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
     preview = {"status": "planned", "register": register, "action": "batch", "title": _batch_title(register, drafts, confirming),
                "records": shown, "note": approval.APPLY_NOTE}
     if confirming:                              # what the yes does, once: it is the same for all of them
-        preview["warning"] = message("invoices_approval" if register == "IVVc" else "bills_approval")
+        preview["warning"] = message({"IVVc": "invoices_approval", "PUVc": "receipts_approval"}.get(register, "bills_approval"))
         for record in shown:
             record.pop("warning")
     if notes := [r["price_note"] for r in shown if "price_note" in r]:
@@ -2615,15 +2635,16 @@ def _draft_receipt(session, register, record, language) -> Draft | dict:
 
 
 def _draft_confirmation(session, register, record, language) -> Draft | dict:
-    """An ordinary approval of one sales or purchase invoice, and nothing else."""
-    kind = "sales" if register == "IVVc" else "purchase"
+    """An ordinary approval of one sales invoice, purchase invoice or goods receipt, and nothing else."""
+    kind = {"IVVc": "sales invoice", "PUVc": "goods receipt"}.get(register, "purchase invoice")
     if not isinstance(record, dict) or record.keys() != {"record_id", "fields"} or not str(record["record_id"] or "").strip():
-        raise ChangeError('Give record_id and fields {"OKFlag": "1"}, and nothing else: each one confirms a %s invoice. ' % kind
-                          + ("Invoices from sales orders are a plan of their own." if register == "IVVc" else
-                             "A new purchase invoice is a plan of its own."))
+        raise ChangeError('Give record_id and fields {"OKFlag": "1"}, and nothing else: each one confirms a %s. ' % kind
+                          + {"IVVc": "Invoices from sales orders are a plan of their own.",
+                             "PUVc": "Receipts from purchase orders are a plan of their own."}.get(
+                                 register, "A new purchase invoice is a plan of its own."))
     fields = record["fields"]
     if not isinstance(fields, dict) or [str(name).casefold() for name in fields] != ["okflag"]:
-        raise ChangeError('Several %s invoices are only confirmed: give {"OKFlag": "1"} in fields. Plan every other change on its own.' % kind)
+        raise ChangeError('Several %ss are only confirmed: give {"OKFlag": "1"} in fields. Plan every other change on its own.' % kind)
     return _draft(session, register, fields, None, record["record_id"], language=language)
 
 
@@ -2680,6 +2701,8 @@ def _shown_price(session, draft: Draft, names: dict) -> dict:
 def _batch_title(register, drafts, confirming=False) -> dict:
     count = len(drafts)
     if confirming:
+        if register == "PUVc":
+            return message("receipts_confirm_title", receipts=count)
         return message("confirm_title" if register == "IVVc" else "bills_confirm_title", invoices=count)
     if register == "SHVc":
         return message("deliveries_title", deliveries=count)
@@ -3279,6 +3302,9 @@ def _execute(session, approved: approval.Approved, still_allowed) -> dict:
 
 def _write_record(session, approved, plan, still_allowed, forms) -> dict:
     result = _execute_record(session, approved, plan, still_allowed, forms)
+    if plan.payload["register"] == "PUVc" and result.get("status") == "updated":
+        from . import receipts_to_confirm
+        receipts_to_confirm.add_stock(session, plan.payload, result)
     if result.get("erp_said") and (result.get("status") not in ("created", "updated")
                                    or result.get("confirmed") is False):
         fields = {**(plan.payload["document_header"] or {}), **dict(plan.payload["header"])}
@@ -3296,6 +3322,8 @@ _BUCKET_OF = {"created": "created", "updated": "updated", "not_saved": "not_as_p
               write_outcome.NOT_ATTEMPTED: write_outcome.NOT_ATTEMPTED}
 NO_LONGER_ALLOWED = "Not sent: writing is no longer allowed here, or the time of this call ran out."
 _EARLIER_FAILED = "Not sent, because record %d before it was not proven saved."
+_LATER_RECEIPT = ("Not sent, because record %d has an earlier date and was not confirmed by this approval. Excellent Books keeps the stock in date order: "
+                  "after this receipt it could refuse the earlier one.")
 
 
 def _judge_unconfirmed(session, register, record_id, digest, replies, result):
@@ -3309,17 +3337,18 @@ def _judge_unconfirmed(session, register, record_id, digest, replies, result):
         return
     del result["not_saved"]
     if same and write_outcome.is_update_refusal(replies[-1].body) and not any(getattr(r, "resent", False) for r in replies):
-        result.update(status=write_outcome.REFUSED, proof=write_outcome.READ_BACK_PROOF, note=NOT_CONFIRMED)
+        result.update(status=write_outcome.REFUSED, proof=write_outcome.READ_BACK_PROOF, note=_of_receipts(register, NOT_CONFIRMED))
     else:
-        result.update(status=write_outcome.UNVERIFIED, note=CONFIRM_UNPROVEN)
+        result.update(status=write_outcome.UNVERIFIED, note=_of_receipts(register, CONFIRM_UNPROVEN))
 
 
 def _execute_records(session, approved, plan, still_allowed) -> dict:
     """The approved records in order, each written and proven by reading it back before the next one is sent.
     The first that is refused, uncertain or cannot be sent stops the rest. A record that somebody changed after
     the preview is not written, and the others go on. So they do after an invoice that Books refused to confirm,
-    when it is read back as it was: confirmations do not depend on each other. Each record ends in one bucket."""
-    from . import conversions, receipts
+    when it is read back as it was: confirmations do not depend on each other. Only a goods receipt with a later date waits
+    for the earlier ones. Each record ends in one bucket."""
+    from . import conversions, receipts, receipts_to_confirm
 
     register, records = plan.payload["register"], plan.payload["records"]
     writes, at = approved.envelope.writes, 0
@@ -3329,12 +3358,15 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
     done = "updated" if change else "created"
     out = write_outcome.Outcomes(CHANGE_BUCKETS if change else RECORD_BUCKETS)
     sent, stopped, proven, lines = False, None, True, 0
+    earlier = None                              # the first goods receipt that was not confirmed, and its date
     for number, payload in enumerate(records, 1):
         count = len(payload["variants"]) if "variants" in payload else 1
         forms, at = writes[at:at + count], at + count
         entry = _record_entry(number, payload)
         lines += len(payload.get("lines", ()))
-        if stopped is None:
+        why = _EARLIER_FAILED % stopped if stopped else (
+            _LATER_RECEIPT % earlier[0] if earlier and receipts_to_confirm.age(payload)[0] > earlier[1] else None)
+        if why is None:
             single = replace(plan, payload=payload, envelope=replace(
                 plan.envelope, kind="record_change", operation="approve" if confirming else "update" if change else "create",
                 writes=forms, before=before[number - 1]))
@@ -3344,7 +3376,7 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
                 try:
                     if still_allowed is not None and not still_allowed():
                         result = {"status": write_outcome.NOT_ATTEMPTED, "note": NO_LONGER_ALLOWED}
-                    elif register == "PUVc":
+                    elif register == "PUVc" and not change:
                         result = receipts.execute_draft(session, approved, single)
                     elif payload.get("from_record"):
                         result = conversions.execute(session, approved, single)
@@ -3353,8 +3385,10 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
                         result = _execute_record(session, approved, single, still_allowed, forms, replies)
                         if confirming and result.get("status") == "not_saved":
                             _judge_unconfirmed(session, register, payload["record_id"], before[number - 1], replies, result)
+                        if register == "PUVc" and result.get("status") == "updated":
+                            receipts_to_confirm.add_stock(session, payload, result)
                 except RecordChanged as exc:
-                    result = {"status": "changed_after_preview", "note": str(exc)}
+                    result = {"status": "changed_after_preview", "note": CONFIRM_CHANGED if confirming else str(exc)}
                 except ChangeError as exc:              # raised before the first byte
                     result = {"status": write_outcome.NOT_ATTEMPTED, "note": str(exc)}
                 except Exception:
@@ -3366,6 +3400,8 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
             if bucket == done:
                 out.put(number, bucket, _created_entry(entry, result))
                 continue
+            if payload.get("date_order"):
+                earlier = earlier or (number, receipts_to_confirm.age(payload)[0])
             if bucket != "changed_after_preview" and result.get("proof") != write_outcome.READ_BACK_PROOF:
                 stopped = number
                 proven = unsent or bucket == "not_as_planned" or (
@@ -3380,7 +3416,7 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
                 result = {"why": result.get("note", write_outcome.NOT_SENT)}
             out.put(number, bucket, dict(entry, **{k: v for k, v in result.items() if k != "register"}))
         else:
-            out.put(number, write_outcome.NOT_ATTEMPTED, dict(entry, why=_EARLIER_FAILED % stopped))
+            out.put(number, write_outcome.NOT_ATTEMPTED, dict(entry, why=why))
         for later in forms:                             # what was not sent now is never sent on this approval
             approved.skip_next(*later)
     lists = out.lists()
@@ -3389,7 +3425,7 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
                      "refused", "not_found_after_create", "not_as_planned")),
                  reason="stopped_at_record_%d" % stopped if stopped else None,
                  lines=lines, **{done: len(lists[done])}, **audit.approval_facts(approved))
-    note = CONFIRM_NOTE if confirming else PRICES_NOTE if change else RECORDS_NOTE
+    note = _of_receipts(register, CONFIRM_NOTE) if confirming else PRICES_NOTE if change else RECORDS_NOTE
     if any(entry.get("proof") not in write_outcome.PROVEN for entry in lists["refused"]):
         note = note.replace("A record in refused was not saved: Books said why.",
                             "Books gave a reason for the one in refused, but it is not proven that nothing was saved: check it in Excellent Books.")
@@ -3415,8 +3451,9 @@ RECEIPTS_NEXT = ("When the reason is solved, plan only the orders that have no n
 NOT_CONFIRMED = "Books did not confirm this invoice. It was read back afterwards and nothing in it changed."
 CONFIRM_UNPROVEN = ("It is not proven that Books refused this invoice. It was not confirmed when it was read back, but that can change. "
                     "Check it in Excellent Books before anything is planned again.")
+CONFIRM_CHANGED = page_texts.WRITE_SUMMARY["confirmation_changed"][0]
 CONFIRM_NOTE = ("Tell the person which invoices are confirmed and which are not. A record in refused was not saved: Books said why. "
-                "One in changed_after_preview was not confirmed: somebody changed it after the preview. One in not_as_planned was read "
+                f"changed_after_preview — {CONFIRM_CHANGED} One in not_as_planned was read "
                 "back unconfirmed, but something in it changed. One in unverified may be confirmed. One in not_attempted was not sent.")
 CONFIRM_NEXT = ("Plan the invoices that are not confirmed again, when the reason is solved. Planning them again is harmless: a "
                 "confirmed invoice is refused at the preview.")
@@ -3429,13 +3466,18 @@ PRICES_NEXT = ("Plan the prices that did not change again, when the reason is so
 PRICES_NEXT_CHECK = "First check record %d in Excellent Books: its price may have changed. "
 
 
+def _of_receipts(register, text) -> str:
+    """The words about confirmed invoices, for goods receipts."""
+    return text.replace("invoice", "goods receipt") if register == "PUVc" else text
+
+
 def records_next(outcome) -> str:
     """What the AI may plan again after a stop. A document planned twice exists twice; a price or a confirmation does not."""
     register = outcome.get("register")
     if register in PRICE_FIELDS:
         return PRICES_NEXT
     if "updated" in outcome:
-        return CONFIRM_NEXT
+        return _of_receipts(register, CONFIRM_NEXT)
     return {"IVVc": INVOICES_NEXT, "SHVc": DELIVERIES_NEXT, "PUVc": RECEIPTS_NEXT}.get(register, RECORDS_NEXT)
 
 
@@ -3881,7 +3923,8 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
         result["valid_until"] = (BLANK_NOT_STORED % kept if kept else
                                  BLANK_RESULT if blank else BLANK_DEFAULT_RESULT)
         result["note"] += " " + result["valid_until"]
-    said = erp.reply_problems(reply)
+    # The reply of a confirmed goods receipt has messages, and even an error, about the deliveries that Books works through (section 26).
+    said = [] if register == "PUVc" and approval_saved else erp.reply_problems(reply)
     if said:
         result["erp_said"] = said
         if status == "not_saved":

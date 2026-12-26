@@ -93,13 +93,14 @@ def later_records(rule, spots, day, history, location, own=None):
         yield code, wh, max(late, key=lambda r: r["TransDate"])
 
 
-def run(reader, spec, language, hr_gate, today):
+def check(reader, spec, language, hr_gate, today) -> dict:
+    """What is known to stop this document, without the words around it. "stop": there is nothing to check. "found": (reason, where,
+    what to do, only by a setting, key). "over": (order, item, left, on this receipt), also where the settings allow it."""
     text = partial(_text, language)
     kind, number = spec["document"], str(spec["number"]).strip()
     reg, date_field, contact, order_field, order_reg, amount = _DOCS[kind]
-    unread, found, dates, kinds = [], [], [], set()
+    unread, found, dates, exceeded = [], [], [], []
     document = document_name(language, reg, number)
-    title = text("title", document=document)
 
     def fetch(register, fields, period=None, lines="", filters={}):      # {}: a closed order and one location count too
         return _read(reader, register, fields, spec, language, hr_gate, period, lines=lines, record_cap=records.READ_CAP,
@@ -122,10 +123,9 @@ def run(reader, spec, language, hr_gate, today):
         return found_card
 
     def add(key, where, do="", by_setting=False, **values):
-        kinds.add(key)
         row = text(key, **values), where, text(do or key + "_do", place=where, **values)
         if row not in [f[:3] for f in found]:
-            found.append((*row, by_setting))
+            found.append((*row, by_setting, key))
 
     def shown(quantity):
         return decimal_sign(language, stock_answers._number(quantity))
@@ -133,16 +133,16 @@ def run(reader, spec, language, hr_gate, today):
     fields = f"SerNr OKFlag {date_field} " + (
         "FrLocation ToLocation ThrouLocation SentOKFlag" if kind == "movement" else f"Location {contact} {order_field}")
     matrix = f"ArtCode {amount}" + ("" if kind == "movement" else " Location SerialNr OrdRow") + (
-        " PONr ovst" if kind == "receipt" else "")
+        " PONr ovst UPrice" if kind == "receipt" else "")
     heads = fetch(reg, fields, f"{number}:{number}")
     if heads == [] or heads and heads[0].get("SerNr") != number:
-        return title, [], [text("missing", document=document)]
+        return dict(stop="missing")
     if heads and _on(heads[0], "OKFlag"):
-        return title, [], [text("confirmed", document=document)]
+        return dict(stop="confirmed")
     # The rows are read apart from the header: a row's own location covers the header's.
     docs = heads and fetch(reg, fields, f"{number}:{number}", lines=matrix)
     if not docs:
-        return title, [], [text("unreadable", document=document)]
+        return dict(stop="unreadable")
     head, rows = heads[0], docs[0]
     blocks = fetch("MainStockBlock", _SETTINGS)
     if blocks is None:
@@ -238,7 +238,7 @@ def run(reader, spec, language, hr_gate, today):
                 have = sum(_value(r, "Instock") for r in status if r.get("Location", "") == wh)
                 if have < q:
                     add("stock", ", ".join(filter(None, (code, wh))), by_setting=True, have=shown(have), need=shown(q))
-    if over:
+    if over or kind == "receipt":
         need = Counter()
         for r in goods:
             if r.get(order_field) in orders and r.get("OrdRow", "").isdigit() and not _on(r, "ovst"):
@@ -246,17 +246,31 @@ def run(reader, spec, language, hr_gate, today):
         for (n, i, code), q in need.items():
             row = dict(enumerate(orders[n])).get(i, {})
             if row.get("ArtCode") != code:      # the order was changed: another item stands on that row now
-                unread.append("order")
+                unread += ["order"] if over else []
                 continue
             left = _value(row, "Quant") - _value(row, "Shipd2")
             if q > max(left, 0):
+                exceeded.append((n, code, left, q))
+            if over and q > max(left, 0):
                 order = text("purchase_order" if kind == "receipt" else "sales_order", number=n)
                 add("over_" + kind, f"{code}, {order}", "over_do", True, have=shown(left), need=shown(q))
     earlier = in_date_order and not _on(rule, "ChronologyOkOnly")
     if earlier:
         unread.append("earlier")
+    return dict(stop="", found=found, unread=list(dict.fromkeys(unread)), dates=dates, dated=dated, earlier=earlier, over=exceeded,
+                head=head, goods=goods, items=items)
 
-    names = ", ".join(text("check_" + k) for k in dict.fromkeys(unread))
+
+def run(reader, spec, language, hr_gate, today):
+    text = partial(_text, language)
+    kind, number = spec["document"], str(spec["number"]).strip()
+    document = document_name(language, _DOCS[kind][0], number)
+    title, seen = text("title", document=document), check(reader, spec, language, hr_gate, today)
+    if seen["stop"]:
+        return title, [], [text(seen["stop"], document=document)]
+    found, unread, dates = seen["found"], seen["unread"], seen["dates"]
+
+    names = ", ".join(text("check_" + k) for k in unread)
     if found:
         notes = [text("setting" if found[0][3] else "stopped", document=document, reason=found[0][0])]
         if len(found) > 1:
@@ -265,12 +279,12 @@ def run(reader, spec, language, hr_gate, today):
         notes = [text("unsure", document=document, names=names)]
     else:
         notes = [text("nothing", document=document, names=text("checked_" + kind))]
-    if dates and not unread and kinds <= {"later", "order_date"}:      # else this date alone may not help
+    if dates and not unread and {f[4] for f in found} <= {"later", "order_date"}:      # else this date alone may not help
         notes.append(text("earliest", day=_show(max(dates))))
-    if dated:
+    if seen["dated"]:
         notes.append(text("today"))
     if found and names:
         notes.append(say(language, "cmp.change.unread", names=names))
-    if earlier:
+    if seen["earlier"]:
         notes.append(text("earlier"))
     return title, [f[:3] for f in found], [*notes, text("rights")]

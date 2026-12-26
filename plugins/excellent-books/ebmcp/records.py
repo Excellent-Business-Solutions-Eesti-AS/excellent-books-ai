@@ -43,13 +43,14 @@ from typing import Optional
 import yaml
 
 from . import config, control, money, preview_texts, privacy, register_fields, remote_catalog, reports
-from .erp import (CompanyAccessError, HTTPException, IncompleteRead, MyStandardUnavailable,
+from .erp import (CompanyAccessError, HTTPException, IncompleteRead, MyStandardUnavailable, Response,
                   UUID_SORT_REFUSAL, _ROOT_DATA, _elements, data_attrs,
                   desktop_read_remaining, iter_record_lines, list_lines, list_records,
                   records_with_lines)
 
 READ_CAP = 5000
-FOUND = 20      # at most this many found records are read one by one (0.06 s each)
+FOUND = 20      # at most this many found records are read one by one (0.06 s each) for each page of the search
+KEYS = 100      # at most this many codes of one `where` list are read by the index (6 to 12 s)
 EXCEL_ROWS = 100_000
 # Totals, groups, count rules and filtered lists resume at the last key reached
 # within this time budget (ESTSTD-2042). Measured on pkorea 2026-12-11: one
@@ -338,7 +339,7 @@ def _amount_text(value, original):
     return f"{value:.{places}f}"
 
 
-def apply_count_rule(rows: list, rule: dict, callers: dict, *, line_sums=()) -> tuple:
+def apply_count_rule(rows: list, rule: dict, callers: dict, *, line_sums=(), selected=None) -> tuple:
     """Return counted rows, the rule note, the reason if all were excluded and counts for Excel.
 
     `rule` comes from the register's YAML (`count_rule`). A field the caller filters on
@@ -387,6 +388,8 @@ def apply_count_rule(rows: list, rule: dict, callers: dict, *, line_sums=()) -> 
             said.append("Credit notes are subtracted.")
     else:
         said = [str(rule.get("says") or "").strip()]
+    if selected:
+        left_out = {what: list(filter(selected, gone)) for what, gone in left_out.items()}
     excluded = {what: _left_out(gone_rows, what, rule.get("serial") or "SerNr")
                 for what, gone_rows in left_out.items() if gone_rows}
     gone = ", ".join(text for _, text in excluded.values())
@@ -850,6 +853,33 @@ class _PageReads:
         return _whole(reply)
 
 
+class _NamePages:
+    """The session, with the pages of codes and names it read in the last ten minutes. Books' own pages go
+    through the same checks and filters as new ones, so a kept list cannot answer differently."""
+    AGED = "The names and count come from a list that was read "
+
+    def __init__(self, session, register, cap):
+        self.session, self.register, self.cap, self.oldest = session, register, cap, None
+
+    def rest_get(self, path, **params):
+        kept, span = self.session.kept_names, params.get("range", "")
+        if page := kept.get(self.register, span):
+            self.oldest = min(page[0], self.oldest or page[0])
+            return Response(200, page[1], 0.0)
+        reply = _whole(self.session.rest_get(path, **params))
+        echo = data_attrs(reply.body)
+        if (reply.status == 200 and echo.get("sort") == params["sort"] and _same_span(span, echo.get("range", ""))
+                # A register of one page is read new each time: under a second, and never out of date.
+                and (kept.has(self.register) or len(list(_elements(reply.body, self.register))) > self.cap)):
+            kept.put(self.register, span, reply.body)
+        return reply
+
+    def note(self):
+        minutes = int((_now() - self.oldest) // 60) + 1
+        return (f"{self.AGED}less than {minutes} minute{'s' if minutes > 1 else ''} ago. A record added or renamed "
+                "since then can be missing here: read it by its code.")
+
+
 def _whole(reply):
     """Without a length on the reply, a connection closed early looks like a short, complete list."""
     body = reply.body.strip() if isinstance(reply.body, bytes) else b""
@@ -1013,11 +1043,11 @@ def _whole_page(rows: list, sort: str, limit: int) -> tuple:
     return (kept or rows), key
 
 
-def _paged_note(paged: dict, register: str, sort: str, cap: int, budget: float) -> str:
+def _paged_note(paged: dict, register: str, sort: str, cap: int, budget: float, *, kept_names=False) -> str:
     value = paged["stopped_at"]
     if value is None:
-        return (f"Read in {paged['reads']} parts from the last {sort} each part reached. "
-                "The count and totals cover every matching record.")
+        parts = f"Read in {paged['reads']} parts from the last {sort} each part reached."
+        return parts if kept_names else parts + " The count and totals cover every matching record."
     cause = {"page": "the requested page is full and at least one more row matches",
              "fill": f"the rows of one {sort} alone do not fit in one answer",
              "key": f"more than {cap:,} {register} records have {sort} {value}",
@@ -1082,47 +1112,79 @@ def _period_column(rows, field, column, period, listing, on_line):
     return dated or kind == "M4Date" or field.casefold().endswith("date")
 
 
+def _key_kind(listing, sort):
+    """The key's type in this Books' field listing. A document number is a number without a listing too."""
+    return ((listing or {}).get("types") or {}).get(sort) or ("M4Long" if sort == "SerNr" else None)
+
+
 def _key_values(condition, kind="M4Code"):
-    """The few plain values asked for, in the order Books sorts them; none when that order is not known."""
+    """The plain values asked for, in the order Books sorts them; none when that order is not known.
+    Two spellings of one code are one value: Books' index and `where` read upper and lower case as the same."""
     values = condition if isinstance(condition, (list, tuple)) else [condition]
-    if not 1 <= len(values) <= 20 or any(not isinstance(v, (str, int, float)) for v in values):
+    if not values or any(not isinstance(v, (str, int, float)) for v in values):
         return []
-    keys = {str(v).strip() for v in values}
+    keys = list({key.lower(): key for key in (str(v).strip() for v in values)}.values())
     if any(not key or ":" in key or key.startswith(reports._COMPARISONS) for key in keys):
         return []
+    in_order = sorted(keys, key=str.lower)
     if not all(re.fullmatch(r"\d{1,18}", key) for key in keys):
-        return sorted(keys)
+        return in_order
     as_numbers = sorted(keys, key=int)
     if kind in ("M4Long", "M4Int"):
         return as_numbers
-    return sorted(keys) if kind or as_numbers == sorted(keys) else []
+    return in_order if kind or as_numbers == in_order else []
 
 
 def _read_keys(reader, register, params, timeout, keys):
-    """Use only complete exact replies. A missing or substituted key needs the usual read."""
-    replies = []
+    """Return complete replies, empty codes, unread codes and the code that exceeded the limit.
+    A substituted key needs the usual read."""
+    replies, empty = [], []
     sort = params["sort"]
-    for key in keys:
+    for i, key in enumerate(keys):
         try:
-            reply = reader.rest_get("/%s" % register, timeout=timeout or TIMEOUT, range=key, **params)
+            reply = reader.rest_get("/%s" % register, timeout=timeout or TIMEOUT, **dict(params, range=key))
         except (OSError, HTTPException):
-            return None
+            return (replies, empty, keys[i:], None) if i or reader.remaining() <= 0 else None
         echo = data_attrs(reply.body)
         if (getattr(reply, "status", 200) >= 400 or echo.get("sort", sort) != sort
                 or not _same_span(key, echo.get("range", ""))):
             return None
         rows = list_records(reply.body, register)
-        if (not rows or len(rows) >= params["limit"] or any(r.get(sort) != key for r in rows)
+        if (any(str(r.get(sort, "")).lower() != key.lower() for r in rows)
                 or privacy.may_hold_a_key_line(rows + list_lines(reply.body, register))):
             return None
-        replies.append(reply)
-    return replies
+        if len(rows) >= params["limit"]:
+            return replies, empty, keys[i:], key
+        if rows:
+            replies.append(reply)
+        else:           # the same span echoed and nothing in it: measured on six registers, 2026-12-26
+            empty.append(key)
+    return replies, empty, [], None
 
 
-def _joined(replies, sort):
-    """Exact replies as the one list the rest of the read expects."""
+def _joined(replies, sort, like=None):
+    """Exact replies as the one list the rest of the read expects. `like`: the reply to copy when none is left."""
     rows = b"".join(r.body.strip()[_ROOT_DATA.match(r.body.strip()).end(1):-len(b"</data>")] for r in replies)
-    return replace(replies[0], body=b'<data sort="%s">' % sort.encode() + rows + b"</data>")
+    return replace(like or replies[0], body=b'<data sort="%s">' % sort.encode() + rows + b"</data>",
+                   seconds=sum(getattr(r, "seconds", None) or 0 for r in replies))
+
+
+def _above_scan_limit(session, register, params, cap, timeout):
+    """Return the key-only reply if the register is too large to scan."""
+    filters = {k: v for k, v in params.items() if k.startswith("filter.")}
+    reply = _whole(session.rest_get("/%s" % register, timeout=timeout or TIMEOUT, sort=params["sort"],
+                                    fields=params["sort"], limit=cap + 1, **filters))
+    return reply if getattr(reply, "status", 200) < 400 and len(list(_elements(reply.body, register))) > cap else None
+
+
+def _is_one_key(session, register, sort, value, kind, timeout):
+    """Whether a code with a comma in it exists. Never asked for a number: Books drops the comma and
+    answers 1,19 with invoice 119 (measured 2026-12-26)."""
+    if kind in ("M4Long", "M4Int"):
+        return False
+    reply = session.rest_get("/%s" % register, timeout=timeout or TIMEOUT, sort=sort, range=value, limit=1, fields=sort)
+    return (_same_span(value, data_attrs(reply.body).get("range", "")) and
+            any(str(r.get(sort, "")).lower() == value.lower() for r in list_records(reply.body, register)))
 
 
 def _comparison_note(register):
@@ -1145,7 +1207,8 @@ def _comparison_note(register):
 
 
 def _field_cases(register, entry, listing, asked):
-    """Keep exact names. Correct only unique matches across both sources."""
+    """Keep exact names. Correct only unique matches across both sources: other letters, or the name the plan
+    tools use for the field (`vat_number` is VATNr)."""
     entry = entry or {}
     pool = register_fields.names(listing or {})
     for section in ("keys", "fields", "line_fields", "item_lines"):
@@ -1162,7 +1225,7 @@ def _field_cases(register, entry, listing, asked):
         folded[field.casefold()].append(field)
     changes = {}
     for name in missing:
-        matches = folded[str(name).casefold()]
+        matches = folded[str(name).casefold()] or folded[preview_texts._lookup_field(str(register).casefold(), str(name))]
         if len(matches) > 1:
             return {}, {"error": "unknown_field", "register": register, "unknown": [name],
                         "why": f"More than one field matches {name}. Give the exact field name."}
@@ -1283,6 +1346,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         def real(name):
             return changes.get(name, name)
 
+        notes.append("Read here: %s." % ", ".join(f"{asked} as {name}" for asked, name in changes.items()))
         sort = real(sort)
         group_parts = [(real(name), sep, period) for name, sep, period in group_parts]
         group_fields = [real(name) for name in group_fields]
@@ -1560,6 +1624,17 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                         % (sort, register, "sort=CustName on ARVc"))}
 
     span = str(range or "").strip()
+    listed = [code for part in span.split(",") if (code := part.strip())]
+    # A list of codes. A name can hold a comma, two dates mean a period, and activities need a range.
+    if len(listed) > 1 and ":" not in span and sort not in (where or {}) \
+            and not sort.casefold().endswith(("date", "name")) and str(register).casefold() not in _NEEDS_RANGE_FOLDED \
+            and not privacy.is_secret_field(sort, register=register) \
+            and not _is_one_key(session, register, sort, span, _key_kind(listing, sort), timeout):
+        result = find(session, register, sort, "", requested[2], requested[3], {**(requested[4] or {}), sort: listed},
+                      *requested[5:], _retry=_retry, full_table=full_table, _added_currency=_added_currency)
+        if "notes" in result:
+            result["notes"].insert(0, f"`range` was read as a list of {len(listed)} values of {sort}.")
+        return result
     if is_catch_all(span):
         notes.append("The span %r means the whole register, so it was not sent: the ERP applies "
                      "one in the key's own type and a catch-all loses records silently — 13 of "
@@ -1650,10 +1725,11 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                     (full_table and not privacy.is_secret_field(sort, register=register)) or
                     (where and not ranged and not privacy.is_secret_field(sort, register=register)))
     if (register in ("CUVc", "INVc") and where and listing_page and sort == "Code" not in where and _found is None
-            and not (span or match or by_line or (fields and set(fields) <= {sort, *where}))):
+            and not (exact or match or by_line or (fields and set(fields) <= {sort, *where}))):
         # Finding a contact by name read eleven fields of all 7,299 contacts: 6.7 s. Find the codes
         # with the searched fields only (1.7 s), then read just those records.
-        found = find(session, register, sort, "", [sort, *where], None, where, None, FOUND + 1, root, timeout)
+        most = KEYS if register == "INVc" else FOUND
+        found = find(session, register, sort, span, [sort, *where], None, where, None, most + 1, root, timeout)
         hits = found.get("rows") or []
         if found.get("row_count_total") == 0:
             if fields:
@@ -1661,13 +1737,18 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             found["notes"] = list(dict.fromkeys([*notes, *found["notes"]]))
             return found
         # A blank searched field needs the whole list to be told from a wrong field name.
-        if (found.get("row_count_total") == len(hits) == len({row.get(sort) for row in hits}) <= FOUND
+        few = min(most, FOUND * found.get("reads", 1))
+        if (found.get("row_count_total") == len(hits) == len({row.get(sort) for row in hits}) <= few
                 and all(row.get(f) for row in hits for f in (sort, *where))):
-            exact = {"codes": [row[sort] for row in hits], "partial": found.get("partial")}
-            result = find(session, register, *requested, full_table=full_table, _found=exact)
+            codes = {"codes": [row[sort] for row in hits], "partial": found.get("partial")}
+            result = find(session, register, *requested, full_table=full_table, _found=codes)
             if result is None:      # no time left to read the whole list again: keep what was found
+                found["notes"].append(f"The time ran out before the other fields were read: only {', '.join([sort, *where])} "
+                                      f"are here. Read them with where={{\"{sort}\": [<the codes in these rows>]}}.")
                 return found
-            if exact.get("read") and found.get("partial") and "rows" in result:
+            if codes.get("read") and "notes" in result:
+                result["notes"] += [n for n in found["notes"] if n.startswith(_NamePages.AGED)]
+            if codes.get("read") and found.get("partial") and "rows" in result:
                 stopped = {k: found[k] for k in ("partial", "stopped_at", "after_key_range", "continue_range",
                                                  "row_count_total", "reads", "truncated") if k in found}
                 if "continue_range" in result:      # the full records filled the answer sooner
@@ -1730,21 +1811,51 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if short:
         params["limit"] = page + 1
     # Only the response tells us whether this read will need another page.
-    # A count rule must still see the whole range to account for excluded records.
-    points = (_key_values(where[sort], ((listing or {}).get("types") or {}).get(sort))
-              if where and sort in where and not (rule or ranged) and (entry is not None or listing)
-              and not str(range or "").strip() else [])
-    if listing_page and len(points) > limit:
+    # Read by its codes, a count rule says what it left out for these codes, not for the whole register.
+    points = (_key_values(where[sort], _key_kind(listing, sort))
+              if where and sort in where and not ranged and (entry is not None or listing) else [])
+    if points and str(range or "").strip():     # the rest of such a list, from the code its last page stopped at
+        first = [point.lower() + ":" for point in points]
+        points = points[first.index(span.lower()):] if span.lower() in first else []
+    if (listing_page and min(len(points), KEYS) > limit) or (full_table and len(points) > KEYS):
         points = []  # Let Books order the page and supply the first unseen key.
-    reader = session
-    replies = _found and _read_keys(_PageReads(session, started), register, params, timeout, _found["codes"])
-    if replies:
+    source = session
+    if (register == "INVc" and getattr(session, "kept_names", None) is not None and set(where or ()) == {"Name"}
+            and params.keys() <= {"sort", "limit", "fields", "range"} and sort == "Code" and not full_table
+            and set(params.get("fields", "").split(",")) == {"Code", "Name"}):
+        source = _NamePages(session, register, cap)
+    reader = source
+    found_now = _found and _read_keys(_PageReads(session, started), register, params, timeout, _found["codes"])
+    # Two pages of contacts took 7.7 s. Reading 100 codes separately took 10.8 s.
+    scan_limit = cap
+    if register == "CUVc" and sort == "Code" and len(points) <= KEYS:
+        scan_limit = max(cap, 2 * cap * len(points) // KEYS)
+    keyed, not_read, oversized = None, [], None
+    empty_selection = any(value == [] for value in (where or {}).values())
+    if points and not empty_selection:
+        reader = _PageReads(session, started)
+        try:
+            size = _above_scan_limit(session, register, params, scan_limit, timeout)
+        except OSError as exc:
+            if not isinstance(getattr(exc, "reason", exc), TimeoutError):
+                raise
+            not_read = points
+        else:
+            if reader.remaining() <= 0:
+                not_read = points
+            elif size:
+                keyed = _read_keys(reader, register, params, timeout, points[:KEYS])
+    if empty_selection or not_read:
+        response = Response(200, b"<data/>", 0.0)
+    elif keyed:
+        response = _joined(keyed[0], sort, size)
+    elif found_now and found_now[0] and not found_now[2]:
         _found["read"] = True
-        response = _joined(replies, sort)
-    elif _found and _found["partial"]:
+        response = _joined(found_now[0], sort)
+    elif _found and (_found["partial"] or found_now and found_now[2]):
         return None
     else:
-        response = _whole(session.rest_get("/%s" % register, timeout=timeout or TIMEOUT, **params))
+        response = _whole(source.rest_get("/%s" % register, timeout=timeout or TIMEOUT, **params))
     if deferred_key and getattr(response, "status", 200) < 400:
         projected = list_lines(response.body, register)
         if len(projected) > min(cap, limit) or reports.fit_budget({"rows": projected}).get("truncated"):
@@ -1787,12 +1898,13 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                 "why": ("the ERP sorted %s on %r, not the %r that was asked for. A different key "
                         "is a different order, and with a span a different set of records."
                         % (register, echo["sort"], sort))}
-    if span and "range" not in echo:
+    sent_span = "" if keyed or empty_selection or not_read or _found and _found.get("read") else span
+    if sent_span and "range" not in echo:
         notes.append("The ERP did not say which span it used. It normally echoes `range` back, "
                      "and a span it cannot read in the key's own type is SUBSTITUTED rather "
                      "than refused — so this count could not be verified against the request.")
         file_note("period")
-    elif span and not _same_span(span, echo["range"]):
+    elif sent_span and not _same_span(span, echo["range"]):
         return {"error": "range_replaced", "asked": span, "used": echo["range"],
                 "why": ("the ERP could not read %r as a span over %s and used %r instead — it "
                         "substitutes rather than refusing, and answers HTTP 200. The records it "
@@ -1800,7 +1912,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                         "Give the span in the key's own type (a date key wants dates, a serial "
                         "key wants numbers), or leave `range` out to read the whole register."
                         % (span, sort, echo["range"]))}
-    elif not span and echo.get("range"):
+    elif not sent_span and echo.get("range"):
         return {"error": "range_replaced", "asked": "", "used": echo["range"],
                 "why": ("no span was sent and the ERP narrowed to %r on its own. The count would "
                         "read as the whole register and is not." % echo["range"])}
@@ -1838,22 +1950,27 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         header_only = ()
         rows = list_records(response.body, register)
         over_cap = (counted[0] if counted else len(rows)) > cap
-    # Too large to read in one go: the few codes asked for are read by themselves, so the answer is whole.
-    keyed = (_read_keys(_PageReads(session, started), register, params, timeout, points)
-             if over_cap and points else None)
     if keyed:
-        over_cap = False
-        if by_line:
-            record_lines = [lines for reply in keyed
-                            for lines in iter_record_lines(reply.body, register, header_only=header_only)]
-        else:
-            known_columns = ({field for row in rows for field in row} | set(header_fields)
-                             | set((listing or {}).get("header") or []))
-            rows = [row for reply in keyed for row in list_records(reply.body, register)]
+        _, empty, late, oversized = keyed
+        not_read = late + points[KEYS:]
+        over_cap = False        # these codes can have more records than one page holds
+        if not by_line:
+            known_columns = set(header_fields) | set((listing or {}).get("header") or [])
             for row in rows:        # a blank field is not sent: it is still a column of this register
                 row.update({field: "" for field in where if field in known_columns and field not in row})
-        notes.append(f"{register} has more than {cap:,} records, so each {sort} asked for was read by itself, "
-                     "exactly as written (upper and lower case count).")
+        if not_read == []:
+            notes.append(f"{register} has more than {cap:,} records, so each {sort} asked for was read by itself.")
+        if empty:
+            notes.append(f"No record in {register} for {sort} {', '.join(empty)}.")
+    if not_read:
+        if oversized:
+            next_read = (f"{sort} {oversized} has more than {cap:,} records. Split it with separate match filters. "
+                         "Read any remaining codes separately.")
+        else:
+            why = "The time ran out." if not keyed or late else f"One call reads at most {KEYS} codes."
+            next_read = f'{why} Call again with where={{"{sort}": <not_read>}} and add the parts.'
+        notes.append(f"PARTIAL: {len(not_read)} of the {len(points)} values of {sort} are in not_read. "
+                     f"The count and totals cover only the other codes. {next_read}")
     paged = None
     filtered_list = bool(where) and listing_page
     types = dict((listing or {}).get("types") or {})
@@ -1865,7 +1982,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     number_types = {**dict.fromkeys(amounts, "M4Val"), **types}
     predicate = reports._prepare_where(where) if where else None
     if over_cap and reads_on:
-        reader = _PageReads(session, started)
+        reader = _PageReads(source, started)
         matches = 0
         last_shown = None
 
@@ -2018,7 +2135,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if rule:
         signed_sums = [f for f in item_sums if f.casefold() == "quant" or f in item_money]
         found = exact and sort == serial and any(r.get(serial) == exact for r in rows)
-        rows, said, reason, counts = apply_count_rule(rows, rule, callers, line_sums=signed_sums)
+        selected = (lambda row: predicate(row, zero_fields)) if where else None
+        rows, said, reason, counts = apply_count_rule(rows, rule, callers, line_sums=signed_sums, selected=selected)
         if found and reason:
             noun = {"IVVc": "Invoice", "OPVc": "Payment"}.get(register, "Record")
             if reason == "unconfirmed":
@@ -2209,8 +2327,11 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
               "truncated": over_cap or shaped["truncated"], "totals": shaped["totals"],
               "notes": notes}
     answer.update(omitted)
-    if keyed:
-        answer["seconds"] = sum(getattr(reply, "seconds", None) or 0 for reply in [response, *keyed])
+    kept_names = source is not session and source.oldest is not None
+    if kept_names:
+        notes.append(source.note())
+    if not_read:
+        answer.update(partial=True, truncated=True, stopped_at=not_read[0], not_read=not_read)
     if full_table:
         if changes:
             answer["field_cases"] = changes
@@ -2234,7 +2355,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             answer.pop("count_rule", None)
     if paged:
         answer["reads"] = paged["reads"]
-        notes.append(_paged_note(paged, register, sort, cap, reader.seconds))
+        notes.append(_paged_note(paged, register, sort, cap, reader.seconds, kept_names=kept_names))
         if paged["stopped_at"] is not None:
             answer.update(partial=True, stopped_at=paged["stopped_at"])
             if paged["why"] in ("page", "fill"):

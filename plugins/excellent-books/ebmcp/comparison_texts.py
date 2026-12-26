@@ -1559,9 +1559,23 @@ TEXTS = {
         "Tell me everything about this item. How is this item doing?",
         "Mis seis on selle artikliga? Räägi mulle kõik selle artikli kohta."),
     "cmp.item.examples": (
-        "Overview of item 2007\nWhat do we know about this product?\nHow is this product doing?",
-        "Anna ülevaade artiklist 2007\nMida me selle toote kohta teame?\nKuidas sellel artiklil läheb?"),
-    "cmp.item.spec": ("Item code or name", "Artikli kood või nimi"),
+        "Overview of item 2007\nWhat do we know about this product?\nHow is this product doing?\nCompare items 2006, 2007 and 2012: stock, sales and margin",
+        "Anna ülevaade artiklist 2007\nMida me selle toote kohta teame?\nKuidas sellel artiklil läheb?\nVõrdle artikleid 2006, 2007 ja 2012: laoseis, müük ja kate"),
+    "cmp.item.spec": ("Item code or name, or a list of up to 25 codes for one table", "Ühe artikli kood või nimi või kuni 25 artiklikoodi ühe tabeli jaoks"),
+    "cmp.item.table": ("Items side by side", "Artiklid kõrvuti"),
+    "cmp.item.arrives": ("First arrival", "Esimene saabumine"),
+    "cmp.item.left_in": ("sold from stock in the last {n} days: {q}", "müük laost viimase {n} päevaga: {q}"),
+    "cmp.item.not_read": ("not read: {names}", "lugemata: {names}"),
+    "cmp.item.many": (
+        "Items in the table: {n}. Ask about one item alone to see its warehouses, its orders and what to ask next.",
+        "Artikleid tabelis: {n}. Kui küsid ühe artikli kohta eraldi, näed selle laoandmeid ja tellimusi. Saad ka soovitusi, mida edasi küsida."),
+    "cmp.item.missing": ("Not found: {items}.", "Ei leidnud: {items}."),
+    "cmp.item.too_many": (
+        "At most {n} items fit in one table. Ask separately for: {items}.",
+        "Ühte tabelisse mahub kuni {n} artiklit. Küsi eraldi nende kohta: {items}."),
+    "cmp.item.again": (
+        "Not everything could be read for: {items}. An empty figure there is unknown, not zero. Ask again for these items.",
+        "Kõike ei õnnestunud lugeda nende artiklite kohta: {items}. Tühi lahter tähendab, et arv on teadmata, mitte null. Küsi nende kohta uuesti."),
     "cmp.item.figure": ("Figure", "Väärtus"),
     "cmp.item.details": ("Details", "Täpsemalt"),
     "cmp.item.item": ("Item {item}", "Artikkel {item}"),

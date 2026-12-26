@@ -160,6 +160,12 @@ FIELD_REFUSALS = {
     ("20869", "VECode"): ("Books refuses this because the supplier is on hold. Find out who put the supplier on hold."),
     ("1030", "PayVal"): ("Books refuses this because the document has no amounts and there is nothing to post. Enter the "
                          "amounts on its rows first."),
+    # Confirming a goods receipt, measured on pkorea 2026-12-26 (write recipes section 26).
+    ("1265", "VECode"): ("Books refuses this because the supplier is closed or on hold. Check the supplier's contact card in "
+                         "Excellent Books."),
+    ("1266", "ArtCode"): "Books refuses this because the item is closed. Check the item card in Excellent Books.",
+    ("26200", "TransDate"): ("Books refuses this date because there is a later stock record of the same item. Use a later date, or "
+                             "check the history of the item in Excellent Books."),
     # Contacts and items, measured on pkorea 2026-12-03 (write recipes section 17).
     ("1256", "PayDeal"): ("Books needs a payment term it knows. Choose one, %s."
                           % FIELD_SOURCES["paydeal"]),

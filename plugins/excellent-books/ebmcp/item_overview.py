@@ -1,9 +1,10 @@
-"""Everything about one item: one short row for each fact, with the question that opens more of it.
+"""Everything about one item: one short row for each fact, with the question that opens more of it. Several items: one row for each.
 
 Design: docs/superpowers/specs/2026-12-26-1.0.92-design.md, part D. No calculation of its own: the stock is that of the item stock
 answer, the pace that of stock lasts, the arrivals those of goods on the way, the prices those of the purchase price rises and
 the gaps those of the card check. Books has no index of the orders by item: the open orders are read by their mark, as there.
 """
+import copy
 import re
 from collections import Counter, defaultdict
 from datetime import timedelta
@@ -14,15 +15,20 @@ from . import card_gaps, control, deliver_today, erp, goods_way, records, report
 from . import purchase_rises as rises
 from .comparison_texts import decimal_sign, say
 from .ledger_check import _value
-from .year_check import _read, _show, _valid
+from .year_check import _read, _show, _valid, time_limit
 
 ID = "MCP/item-overview"
 SECONDS = 60            # for the whole answer
+MANY_SECONDS = 45       # for the table of several items
+MOST = 25               # items in that table
+_HISTORY_SECONDS = 10   # one item with a very long history must not take the time of all the others
 _PERIODS = (30, 365)    # days
+_TABLE_PERIODS = (30, 90)
 _INVOICED = ("IVVc", "IVCashVc")
 _TRIES = 3              # goods receipts to look at for a price: the last one can be free of charge
 _NAMED = 5
 _FOUND = 10             # items named when a name fits more than one
+_SHOWN = 100            # codes in one note
 _CARD = ("Code Name ItemType Terminated Group Unittext UPrice1 PriceFactor VATCode EKNCode Weight NetWeight InPrice WeighedAvPrice BarCode")
 
 # The parts read the same records: one read with the fields of all of them.
@@ -59,10 +65,30 @@ _OTHER = (r"\b(how (do|to|can|should) (i|we|you|one)?\b(?! (know|say|tell))|why|
           r"customers?|invoices?|deficiency|item status report|report|change|set|create|add|delete|close|"
           r"miks|millal|kus|kuhu|artik(lid|lite|leid)|too(ted|dete|teid)|kaubad|kaupade|kaar(t|di|did|dil)|klass\w*|vöötkood\w*|seeria\w*|partii\w*|liikumis\w*|ajalugu|"
           r"klien\w*|aruan\w*|muuda|muuta|lisa|lisada|loo|luua|kustuta\w*|sulge\w*)\b|arve(?!st)|\bcan (i|we) (deliver|ship)\b|\b(saan|saame|saab)\b.*\b(välja saata|lähetada)\b")
+# Two or more codes after "items": one table. A code has a digit in it.
+_CODE = r"[\w./-]*\d[\w./-]*"
+_LIST = (r"\b(items|products|articles|artik(lid|leid|lite|litest|litel|litele)|too(ted|teid|dete|detest|detel|detele)|kau(bad|pu|pade|padest|padel))"
+         rf"( codes?| koodiga)?:? {_CODE}((, ?|; ?| & | and | or | ja | või )+{_CODE})+")
+_TABLE = r"\b(table (of|for) (up to \d+|several|many) items|item table|tabel kuni \d+ artikli\w*)\b"      # our own words for it
+_NOT_TABLE = (r"\b(how (do|to|can|should) (i|we|you|one)\b(?! (know|say|tell))|how long|why|when|where|which|cards?|groups?|bar ?codes?|serials?|batch\w*|movements?|history|share|"
+              r"customers?|suppliers?|vendors?|orders|invoices?|bought|buy|report|change|set|create|add|delete|close|rename|arriv\w*|deliver\w*|run(s|ning)? out|go(ne)? up|went up|rise\w*|rose|"
+              r"increase\w*|suggest\w*|new|months?|monthly|weeks?|quarters?|years?|yesterday|(?!(30|90) )\d+ (days|päeva\w*)|"
+              r"miks|millal|kus|kuhu|kuidas (lisa|muut|teha|luua)\w*|kui kauaks|mill(ine|ised|istel|istes)|kaar(t|di|did|dil|tidel)|klass\w*|vöötkood\w*|seeria\w*|partii\w*|liikumis\w*|ajalugu|"
+              r"klien\w*|tarnija\w*|tellimused|arve\w*|ost(is|si|et|a|u)\w*|aruan\w*|muuda|muuta|lisa|lisada|loo|luua|kustuta\w*|sulge\w*|saabu\w*|jätku\w*|otsa|tõus\w*|paku|uu(s|ed|si|te)|"
+              r"kuu|kuude|kuus|kuul|nädal\w*|aasta\w*|eile|"
+              # another period, or money: the table has the quantities of the last 30 and 90 days
+              r"(19|20)\d\d|january|february|march|april|may|june|july|august|september|october|november|december|today|since|between|"
+              r"jaanuari\w*|veebruari\w*|märtsi\w*|aprilli\w*|mai|mais|juuni\w*|juuli\w*|augusti\w*|septembri\w*|oktoobri\w*|novembri\w*|detsembri\w*|täna|alates|"
+              r"turnover|revenue|profit\w*|value|worth|käi(ve|be|bed)|\w*kasum\w*|\w*väärtus\w*)\b")
 
 
 def matches(question, keywords):
     text, own = (part.casefold().replace("’", "'") for part in (f"{question or ''} {keywords or ''}", question or keywords or ""))
+    if re.search(f"{_LIST}|{_TABLE}", own):
+        rest = re.sub(f"{_LIST}|{_TABLE}", " ", own)
+        if sum(bool(re.search(topic, rest)) for topic in _TOPICS) > 1:     # "what to order and which has the best margin": two columns
+            rest = re.sub(r"\bwhich\b|\bmill(ine|ised|istel|isel)\b", " ", rest)
+        return not re.search(_NOT_TABLE, rest)           # a code can look like a year
     if re.search(_OTHER, own):
         return False
     named = sum(bool(re.search(topic, own)) for topic in _TOPICS)
@@ -77,7 +103,7 @@ def _text(language, key, **values):
 
 def entry(make, rid):
     spec = {"item": dict(type="string", required=True, label=" / ".join(_text(lang, "spec") for lang in ("en", "et")))}
-    doc = make(rid, "modIN", *(_text(lang, k) for k in ("name", "question") for lang in ("en", "et")), f"{_ALL}|{_STATE}", spec)
+    doc = make(rid, "modIN", *(_text(lang, k) for k in ("name", "question") for lang in ("en", "et")), f"{_ALL}|{_STATE}|{_LIST}", spec)
     for language, field in (("en", "answers"), ("et", "answers_et")):
         doc[field].extend(_text(language, "examples").split("\n"))
     doc["verified"]["spec"] = {"item": "A"}
@@ -85,36 +111,63 @@ def entry(make, rid):
 
 
 def excel_spec(field, value, language):
-    return _text(language, "spec"), value
+    return _text(language, "spec"), ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else value
+
+
+def _asked(value):
+    """The codes or names, once each. A text with commas is several of them."""
+    listed = re.split(r"[,;\n]", value) if isinstance(value, str) else value if isinstance(value, (list, tuple)) else [value]
+    return [*dict.fromkeys(filter(None, (str(v).strip() for v in listed)))]
+
+
+def _several(spec):
+    return isinstance(spec, dict) and len(_asked(spec["item"])) > 1
 
 
 def headings(language, spec):
+    if _several(spec):
+        word = partial(say, language)
+        return [word("cmp.goods.item"), word("cmp.column.name"), *(word("cmp.goods." + k) for k in ("stock", "free", "sales", "purchases")),
+                _text(language, "arrives"), *(_text(language, "sold", n=n) for n in _TABLE_PERIODS), word("cmp.column.margin"), _text(language, "bought"),
+                word("cmp.rise.sale"), word("cmp.column.closed"), word("cmp.lasts.remark")]
     return [say(language, "cmp.today.what"), _text(language, "figure"), _text(language, "details"), say(language, "cmp.today.ask")]
 
 
 def check_spec(spec, language, today):
-    if not isinstance(spec.get("item"), str) or not spec["item"].strip():
+    item = spec.get("item")
+    listed = item if isinstance(item, (list, tuple)) else [item]
+    if not all(isinstance(v, (str, int)) and not isinstance(v, bool) for v in listed) or not _asked(item):
         raise reports.SpecError(say(language, "cmp.goods.bad", field=_text(language, "spec")))
 
 
 class _Item:
     """What the parts share: the replies already read, the words, and what could not be read."""
 
-    def __init__(self, reader, language, hr_gate, today):
+    def __init__(self, reader, language, hr_gate, today, seconds=SECONDS):
         self.outer, self.language, self.hr_gate, self.today = reader, language, hr_gate, today
         self.text, self.word, self.kept = partial(_text, language), partial(say, language), {}
-        self.end, self.unread, self.sentences, self.notes = records._now() + min(SECONDS, reader.remaining()), [], [], []
+        self.end, self.unread, self.sentences, self.notes = records._now() + min(seconds, reader.remaining()), [], [], []
+        self.common, self.wanted = None, ()
         self.reader = self.part()
+
+    def one(self):
+        """The same for one item of several: what could not be read is its own."""
+        mine = copy.copy(self)
+        mine.unread, mine.sentences, mine.notes = [], [], []
+        return mine
 
     def part(self):
         from . import comparisons as cmp
 
         mine = cmp._Reader(self.outer.session, records._now(), seconds=self.end - records._now())
-        mine.kept, mine.shared, mine.brief = self.kept, _SHARED, True
+        mine.kept, mine.shared, mine.brief, mine.common, mine.wanted = self.kept, _SHARED, True, self.common, self.wanted
         return mine
 
     def read(self, name, register, fields, span=None, lines="", filters={}, codes=None, **more):        # {}: no filter of the other answers
-        rows = _read(self.reader, register, fields, {}, self.language, self.hr_gate, span, lines=lines, filters=filters, codes=codes, **more)
+        def fresh():
+            return _read(self.reader, register, fields, {}, self.language, self.hr_gate, span, lines=lines, filters=filters, codes=codes, **more)
+
+        rows = fresh() if codes is not None else stock_answers.once(self.reader, (register, fields, span, lines, *filters.items()), fresh)
         if rows is None:
             self.unread.append(self.word(name))
         return rows
@@ -127,7 +180,6 @@ def _find(it, typed):
     """(the item card, None) or (None, the sentence that says why there is none)."""
     from . import comparisons as cmp
 
-    names = "Code Name"
     cards = it.read("cmp.confirm.check_items", "INVc", _CARD, codes={typed})
     if cards is None:
         return None, it.text("unreadable", names=", ".join(it.unread))
@@ -135,7 +187,7 @@ def _find(it, typed):
         return card, None
     if not cards and ":" not in typed:
         for span in (f"{typed}:{typed}", f"{typed}:{typed}\u00ff"):         # the whole name, then the start of it
-            page = _read(it.reader, "INVc", "Name Code", {}, it.language, it.hr_gate, span, filters={}, record_cap=records.READ_CAP)
+            page = it.read("cmp.confirm.check_items", "INVc", "Name Code", span, record_cap=records.READ_CAP)
             if page is None:
                 return None, it.text("unreadable", names=it.word("cmp.confirm.check_items"))
             if cards := [c for c in page if c.get("Name", "").casefold().startswith(typed.casefold())]:
@@ -167,25 +219,32 @@ def _history(it, code):
     return None, False
 
 
-def _stock(it, card, add):
-    """The rows of the item stock answer, and the orders behind them."""
+def _places(it, code):
+    """(the rows of the item stock answer by warehouse, all of them together, what it could not read). None: it could not be read."""
     from . import comparisons as cmp
 
-    code, word, shown = card["Code"], it.word, it.shown
     part = it.part()
     answer = stock_answers.run(part, cmp.ITEM_STOCK, {"item": code}, it.language, it.hr_gate, None, None, None, None, 1, True)
     if "error" in answer:
-        it.unread.append(word("cmp.goods.stock"))
-        return
+        it.unread.append(it.word("cmp.goods.stock"))
+        return None
     it.sentences += part.unread.values()
-    _, stock, held, reserved, free, sales, purchases = stock_answers.headings(True, it.language, False)
     places = [tuple(r.values()) for r in answer["rows"]]
-    if not places:
-        add(free, "", [] if part.unread else [word("cmp.goods.none", code=code)], "free")
-        return
-    whole = places.pop() if len(places) > 1 else places[0]
-    if (varieties := word("cmp.goods.varieties")) in answer["notes"]:       # the only answer with an empty free quantity
+    if (varieties := it.word("cmp.goods.varieties")) in answer["notes"]:       # the only answer with an empty free quantity
         it.notes.append(varieties)
+    return places, places.pop() if len(places) > 1 else places[0] if places else None, [*part.unread]
+
+
+def _stock(it, card, add):
+    """The rows of the item stock answer, and the orders behind them."""
+    code, word, shown = card["Code"], it.word, it.shown
+    if not (found := _places(it, code)):
+        return
+    _, stock, held, reserved, free, sales, purchases = stock_answers.headings(True, it.language, False)
+    places, whole, unread = found
+    if not whole:
+        add(free, "", [] if unread else [word("cmp.goods.none", code=code)], "free")
+        return
 
     def about(row):
         return [f"{label}: {shown(q)}" for label, q in zip((stock, held, reserved), row[1:4]) if q != "" and (q or label == stock)]
@@ -202,26 +261,36 @@ def _stock(it, card, add):
     orders = it.read("cmp.deliver.read_orders", "ORVc", deliver_today._ORDER, "1", deliver_today._ORDER_ROWS, {"filter.Closed": "0"})
     count = sum(any(map(wanted, rows)) for rows in orders or [])
     add(sales, whole[5], [it.text("orders", n=count)] if count else [], "deliver")
+    add(purchases, whole[6], _incoming(it, code)[1], "arrive")
+
+
+def _incoming(it, code):
+    """(the quantities still to come {(no date, day, state): quantity}, the same in words with what is on unconfirmed orders)"""
     found = it.read("cmp.way.read_purchase", "POVc", goods_way._HEAD, "1", goods_way._ROWS, {"filter.Closed": "0"}) or []
-    mine = [[r for r in rows if wanted(r)] for rows in found]
+    mine = [[r for r in rows if r.get("ArtCode", "").casefold() == code.casefold() and _value(r, "Quant") > _value(r, "Shipd2")] for rows in found]
     parts = goods_way._parts([rows for rows in mine if rows and rows[0].get("OKFlag") == "1"], {}, it.today, it.today)[0]
     drafts = sum((_value(r, "Quant") - _value(r, "Shipd2") for rows in mine for r in rows if r.get("OKFlag") != "1"), Decimal(0))
-    add(purchases, whole[6], _arrivals(it, parts) + ([f"{word('cmp.column.planned')}: {shown(drafts)}"] if drafts else []), "arrive")
-
-
-def _arrivals(it, parts):
-    """'6 (planned 03.01.2027)', the earliest first. What has no date comes last."""
     days = Counter()
     for p in parts:
         days[p["state"] == "none", "" if p["state"] == "confirm" else p["day"] or p["text"], p["state"]] += p["left"]
     when = lambda day, state: it.word("cmp.way.day_late" if state == "late" else "cmp.way.day", day=_show(day) if _valid(day) else day) if day else it.word("cmp.way." + state)
-    cells = [f"{it.shown(q)} ({when(day, state)})" for (_, day, state), q in sorted(days.items())]
-    return cells[:_TRIES] + ([it.word("cmp.goods.more", n=len(cells) - _TRIES)] if len(cells) > _TRIES else [])
+    cells = [f"{it.shown(q)} ({when(day, state)})" for (_, day, state), q in sorted(days.items())]           # the earliest first, without a date last
+    return days, cells[:_TRIES] + ([it.word("cmp.goods.more", n=len(cells) - _TRIES)] if len(cells) > _TRIES else []) + (
+        [f"{it.word('cmp.column.planned')}: {it.shown(drafts)}"] if drafts else [])
+
+
+def _sold(it, card, past, n):
+    """(invoiced, sold from stock) in the last n days"""
+    start, left = (it.today - timedelta(days=n - 1)).isoformat(), Counter()
+    lines = [dict(r, ItemType=card.get("ItemType")) for r in past if r["TransDate"] >= start]
+    invoiced = -sum((_value(r, "Qty") for r in lines if r.get("FileName") in _INVOICED), Decimal(0))
+    stock_lasts.count_sales(lines, left, defaultdict(set), card["Code"])
+    return invoiced, left[card["Code"].upper()]
 
 
 def _sales(it, card, history, short, add):
     """Sold is what was invoiced. What left the stock is named when it is not the same: an invoice without a delivery, or the other way round."""
-    code, stocked, today = card["Code"], card.get("ItemType") == "1", it.today.isoformat()
+    stocked, today = card.get("ItemType") == "1", it.today.isoformat()
     label = lambda n: it.text("sold", n=n)
     if history is None:
         for n in _PERIODS:
@@ -229,11 +298,8 @@ def _sales(it, card, history, short, add):
         return add(it.text("last_sale"), "", [])
     past = [r for r in history if r["TransDate"] <= today]
     for n in _PERIODS:
-        start, left = (it.today - timedelta(days=n - 1)).isoformat(), Counter()
-        lines = [dict(r, ItemType=card.get("ItemType")) for r in past if r["TransDate"] >= start]
-        invoiced = -sum((_value(r, "Qty") for r in lines if r.get("FileName") in _INVOICED), Decimal(0))
-        stock_lasts.count_sales(lines, left, defaultdict(set), code)
-        add(label(n), float(invoiced), [it.text("left", q=it.shown(left[code.upper()]))] if stocked and left[code.upper()] != invoiced else [],
+        invoiced, left = _sold(it, card, past, n)
+        add(label(n), float(invoiced), [it.text("left", q=it.shown(left))] if stocked and left != invoiced else [],
             "sales" if n == _PERIODS[-1] else "")
     out = [r for r in past if _value(r, "Qty") < 0 and (r.get("FileName") in _INVOICED or r.get("FileName") == "SHVc")]
     if out:
@@ -257,30 +323,70 @@ def _lasts(it, card, history, add):
     add(it.text("until"), row[5], [f"{word('week')}: {it.shown(row[4])}", *([f"{word('order')}: {it.shown(row[7])}"] if row[7] else []), row[9]], "lasts")
 
 
+class _Prices:
+    """The base price of an item and the price of its last goods receipt"""
+
+    def __init__(self, it):
+        self.it, self.kept = it, {}
+        base = self.read("BaseCurBlock", "BaseCur1")
+        self.base = None if base is None else next((r["BaseCur1"] for r in base if r.get("BaseCur1")), "")
+
+    def read(self, register, fields, *args, **more):
+        names = {"BaseCurBlock": "cmp.month.base", "PUVc": "cmp.goods.PUVc.plural", "ITVc": "cmp.rise.read_ITVc", "PLVc": "cmp.newprice.read_PLVc"}
+        return self.it.read(names.get(register, "cmp.rise.read_" + register), register, fields, *args, **more)
+
+    def vat_rates(self):
+        if "rates" not in self.kept:
+            self.kept["rates"] = self.read("VATCodeBlock", rises.VAT_FIELDS)
+        return self.kept["rates"]
+
+    def sale(self, card):
+        """(the price of one unit without VAT or None, the key of the words that say if the base price has VAT in it)"""
+        code = card["Code"].upper()
+        sales = rises._sale_prices(self.read, {code: card}, self.it.today, self.vat_rates)
+        if sales is None:
+            return None, ""
+        taxed = (self.read("AccBlock", "BasePriceInclVAT VATCodeDom") or [{}])[0].get("BasePriceInclVAT", "0") not in ("", "0")
+        return sales.get(code), "with_vat" if taxed else "without_vat"
+
+    def bought(self, code, history):
+        """Return the price, supplier, zone and whether goods came in. None means a read failed."""
+        last, suppliers, zone = {}, {}, ""
+        came = [r for r in history or [] if r.get("FileName") == "PUVc" and _value(r, "Qty") > 0 and r["TransDate"] <= self.it.today.isoformat()]
+        receipts = {(r["TransDate"], int(r["TransNr"])) for r in came if r.get("TransNr", "").isdigit()}       # an opening balance has no number
+        for _, number in sorted(receipts, reverse=True)[:_TRIES]:
+            found = self.read("PUVc", "SerNr ExportFlag " + rises._HEAD.replace("SerNr ", ""), f"{number}:{number}", rises._ROWS)
+            if found is None:
+                return None, "", zone, None
+            if not found:
+                break
+            zone = zone or found[0][0].get("ExportFlag", "")
+            mine = [lines for doc in found if (lines := [r for r in doc if r.get("ArtCode", "").casefold() == code.casefold()])]
+            _, last, suppliers, out, _ = rises._prices([(self.it.today, mine)], self.it.today, self.base, code, self.vat_rates)
+            if self.base is None and out["rate"]:
+                return None, "", zone, None
+            if last:
+                break
+        (_, who), price = next(iter(last.items()), (("", ""), None))
+        return price, f"{suppliers[who]} ({who})" if suppliers.get(who) else who, zone, bool(came)
+
+
+def _margin(net, cost):
+    return float(((net - cost) / net * 100).quantize(Decimal("0.1"), ROUND_HALF_UP))
+
+
 def _prices(it, card, history, short, add):
     """The base price, the price of the last goods receipt and what stays between them. Returns the zone of the last supplier's receipt."""
     from . import comparisons as cmp
 
-    code, kept, zone = card["Code"], {}, ""
-    names = {"BaseCurBlock": "cmp.month.base", "PUVc": "cmp.goods.PUVc.plural", "ITVc": "cmp.rise.read_ITVc", "PLVc": "cmp.newprice.read_PLVc"}
-
-    def read(register, fields, *args, **more):
-        return it.read(names.get(register, "cmp.rise.read_" + register), register, fields, *args, **more)
-
-    def vat_rates():
-        if "rates" not in kept:
-            kept["rates"] = read("VATCodeBlock", rises.VAT_FIELDS)
-        return kept["rates"]
-
-    base = next((r["BaseCur1"] for r in read("BaseCurBlock", "BaseCur1") or [] if r.get("BaseCur1")), "")
+    code, prices = card["Code"], _Prices(it)
+    read, base = prices.read, prices.base
     price, details, net = _value(card, "UPrice1"), [it.text("no_price")], None
     if price > 0:
-        sales = rises._sale_prices(read, {code.upper(): card}, it.today, vat_rates)
-        net = (sales or {}).get(code.upper())
+        net, vat = prices.sale(card)
         details = [base]
-        if sales is not None:
-            taxed = (read("AccBlock", "BasePriceInclVAT VATCodeDom") or [{}])[0].get("BasePriceInclVAT", "0") not in ("", "0")
-            details.append(it.text("with_vat" if taxed else "without_vat"))
+        if vat:
+            details.append(it.text(vat))
         if (units := _value(card, "PriceFactor")) not in (0, 1):
             details.append(it.text("units", n=it.shown(units)))
     lists = [] if cmp._ODD_CODE.search(code) else read("PLVc", "ArtCode PLCode ExVatPrice CustCode", f"{code}:{code}") or []
@@ -289,25 +395,15 @@ def _prices(it, card, history, short, add):
         details.append(it.text("lists", n=len(lists), names=", ".join(lists[:_NAMED]) + (" …" if len(lists) > _NAMED else "")))
     add(it.word("cmp.rise.sale"), float(price) if price > 0 else "", details, "price")
 
-    last = {}
-    came = [r for r in history or [] if r.get("FileName") == "PUVc" and _value(r, "Qty") > 0 and r["TransDate"] <= it.today.isoformat()]
-    receipts = {(r["TransDate"], int(r["TransNr"])) for r in came if r.get("TransNr", "").isdigit()}       # an opening balance has no number
-    for _, number in sorted(receipts, reverse=True)[:_TRIES]:
-        found = read("PUVc", "SerNr ExportFlag " + rises._HEAD.replace("SerNr ", ""), f"{number}:{number}", rises._ROWS)
-        if not found:
-            break
-        zone = zone or found[0][0].get("ExportFlag", "")
-        _, last, suppliers, _, _ = rises._prices([(it.today, found)], it.today, base, code, vat_rates)
-        if last:
-            break
+    last, supplier, zone, came = prices.bought(code, history)
     if not last:
-        add(it.text("bought"), "", [it.text("never_in", n=stock_answers.HISTORY_MONTHS) if short else it.text("never")] if history is not None and not came else
+        add(it.text("bought"), "", [it.text("never_in", n=stock_answers.HISTORY_MONTHS) if short else it.text("never")] if history is not None and came is False else
             [it.text("no_cost")] if came else [], "bought")
         return zone
-    (_, who), (day, number, cost) = next(iter(last.items()))
-    add(it.text("bought"), float(rises._rounded(cost)), [base, f"{suppliers[who]} ({who})" if suppliers[who] else who, _show(day)], "bought")
+    day, _, cost = last
+    add(it.text("bought"), float(rises._rounded(cost)), [base, supplier, _show(day)], "bought")
     if net:
-        add(it.word("cmp.column.margin"), float(((net - cost) / net * 100).quantize(Decimal("0.1"), ROUND_HALF_UP)), [it.text("margin")], "margin")
+        add(it.word("cmp.column.margin"), _margin(net, cost), [it.text("margin")], "margin")
     return zone
 
 
@@ -356,13 +452,118 @@ def _gaps(it, card, history, zone, add):
         it.notes.append(it.text("intrastat"))
 
 
+def _table(it, typed):
+    """One row for each item. The stock of all items comes first, then what needs the history of each: that takes the time."""
+    from . import comparisons as cmp
+
+    text, word, language, today = it.text, it.word, it.language, it.today
+    typed, rest = typed[:MOST], typed[MOST:]
+    items, missing, again = {}, [], []
+    for name in typed:
+        one = it.one()
+        card, why = _find(one, name)
+        if card:
+            items.setdefault(card["Code"], (one, card))
+        elif one.unread:
+            again.append(name)
+            it.unread += one.unread
+        elif why == word("cmp.goods.unknown"):
+            missing.append(name)
+        else:
+            it.sentences.append(why)
+    it.common, it.wanted = {}, {code.casefold() for code in items}
+    it.reader, vat, found = it.part(), "", {}
+    for code, (one, card) in items.items():
+        one.common, one.wanted, one.reader = it.common, it.wanted, it.reader
+        figures, when, remarks, stocked = [""] * 4, "", [], card.get("ItemType") == "1"
+        if not stocked:
+            remarks.append(text("no_stock"))
+        elif places := _places(one, code):
+            _, whole, unread = places
+            one.unread += [stock_answers.label(language, reg) for reg in unread]
+            figures = [whole[n] for n in (1, 4, 5, 6)] if whole else [""] * 4 if unread else [0] * 4
+            if figures[3]:
+                days, cells = _incoming(one, code)
+                _, day, state = min(days, key=lambda part: (not _valid(part[1]), part), default=(True, "", ""))
+                when = day if _valid(day) else state and word("cmp.way." + state)
+                if len(cells) > 1 or state in ("late", ""):         # "": all of it is on unconfirmed purchase orders
+                    remarks.append(f"{word('cmp.goods.purchases')}: {'; '.join(cells)}")
+        found[code] = figures, when, remarks
+    prices, rows = _Prices(it), []
+    for code, (one, card) in items.items():
+        figures, when, remarks = found[code]
+        with time_limit(it.reader, _HISTORY_SECONDS):
+            history, short = _history(one, code)
+        sold = [""] * len(_TABLE_PERIODS)
+        if history is not None:
+            past = [r for r in history if r["TransDate"] <= today.isoformat()]
+            counted = [_sold(it, card, past, n) for n in _TABLE_PERIODS]
+            sold = [float(invoiced) for invoiced, _ in counted]
+            if card.get("ItemType") == "1" and any(invoiced != left for invoiced, left in counted):
+                remarks.append(text("left_in", n=" / ".join(map(str, _TABLE_PERIODS)), q=" / ".join(it.shown(left) for _, left in counted)))
+        prices.it, prices.kept = one, {}
+        price, net, margin, cost = _value(card, "UPrice1"), None, "", ""
+        if price > 0:
+            net, says = prices.sale(card)
+            vat = vat or says
+            if (units := _value(card, "PriceFactor")) not in (0, 1):
+                remarks.append(f"{word('cmp.rise.sale')}: {text('units', n=it.shown(units))}")
+        last, _, _, came = prices.bought(code, history)
+        if last:
+            cost = float(rises._rounded(last[2]))
+            margin = _margin(net, last[2]) if net else ""
+        elif came:
+            remarks.append(text("no_cost"))
+        elif short and came is False:
+            remarks.append(f"{text('bought')}: {text('never_in', n=stock_answers.HISTORY_MONTHS)}")
+        if one.unread:
+            again.append(code)
+            remarks.append(text("not_read", names=", ".join(dict.fromkeys(one.unread))))
+        it.sentences += one.sentences
+        it.notes += [f"{code}: {note}" for note in one.notes]
+        rows.append((code, card.get("Name", ""), *figures, when, *sold, margin, cost, float(price) if price > 0 else "",
+                     cmp._yes(card.get("Terminated") == "1", language), "; ".join(remarks)))
+
+    names = lambda codes: ", ".join(codes[:_SHOWN]) + (" …" if len(codes) > _SHOWN else "")
+    notes = [text("many", n=len(rows))] if rows else []
+    if missing:
+        notes.append(text("missing", items=names(missing)))
+    if rest:
+        notes.append(text("too_many", n=MOST, items=names(rest)))
+    if again:
+        notes.append(text("again", items=names(again)))
+    if it.unread:
+        notes.append(word("cmp.deliver.unread", names=", ".join(dict.fromkeys(it.unread))))
+    notes += dict.fromkeys(it.sentences)
+    if rows:
+        basis = "; ".join(filter(None, (prices.base, vat and text(vat))))
+        notes += [f"{word('cmp.rise.sale')}: {basis}. {word('cmp.column.margin')}: {text('margin')}.", text("free"), text("basis"), *it.notes]
+    return text("table"), rows, notes
+
+
 def run(reader, spec, language, hr_gate, today):
     from . import questions
 
-    it = _Item(reader, language, hr_gate, today)
+    whole, typed = spec["item"], _asked(spec["item"])
+    it = _Item(reader, language, hr_gate, today, MANY_SECONDS if len(typed) > 1 else SECONDS)
     text, title, rows = it.text, _text(language, "name"), []
     reader.unread = it.unread
-    card, why = _find(it, spec["item"].strip())
+    card = None
+    if isinstance(whole, str) and ":" not in whole and re.search(r"[,;\n]", whole):
+        whole = whole.strip()
+        for key, fields in (("Code", _CARD), ("Name", _CARD.replace("Code Name", "Name Code"))):
+            page = it.read("cmp.confirm.check_items", "INVc", fields, f"{whole}:{whole}") or []
+            matches = [c for c in page if c.get(key, "").casefold() == whole.casefold()]
+            if matches:
+                card = next((c for c in matches if key == "Code" and c["Code"] == whole), matches[0] if len(matches) == 1 else None)
+                typed = [c["Code"] for c in matches]
+                break
+    if card:
+        reader.single_item = card["Code"]
+    elif len(typed) > 1:
+        return _table(it, typed)
+    else:
+        card, why = _find(it, typed[0])
     if not card:
         return title, [], [why]
     code, stocked = card["Code"], card.get("ItemType") == "1"

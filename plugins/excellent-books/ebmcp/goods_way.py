@@ -9,7 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import deliver_today, order_status, receipts, reports, stock_answers
+from . import deliver_today, order_status, receipts, receipts_to_confirm, reports, stock_answers
 from .comparison_texts import decimal_sign, say
 from .ledger_check import _value
 from .quotations import _days
@@ -273,12 +273,14 @@ def run(reader, spec, language, hr_gate, today):
             waiting = count(o["n"] for p in listed for o, _ in p["waits"])
             notes.append(text("nobody") if waiting == "0" else text("waiting", n=waiting))
 
+    arrived = []
     if held := list(dict.fromkeys(p["n"] for p in listed if p["state"] == "confirm")):
         receipts, waiting = defaultdict(list), {(p["n"], p["code"].upper()) for p in listed if p["state"] == "confirm"}
-        for rows in read("read_receipts", "PUVc", "OKFlag SerNr PONr Invalid", "0", "ArtCode") or []:
+        for rows in read("read_receipts", "PUVc", "OKFlag SerNr PONr Invalid TransDate", "0", "ArtCode") or []:
             head = rows[0]
             if head.get("Invalid") != "1" and any((head.get("PONr", ""), r.get("ArtCode", "").upper()) in waiting for r in rows):
                 receipts[head["PONr"]].append(head["SerNr"])
+                arrived.append((head.get("TransDate", ""), head["SerNr"]))
         notes.append(text("held", items="; ".join(n + (f" ({', '.join(receipts[n][:_NAMED])})" if receipts[n] else "")
                                                    for n in held[:_NAMED]) + (" …" if len(held) > _NAMED else "")))
     if unread:
@@ -324,6 +326,11 @@ def run(reader, spec, language, hr_gate, today):
             reader.order_receipts["why"] += (
                 " Also due, but not in the call, because this receipt needs a look first or is made in Excellent Books: "
                 + ", ".join(sorted(late, key=int)[:_NAMED]) + (" …" if len(late) > _NAMED else "") + ". plan_goods_receipt says why for one order.")
+        if arrived and (confirm := receipts_to_confirm.ready(reader, arrived, language, hr_gate, today)):
+            if make := reader.order_receipts:       # both are ready: each call has its own words
+                confirm = dict(why=f"There are two ready calls. 1. {make['why']} 2. {confirm['why']}", calls=make["calls"] + confirm["calls"])
+            reader.order_receipts = confirm
+            reader.receipt_orders = set(held)
     return title, [(p["n"], p["h"].get("Addr0") or p["h"].get("VECode", ""), p["code"], float(p["left"]), p["day"] or p["text"],
                     text(p["state"]), who(p), p["h"].get("TransDate", ""), p["h"].get("Location") or main) for p in listed], notes
 

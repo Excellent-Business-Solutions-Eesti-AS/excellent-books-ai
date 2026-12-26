@@ -783,18 +783,18 @@ def reason_texts():
 
 
 def _reason(code, text, language):
-    if language not in page_texts.TRANSLATIONS:
+    translations = page_texts.REASONS_ET if language == "et" else page_texts.TRANSLATIONS.get(language)
+    if not translations:
         return text
     shown = _result_text(text)
     # A single Books error code can have explanations for several fields.
     parts = []
     for key, template in reason_texts():
-        if key.split(".")[2] != code or key not in page_texts.TRANSLATIONS[language]:
+        if key.split(".")[2] != code or key not in translations:
             continue
         pattern = re.escape(template).replace(re.escape("{field}"), r"(?P<field>[A-Za-z][A-Za-z0-9_]{0,40})")
         for match in re.finditer(pattern, shown):
-            parts.append((match.start(), match.end(),
-                          page_texts.translated(language, key, (template, template)).format(**match.groupdict())))
+            parts.append((match.start(), match.end(), translations[key].format(**match.groupdict())))
     result = ""
     pos = 0
     for start, end, value in sorted(parts, key=lambda part: (part[0], -part[1])):
@@ -1444,6 +1444,11 @@ def _chat_document_now(document, register, copy, language):
         if not (text_fields.intersection(("CUCode", "CUName", "Comment"))
                 and {"ActType", "TransDate"} <= text_fields):
             return None
+    elif register == "puvc":
+        # Many receipts wait for their prices, and some have no supplier. The goods and the date say what is confirmed.
+        shown = (*_CHAT_DOCUMENT_FIELDS, "PONr", "Location")
+        if not (str(header.get("TransDate") or "").strip() and any(row.get("ArtCode") and row.get("Quant") for row in lines.values())):
+            return None
     elif not (_chat_names(header, shown) or (payment and lines and all(
             _chat_names(row, _CHAT_PAYMENT_ROW_FIELDS) for row in lines.values()))):
         return None
@@ -1513,15 +1518,19 @@ def _fields_of(part):
     return {field["field"]: field["value"] for field in part["fields"]}
 
 
-def _bill_lines(head, rows, register, language, item_names, between):
-    """A purchase invoice in one line, and one line for each cost row: "- 4000, Objects 02: 10.00, text". The currency is
-    beside the total and the supplier's name beside its code, so that ten fit in the chat."""
+def _supplier_head(head, register, language, between):
+    """The currency is beside the total and the supplier's name beside its code, so that ten fit in the chat."""
     pairs = dict(zip(head, _chat_pairs(head, register, language)))
-    for field, beside, sign in (("CurncyCode", "PayVal", " "), ("VEName", "VECode", ", ")):
+    for field, beside, sign in (("CurncyCode", "PayVal", " "), ("CurncyCode", "total", " "), ("VEName", "VECode", ", ")):
         if field in pairs and beside in pairs:
             pairs[beside] += sign + _chat_value(head[field])
             del pairs[field]
-    yield between.join(pairs.values())
+    return between.join(pairs.values())
+
+
+def _bill_lines(head, rows, register, language, item_names, between):
+    """A purchase invoice in one line, and one line for each cost row: "- 4000, Objects 02: 10.00, text"."""
+    yield _supplier_head(head, register, language, between)
     for row in rows:
         value = {k: _chat_preview_value(register, k, v, language) for k, v in row.items()}
         what = [value["AccNumber"]] if "AccNumber" in value else []
@@ -1540,7 +1549,8 @@ def _row_lines(rows, register, language, item_names):
         price = value.get("Price", value.get("UPrice"))
         amounts = value.get("Quant", "") + (f" × {price}" if price is not None else "") + (
             f" − {value['vRebate']} %" if "vRebate" in value else "") + (f" = {value['Sum']}" if "Sum" in value else "")
-        if so_far := [f"{_chat_value(preview_texts.label(register, k, language))} {value[k]}" for k in ("ordered", "received") if k in value]:
+        more = ("ordered", "received", *(("Location", "PONr") if register == "PUVc" else ()))
+        if so_far := [f"{_chat_value(preview_texts.label(register, k, language))} {value[k]}" for k in more if k in value]:
             amounts += f" ({', '.join(so_far)})"
         names = [value[k] for k in ("ArtCode", "Spec") if k in value and (item_names or k == "ArtCode" or "ArtCode" not in value)]
         yield "- " + ": ".join(filter(None, (amounts, ", ".join(names))))
@@ -1549,7 +1559,8 @@ def _row_lines(rows, register, language, item_names):
 def _invoice_lines(head, rows, register, language, item_names, between="; "):
     if register == "VIVc":
         return [*_bill_lines(head, rows, register, language, item_names, between)]
-    return [between.join(_chat_pairs(head, register, language)), *_row_lines(rows, register, language, item_names)]
+    return [_supplier_head(head, register, language, between) if register == "PUVc" else between.join(_chat_pairs(head, register, language)),
+            *_row_lines(rows, register, language, item_names)]
 
 
 def _short_lines(envelope, data, register, language, copy, *, for_approval, item_names):
@@ -1653,7 +1664,7 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
                       if _pure_approval(envelope, data) else None)
             if digest is None and for_approval:
                 return None
-            if digest and register in ("IVVc", "VIVc"):         # as each of several: what it is, for whom and its rows
+            if digest and register in ("IVVc", "VIVc", "PUVc"):         # as each of several: what it is, for whom and its rows
                 shown = preview_texts.invoice_digest(data["document_now"], register)
                 rows = list(shown["lines"].values())
                 digest = _invoice_lines(shown["header"], rows[:most], register, language, item_names, between="\n")

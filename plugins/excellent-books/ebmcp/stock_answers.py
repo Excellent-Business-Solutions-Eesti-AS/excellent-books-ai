@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from functools import partial
 
-from . import control, erp, ledger_check, privacy, records, reports, year_check
+from . import control, erp, ledger_check, privacy, receipts_to_confirm, records, reports, year_check
 from .comparison_texts import TEXTS, plural, say
 
 HISTORY_ROWS = records.READ_CAP
@@ -33,6 +33,10 @@ _ITEM = (r"\b(where did (my |our |the )?stock go|kuhu .*?(?:laoseis|artikkel \S+
          r"(?:item|artiklit|artikli|artikkel) \S+.*?(?:in stock|vaba|laos)|(?:in stock|free) for item \S+)")
 _WAITING = (r"\b(?:stock documents?|deliver(?:y|ies)|goods receipts?|stock movements?|write-offs?|returns?|stocktakings?|"
             r"laodokumen\w*|lähetus\w*|laosissetulek\w*|laoliikumis\w*|laomahakandmis\w*|tagastus\w*|inventuur\w*)\b")
+# "Confirm the goods receipts" asks for the list with its ready call. One receipt by number, why and how are other questions.
+_TO_CONFIRM = (r"^(?!.*\b(?:why|can't|cannot|how|undo|reverse|cancel|remove|miks|ei saa|kuidas|tühista\w*|tagasi)\b)(?!.*\d{3}).*(?:\bconfirm(?:ing|ation)?\b.*\bgoods receipts\b|"
+               r"\bgoods receipts\b.*\bconfirm(?:ing|ation)?\b|\bkinnita(?!tud)\w*\b.*\b(?:lao|kauba )sissetulekud\b|"
+               r"\b(?:lao|kauba )sissetulekud\b.*\bkinnita(?!tud))")
 _LESS = r"\b(?:less (?:is )?free than (?:in )?stock|vaba .*?vähem kui laos|vähem vaba kui laos|vaba kogus väiksem kui laokogus)\b"
 _OTHER = (r"\b(?:valu(?:e|ation)|sold|unsold|dead stock|slow.moving|what (?:to |should we )(?:buy|purchase)|stock list|"
           r"safety stock|how much should we (?:buy|purchase)|miinimumvaru|palju .*?juurde osta|how do i confirm|kuidas kinnitada|"
@@ -43,7 +47,9 @@ _OTHER = (r"\b(?:valu(?:e|ation)|sold|unsold|dead stock|slow.moving|what (?:to |
 
 def matches(item, question, keywords):
     for text in (question, keywords):
-        text = (text or "").casefold()
+        text = (text or "").casefold().replace("’", "'")
+        if re.search(_TO_CONFIRM, text):
+            return not item
         if re.search(_OTHER, re.sub(r"\b(?:purchase orders? due|ostutellimused saabuvad|can (?:still )?be sold)\b", "", text)):
             return False
         if re.search(_WAITING, text) and re.search(r"\b(unconfirmed|not confirmed|pending|kinnitamata|vastu võtmata)\b", text):
@@ -435,6 +441,27 @@ def _item(read, card, status, settings, spec, text, missing, window):
     return movements if spec.get("history") == "yes" else rows, notes
 
 
+_LABELS = {"INVc": "item", "MainStockBlock": "warehouse", "StockReservVc": "reserved", "ItemStatusVc": "stock",
+           "SHVc": "deliveries", "ORVc": "sales", "POVc": "purchases", "ItemHistVc": "history_name", "SerBalVc": "numbers"}
+
+
+def label(language, reg):
+    return _text(language, _LABELS.get(reg, reg))
+
+
+def once(reader, key, fresh):
+    """The records of a register that several items of one answer share: read once, also when the read fails, and only the
+    documents and rows with one of the items are kept. Else every item would go through all open orders again."""
+    if reader.common is None:
+        return fresh()
+    if key not in reader.common:
+        rows = fresh()
+        if isinstance(rows, list) and any("ArtCode" in str(part).split() for part in key):
+            rows = [doc for doc in rows if any(r.get("ArtCode", "").casefold() in reader.wanted for r in (doc if isinstance(doc, list) else (doc,)))]
+        reader.common[key] = rows
+    return reader.common[key]
+
+
 def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max_rows, full_table):
     from . import comparisons
 
@@ -445,14 +472,22 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
         raise reports.SpecError(text("no_sum"))
     today, missing, window = comparisons.date.today(), {}, []
     reader.unread = missing
-    labels = {"INVc": "item", "MainStockBlock": "warehouse", "StockReservVc": "reserved", "ItemStatusVc": "stock",
-              "SHVc": "deliveries", "ORVc": "sales", "POVc": "purchases", "ItemHistVc": "history_name", "SerBalVc": "numbers"}
 
     def read(reg, fields, lines="", *, key=""):
+        if key:
+            return fresh(reg, fields, lines, key)
+        rows = once(reader, (reg, fields, lines), lambda: None if (rows := fresh(reg, fields, lines)) == [] and reg in missing else rows)
+        if rows is None:
+            missing[reg] = text("unread", reg=reg, name=label(language, reg))
+        return rows or []
+
+    def fresh(reg, fields, lines="", key=""):
         head, matrix = fields.split(), lines.split()
         names = head + matrix
         if item and reader.brief and (reg == "SerBalVc" or reg in _DOCS and reg != "SHVc"):
             return []           # inside another answer: only what the figures of the warehouses need
+        if reg == "ItemHistVc" and reader.common is not None:
+            return []           # one of several items: its history can take long and has its own turn
         try:
             if reader.remaining() > 0 and not (hr_gate(register=reg) or records._read_refusal(reg, head[0], names)
                                                or comparisons._listing(reader.session, reg, names)):
@@ -477,7 +512,7 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
             raise
         except (OSError, erp.HTTPException, erp.ErpError, ArithmeticError):
             pass
-        missing[reg] = text("unread", reg=reg, name=text(labels.get(reg, reg)))
+        missing[reg] = text("unread", reg=reg, name=label(language, reg))
         return []
 
     if reader.remaining() <= 0:
@@ -500,7 +535,7 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
         if item:
             rows, notes = _item(read, card, status, settings, spec, text, missing, window)
         else:
-            docs = _documents(read, spec, settings.get("MainStock", ""))
+            docs = list(_documents(read, spec, settings.get("MainStock", "")))
             rows, notes = _waiting(docs, text, today)
             notes.append(text("wait"))
         if missing:
@@ -519,4 +554,12 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
     if len(notes) > 11:
         notes[10:] = [" ".join(notes[10:])]
     notes.append(closing)
+    if not item and not full_table and not missing and (found := [(day, n) for reg, n, day, *_ in docs if reg == "PUVc"]):
+        shown = {row.get(text("number")) for row in answer["rows"]}
+        if ready := receipts_to_confirm.ready(reader, found, language, hr_gate, today,
+                                              receipts_to_confirm._ASKED_SECONDS if spec.get("kind") == "goods_receipts" else receipts_to_confirm._READY_SECONDS):
+            if where or group_by or select or not all(r["record_id"] in shown for r in ready["calls"][0].get("records", ready["calls"])):
+                ready = dict(calls=[], why="The ready confirmation of goods receipts is left out, because this table does not show every receipt. "
+                                           "For it run this answer again without a filter, with kind receipts and a higher max_rows.")
+            answer["next"] = ready
     return answer

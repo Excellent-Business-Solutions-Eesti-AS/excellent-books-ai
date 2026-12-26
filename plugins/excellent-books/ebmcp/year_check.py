@@ -210,13 +210,18 @@ def plan_warnings(session, register, day, confirming, *, receipt=None, years=Non
     calendar = _optional(session, "YearBlock", "StartDate EndDate", years)
     locks = _optional(session, "DBLockBlock", _LOCKS[register]) if register in _LOCKS else []
     warnings = date_warnings(register, day, confirming, calendar, locks)
-    if receipt and (receipt() or {}).get("BKSHUpdOnPU") == "1":
-        count = len(_optional(session, "SHVc", "OKFlag") or [])
-        if count == 1 or count > 1000:
-            warnings.append(message("receipt_delivery" if count == 1 else "receipt_many"))
-        elif count:
-            warnings.append(message("receipt_deliveries", count=count))
+    if receipt:
+        warnings += delivery_warnings(session, receipt())
     return warnings
+
+
+def delivery_warnings(session, settings):
+    if (settings or {}).get("BKSHUpdOnPU") != "1":
+        return []
+    count = len(_optional(session, "SHVc", "OKFlag") or [])
+    if count == 1 or count > 1000:
+        return [message("receipt_delivery" if count == 1 else "receipt_many")]
+    return [message("receipt_deliveries", count=count)] if count else []
 
 
 def refusal_fact(session, register, fields, fiscal):

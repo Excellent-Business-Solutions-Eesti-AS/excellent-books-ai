@@ -38,7 +38,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import approval, attachments, audit, auth, config, consent, erp, page_texts, privacy, usage
+from . import approval, attachments, audit, auth, config, consent, erp, kept_names, page_texts, privacy, usage
 
 if TYPE_CHECKING:
     from . import hosted_store, standardid
@@ -1081,6 +1081,7 @@ class BooksSessions:
 
     def expire_plans(self) -> None:
         self.files.expire()
+        kept_names.expire()
         with self._lock:
             stores = [conn.plans for conn in self._connections.values()]
         for store in stores:

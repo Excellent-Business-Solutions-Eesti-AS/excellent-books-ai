@@ -102,7 +102,7 @@ def _rate(head, base):
     for to, of in (("ToRateB1", "FrRate"), ("BaseRate1", "BaseRate2")):
         if _value(head, to) and _value(head, of):
             return _value(head, to) / _value(head, of)
-    return None if base else Decimal(1)
+    return Decimal(1) if base == "" else None
 
 
 def vat_rate(code, day, rates):

@@ -4,7 +4,7 @@ import re
 from decimal import Decimal
 
 from . import page_texts
-from .comparison_texts import decimal_sign, document_name
+from .comparison_texts import decimal_sign, document_name, say
 from .page_texts import translated
 
 from .money import FIELD_KEYS as _MONEY_FIELDS, pad as _money
@@ -304,12 +304,22 @@ _INVOICE_FIELDS = ("InvDate", "Sum4", "CurncyCode", "CredInv", "CustCode", "Addr
 _INVOICE_ROW_FIELDS = ("ArtCode", "Spec", "Quant", "Price", "vRebate", "Sum")
 _BILL_FIELDS = ("InvDate", "DueDate", "PayVal", "VATVal", "CurncyCode", "CredInv", "InvoiceNr", "VECode", "VEName")
 _BILL_ROW_FIELDS = ("AccNumber", "Objects", "Item", "qty", "Sum", "Comment")
+_RECEIPT_FIELDS = ("TransDate", "PONr", "Location", "total", "CurncyCode", "VECode", "VEName")
+_RECEIPT_ROW_FIELDS = ("ArtCode", "Spec", "Quant", "UPrice", "Location", "PONr")
 
 
 def invoice_digest(document, register):
-    """What a person confirms on one of several invoices: customer or supplier, dates, total and rows."""
+    """What a person confirms on one of several invoices or goods receipts: customer or supplier, dates, total and rows."""
     def some(fields, names):
         return {name: fields[name] for name in names if str(fields.get(name) or "").strip()}
+    if register == "PUVc":                # the total in the currency of the prices: Books keeps the sum of a row in the base currency
+        head = document["header"]
+        order = head.get("PONr") if head.get("PONr") != "0" else ""
+        rows = {number: dict(row, Location=place if (place := row.get("Location")) != head.get("Location") else "",
+                             PONr=po if (po := row.get("PONr")) not in (order, "0") else "")
+                for number, row in document["lines"].items()}
+        return {"header": some(dict(head, PONr=order, total=head.get("TotUPrice")), _RECEIPT_FIELDS),
+                "lines": {number: shown for number, row in rows.items() if (shown := some(row, _RECEIPT_ROW_FIELDS))}}
     header, names, row_names = document["header"], _INVOICE_FIELDS, _INVOICE_ROW_FIELDS
     if register == "VIVc":                # without the supplier's own VAT total Books posts the one it calculated
         header = dict(header, VATVal=header.get("VATVal") or header.get("CalcVATVal"))
@@ -648,6 +658,8 @@ def _record_summary(outcome, register, language, record_id):
     if status in ("awaiting_approval", "approved", "executing"):
         return copy[status]
     if outcome.get("records_planned"):
+        if register in ("IVVc", "VIVc", "PUVc"):
+            copy["changed"] = copy["confirmation_changed"]
         return _records_summary(outcome, name, copy, language)
     if isinstance(outcome.get("created"), list):
         sentences = []
@@ -1017,6 +1029,23 @@ _MESSAGES = {
         "Kõik need arved kinnitatakse ja Excellent Books teeb nende kohta raamatupidamiskanded. Kinnitatud "
         "arvet saab tühistada kreeditarvega. Kreeditarve saab koostada ka siin. Kui teie ettevõte saadab "
         "e-arveid automaatselt, saadab Books need arved kinnitamisel ka klientidele. Seda ei saa tagasi võtta."),
+    "receipts_confirm_title": (
+        "{receipts} goods receipts will be confirmed (OK).",
+        "Kinnitatakse {receipts} laosissetulekut (OK)."),
+    "receipt_approval": (
+        "This confirms the goods receipt (OK). The goods go into stock at once. Excellent Books also posts the receipt to the "
+        "ledger, if the settings of your company say so. A mistake can only be corrected in Excellent Books.",
+        "Laosissetulek kinnitatakse (OK) ja kaup läheb kohe lattu. Kui teie ettevõtte seadistused seda ette näevad, teeb Excellent Books laosissetuleku kohta ka raamatupidamiskande. Vigu saab parandada ainult Excellent Booksis."),
+    "receipts_approval": (
+        "This confirms all these goods receipts (OK). The goods go into stock at once. Excellent Books also posts the receipts to the "
+        "ledger, if the settings of your company say so. A mistake can only be corrected in Excellent Books.",
+        "Kõik need laosissetulekud kinnitatakse (OK) ja kaup läheb kohe lattu. Kui teie ettevõtte seadistused seda ette näevad, teeb Excellent Books nende kohta ka raamatupidamiskanded. Vigu saab parandada ainult Excellent Booksis."),
+    "receipt_over_setting": (
+        "Your setting “Over Receive” does not allow this. Excellent Books may refuse the confirmation.",
+        "Seadistus „Rohkem kui ostutellitud“ ei luba seda. Excellent Books võib kinnitamisest keelduda."),
+    "receipt_unchecked": (
+        "I could not check: {checks}. Excellent Books may still refuse the confirmation.",
+        "Kontrollimata jäi: {checks}. Excellent Books võib kinnitamisest siiski keelduda."),
     "bills_confirm_title": (
         "{invoices} purchase invoices will be confirmed (OK).",
         "Kinnitatakse {invoices} ostuarvet."),
@@ -1380,6 +1409,8 @@ _TOOL_TEMPLATES = {
     "invoices_approval": _MESSAGES["invoices_approval"][0] + _APPROVAL_DIRECTION,
     "bill_approval": _MESSAGES["bill_approval"][0] + _APPROVAL_DIRECTION,
     "bills_approval": _MESSAGES["bills_approval"][0] + _APPROVAL_DIRECTION,
+    "receipt_approval": _MESSAGES["receipt_approval"][0] + _APPROVAL_DIRECTION,
+    "receipts_approval": _MESSAGES["receipts_approval"][0] + _APPROVAL_DIRECTION,
     "expense_approval": _MESSAGES["expense_approval"][0] + _APPROVAL_DIRECTION,
     "activity_done": _MESSAGES["activity_done"][0] + _APPROVAL_DIRECTION,
     "payment_approval": _MESSAGES["payment_approval"][0] + _PAYMENT_DIRECTION,
@@ -1436,6 +1467,9 @@ def _receipt_args(args, language, tool):
             shown = [_render(entry, language, tool=tool) for entry in args[name][:3]]
             more = len(args[name]) - len(shown)
             args[name] = ", ".join(shown) + (translated(language, "preview.more").format(more=more) if more else "")
+    if "checks" in args:
+        args["checks"] = ", ".join(say(language, "cmp.result.read_years" if name == "years" else "cmp.confirm.check_" + name)
+                                   for name in args["checks"])
     if "document" in args:
         args["document"] = document_name(language, **args["document"])
         args["where"] = f"{args['codes']}, {args['location']}" if args["location"] else args["codes"]
