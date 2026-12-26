@@ -161,7 +161,9 @@ def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywor
 
     first = next((rid for text in (question, keywords) for rid, asked in _FIRST
                   if rid in eligible and re.search(asked, (text or "").casefold())), None)
-    if first and not any(best[row_id][0] > 0 for row_id in comparisons.ENTRIES.keys() & eligible.keys()):
+    if (own := comparisons.own_words(question, keywords)) in eligible:
+        first, best[own] = own, (max(score for score, _ in best.values()) or 1.0, best[own][1])
+    elif first and not any(best[row_id][0] > 0 for row_id in comparisons.ENTRIES.keys() & eligible.keys()):
         best[first] = max(best[row_id][0] for row_id in eligible) or 1.0, best[first][1]
     else:
         first = None

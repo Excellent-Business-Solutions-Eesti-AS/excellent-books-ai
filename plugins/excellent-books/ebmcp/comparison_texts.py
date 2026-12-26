@@ -153,6 +153,84 @@ TEXTS = {
     "cmp.bills.reach": (
         "I looked for the supplier's number on other invoices only for the first {n} invoices without a remark. The others are checked when it is their turn.",
         "Kontrollisin ainult esimese {n} märkuseta arve puhul, kas tarnija arve number on juba mõnel teisel arvel. Ülejäänud arveid kontrollin siis, kui nende kord tuleb."),
+    "cmp.topay.name": (
+        "Purchase invoices to pay",
+        "Tasumist ootavad ostuarved"),
+    "cmp.topay.question": (
+        "What do I have to pay this week? Which supplier invoices should we pay, and which of them are overdue?",
+        "Mida pean sel nädalal maksma? Millised ostuarved tuleb tasuda ja millised neist on üle tähtaja?"),
+    "cmp.topay.spec.until": (
+        "Due until this date (default: 7 days from today)",
+        "Maksetähtaeg kuni selle päevani (vaikimisi 7 päeva pärast)"),
+    "cmp.topay.spec.from": (
+        "Due from this date (default: the overdue ones too)",
+        "Maksetähtaeg alates sellest päevast (vaikimisi ka üle tähtaja arved)"),
+    "cmp.topay.bad": (
+        "Give the dates as YYYY-MM-DD. The first date cannot be later than the last one.",
+        "Sisesta kuupäevad kujul AAAA-KK-PP. Esimene päev ei saa olla viimasest hilisem."),
+    "cmp.topay.until": (
+        "until {until}",
+        "kuni {until}"),
+    "cmp.topay.days": (
+        "Days overdue",
+        "Päevi üle tähtaja"),
+    "cmp.topay.unreadable": (
+        "I could not read the open purchase invoices, so I cannot say what to pay.",
+        "Tasumata ostuarveid ei õnnestunud lugeda, seega ma ei tea, mida tuleb maksta."),
+    "cmp.topay.none": (
+        "There are no unpaid purchase invoices due {period}.",
+        "Tasumata ostuarveid tähtajaga {period} ei ole."),
+    "cmp.topay.no_supplier": (
+        "I found no contact with the code {code}.",
+        "Kontakti koodiga {code} ma ei leidnud."),
+    "cmp.topay.sum": (
+        "Unpaid purchase invoices due {period}: {n}. Open: {amount}.",
+        "Tasumata ostuarveid tähtajaga {period}: {n}. Tasuda on {amount}."),
+    "cmp.topay.late": (
+        "Overdue: {n}. Open: {amount}.",
+        "Neist üle tähtaja: {n}. Tasuda on {amount}."),
+    "cmp.topay.look": (
+        "With a remark: {n}. Look at these before you pay them.",
+        "Märkusega arveid: {n}. Vaata need enne maksmist üle."),
+    "cmp.topay.reach": (
+        "I checked if the invoice is on hold and has a bank account only for the first {n} invoices without a remark.",
+        "Kas arve on ootel ja kas pangakonto on olemas, kontrollisin ainult esimese {n} märkuseta arve puhul."),
+    "cmp.topay.credit": (
+        "the supplier has a credit note: {items}",
+        "tarnijal on kreeditarve: {items}"),
+    "cmp.topay.credits": (
+        "Unused credit notes of these suppliers are not deducted: {amount}. Match them with the invoices in Books first.",
+        "Nende tarnijate kasutamata kreeditarveid ei ole maha arvatud: {amount}. Seo need enne maksmist Booksis arvetega."),
+    "cmp.topay.hold": (
+        "the invoice is on hold",
+        "arve on ootel"),
+    "cmp.topay.held": (
+        "part of the invoice is on hold: {amount}",
+        "osa arvest on ootel: {amount}"),
+    "cmp.topay.no_account": (
+        "no bank account on the invoice or on the contact card",
+        "pangakonto puudub nii arvel kui ka kontaktikaardil"),
+    "cmp.topay.undated": (
+        "Unpaid purchase invoices without a due date are not in the table: {n} ({amount}).",
+        "Tabelis ei ole maksetähtajata tasumata ostuarveid: {n} ({amount})."),
+    "cmp.topay.money": (
+        "Money in bank and cash today: {start}. After all the invoices in the table are paid: {left}.",
+        "Pangas ja kassas on täna {start}. Kui kõik tabelis olevad arved on makstud, jääb alles {left}."),
+    "cmp.topay.money_ordered": (
+        "Money in bank and cash today: {start}. Of this, {ordered} is on ordered payments that are not confirmed. After these and all the invoices in the table are paid: {left}.",
+        "Pangas ja kassas on täna {start}. Tellitud, kuid kinnitamata tasumiste summa on {ordered}. Kui need ja kõik tabelis olevad arved on makstud, jääb alles {left}."),
+    "cmp.topay.sent_other": (
+        "Ordered payments in another currency are not deducted: {amounts}.",
+        "Teises valuutas tellitud tasumisi ei ole maha arvatud: {amounts}."),
+    "cmp.topay.no_balance": (
+        "I do not know how much money there is today. {why}",
+        "Ma ei tea, kui palju raha täna on. {why}"),
+    "cmp.topay.books": (
+        "You order the payment and send it to the bank in Books.",
+        "Tasumise märgid tellituks ja saadad panka Booksis."),
+    "cmp.topay.limits": (
+        "Not in the table: unconfirmed purchase invoices, salaries and taxes. I cannot see prepayments to suppliers here.",
+        "Tabelis ei ole kinnitamata ostuarveid, palku ega makse. Ettemakseid tarnijatele ma siin ei näe."),
     "cmp.close.topic.sales": (
         "Unconfirmed sales invoices",
         "Kinnitamata müügiarved"),
@@ -267,6 +345,135 @@ TEXTS = {
     "cmp.close.not_here": (
         "Not checked here: salaries and the bank reconciliation. Check them yourself before you close.",
         "Siin ei ole kontrollitud palku ega seda, kas pangakontod klapivad väljavõttega. Kontrolli need enne sulgemist ise üle."),
+    "cmp.result.name": (
+        "Why the profit changed",
+        "Miks kasum muutus"),
+    "cmp.result.question": (
+        "Why is the profit smaller than last year?",
+        "Miks on kasum väiksem kui eelmisel aastal?"),
+    "cmp.result.examples": (
+        "Why did November make less than October?\nWhat changed our profit compared with last year?\nWhich income and costs made the profit fall?",
+        "Miks kasum langes?\nMis muutis kasumit võrreldes eelmise aastaga?\nMiks teenisime novembris vähem kui oktoobris?"),
+    "cmp.result.spec.sStartDate": (
+        "First day of a longer period (instead of month)",
+        "Pikema perioodi esimene päev (kuu asemel)"),
+    "cmp.result.spec.sEndDate": (
+        "Last day of that period",
+        "Selle perioodi viimane päev"),
+    "cmp.result.spec.against": (
+        "previous = the period just before, year_ago = the same period last year (default: previous for one month, year_ago for a longer period)",
+        "previous = vahetult eelnev periood, year_ago = sama periood aasta tagasi (vaikimisi ühe kuu puhul previous, pikema perioodi puhul year_ago)"),
+    "cmp.result.bad": (
+        "Give month as YYYY-MM, or sStartDate and sEndDate as YYYY-MM-DD: at most 12 months, and not a period that starts in the future. against is previous or year_ago.",
+        "Anna month kujul AAAA-KK või sStartDate ja sEndDate kujul AAAA-KK-PP. Periood võib olla kuni 12 kuud pikk ega tohi alata tulevikus. against on previous või year_ago."),
+    "cmp.result.title": (
+        "Why the profit changed: {now} against {before}",
+        "Miks kasum muutus: {now} võrreldes perioodiga {before}"),
+    "cmp.result.what": (
+        "What",
+        "Rida"),
+    "cmp.result.code": (
+        "Account or code",
+        "Konto või kood"),
+    "cmp.result.now": (
+        "This period",
+        "See periood"),
+    "cmp.result.before": (
+        "Earlier period",
+        "Varasem periood"),
+    "cmp.result.moved": (
+        "Effect on the profit",
+        "Mõju kasumile"),
+    "cmp.result.row.result": (
+        "Profit or loss",
+        "Kasum või kahjum"),
+    "cmp.result.row.account": (
+        "Account",
+        "Konto"),
+    "cmp.result.row.rest": (
+        "Other accounts ({n})",
+        "Muud kontod ({n})"),
+    "cmp.result.row.customer": (
+        "Customer, gross profit",
+        "Klient, müügikate"),
+    "cmp.result.row.item": (
+        "Item, gross profit",
+        "Artikkel, müügikate"),
+    "cmp.result.smaller": (
+        "The result is {sum} smaller than in {before}: {new} now, {old} then.",
+        "Tulemus on {sum} võrra väiksem kui perioodil {before}: nüüd {new}, siis {old}."),
+    "cmp.result.bigger": (
+        "The result is {sum} bigger than in {before}: {new} now, {old} then.",
+        "Tulemus on {sum} võrra suurem kui perioodil {before}: nüüd {new}, siis {old}."),
+    "cmp.result.same": (
+        "The result is the same as in {before}: {new}.",
+        "Tulemus on sama mis perioodil {before}: {new}."),
+    "cmp.result.checked": (
+        "The accounts add up, to the cent, to the line “{line}” of the report “{name}” in both periods.",
+        "Kontode summa klapib mõlemal perioodil sendi täpsusega aruande „{name}“ reaga „{line}“."),
+    "cmp.result.unbalanced": (
+        "Careful: the accounts add up to {new} and {old}, but the last line of the report “{name}”, “{line}”, shows {x} and {y}. Check the settings of that report in Books before you use these figures.",
+        "Ettevaatust: kontode summad on {new} ja {old}, kuid aruande „{name}“ viimasel real „{line}“ on {x} ja {y}. Kontrolli enne nende summade kasutamist Booksis selle aruande seadistust."),
+    "cmp.result.rule": (
+        "The figures come from the report “{name}” in Books. Income has a plus and costs have a minus. In the last column a minus made the profit smaller.",
+        "Arvud on Booksi aruandest „{name}“. Tulud on plussiga ja kulud miinusega. Viimases veerus näitab miinus, et see rida vähendas kasumit."),
+    "cmp.result.statement": (
+        "Profit & Loss",
+        "Kasumiaruanne"),
+    "cmp.result.no_report": (
+        "I could not run the report “{name}” in Books, so I cannot say why the profit changed.",
+        "Booksi aruannet „{name}“ ei õnnestunud koostada, seetõttu ei saa öelda, miks kasum muutus."),
+    "cmp.result.no_signs": (
+        "I could not read {name}. Without this I cannot tell income from costs, so I show no figures.",
+        "Lugeda ei õnnestunud: {name}. Ilma selleta ei saa tulusid ja kulusid eristada, seega jäid summad näitamata."),
+    "cmp.result.empty": (
+        "The report “{name}” has no figures in these two periods.",
+        "Aruandes „{name}“ ei ole kummalgi perioodil ühtegi summat."),
+    "cmp.result.nothing": (
+        "There are no figures in {period}, so the whole result of the other period counts as a change.",
+        "Perioodil {period} ei ole ühtegi summat, seega läheb muutusena arvesse kogu teise perioodi tulemus."),
+    "cmp.result.open": (
+        "{period} is not over yet: some of its income and costs are still missing.",
+        "Periood {period} ei ole veel läbi: osa tulusid ja kulusid on veel puudu."),
+    "cmp.result.depreciation": (
+        "Depreciation is booked in {here} ({sum}) but not in {there}.",
+        "Amortisatsioon on kantud perioodil {here} ({sum}), kuid mitte perioodil {there}."),
+    "cmp.result.accruals": (
+        "Some accruals are not booked yet. They will change the result: {sums}.",
+        "Osa periodiseerimisi on veel kandmata. Need muudavad tulemust: {sums}."),
+    "cmp.result.closing": (
+        "{period} has a year-end closing entry ({numbers}). It takes the result off the income and cost accounts, so the two periods cannot be compared as they are.",
+        "Perioodil {period} on aasta lõpetamise kanne ({numbers}). See viib tulemuse tulude ja kulude kontodelt ära, seetõttu ei saa neid perioode otse võrrelda."),
+    "cmp.result.sales": (
+        "Customers and items: the {n} whose gross profit changed most, from confirmed invoices. Do not add them to the accounts. All of them are in MCP/gross-profit-by-month.",
+        "Kinnitatud arvete põhjal on siin mõlema rühma {n} suurimat müügikatte muutust: klientide ja artiklite lõikes. Ära liida neid muutusi kontode summadele. Kõik muutused leiad vastusest MCP/gross-profit-by-month."),
+    "cmp.result.read_signs": (
+        "the setting “Presentation of Balances”",
+        "seadistus „Saldoesitus“"),
+    "cmp.result.read_accounts": (
+        "chart of accounts",
+        "kontoplaan"),
+    "cmp.result.read_classes": (
+        "asset classes",
+        "põhivaraklassid"),
+    "cmp.result.read_simulations": (
+        "simulations",
+        "simulatsioonid"),
+    "cmp.result.read_years": (
+        "fiscal years",
+        "arvestusaastad"),
+    "cmp.result.read_entries": (
+        "ledger entries of the last day of the year",
+        "aasta viimase päeva finantskanded"),
+    "cmp.result.read_sales": (
+        "sales invoices (customers and items are left out)",
+        "müügiarved (kliendid ja artiklid jäid välja)"),
+    "cmp.result.read_vat": (
+        "VAT codes (customers and items are left out)",
+        "käibemaksukoodid (kliendid ja artiklid jäid välja)"),
+    "cmp.result.read_cards": (
+        "names of customers or items",
+        "klientide või artiklite nimetused"),
     "cmp.asset.name": (
         "Fixed assets check",
         "Põhivara kontroll"),
@@ -1347,6 +1554,68 @@ TEXTS = {
         "I found no open sales order {order} with stocked goods left to deliver.",
         "Ma ei leidnud avatud müügitellimust {order}, millel on laokaupa lähetada."),
 
+    "cmp.item.name": ("Everything about one item", "Kõik ühe artikli kohta"),
+    "cmp.item.question": (
+        "Tell me everything about this item. How is this item doing?",
+        "Mis seis on selle artikliga? Räägi mulle kõik selle artikli kohta."),
+    "cmp.item.examples": (
+        "Overview of item 2007\nWhat do we know about this product?\nHow is this product doing?",
+        "Anna ülevaade artiklist 2007\nMida me selle toote kohta teame?\nKuidas sellel artiklil läheb?"),
+    "cmp.item.spec": ("Item code or name", "Artikli kood või nimi"),
+    "cmp.item.figure": ("Figure", "Väärtus"),
+    "cmp.item.details": ("Details", "Täpsemalt"),
+    "cmp.item.item": ("Item {item}", "Artikkel {item}"),
+    "cmp.item.in_use": ("in use", "kasutusel"),
+    "cmp.item.closed": ("the item card is closed", "artiklikaart on suletud"),
+    "cmp.item.group": ("item group {group}", "artikliklass {group}"),
+    "cmp.item.unit": ("unit {unit}", "ühik {unit}"),
+    "cmp.item.no_stock": ("Books keeps no stock for this item", "Books selle artikli kohta laoarvestust ei pea"),
+    "cmp.item.orders": ("sales orders: {n}", "müügitellimusi: {n}"),
+    "cmp.item.warehouses": ("More warehouses with this item: {names}.", "Seda artiklit on veel ladudes: {names}."),
+    "cmp.item.sold": ("Sold in the last {n} days", "Müüdud viimase {n} päevaga"),
+    "cmp.item.left": ("sold from stock: {q}", "müük laost: {q}"),
+    "cmp.item.last_sale": ("Last sale", "Viimane müük"),
+    "cmp.item.never": ("none found", "ei leidnud"),
+    "cmp.item.never_in": ("none in the last {n} months", "viimase {n} kuu jooksul ei olnud"),
+    "cmp.item.until": ("Stock runs out", "Kaup saab otsa"),
+    "cmp.item.no_pace": (
+        "cannot say: no sales from stock in the last {n} days",
+        "ei saa öelda: viimase {n} päeva jooksul ei ole seda laost müüdud"),
+    "cmp.item.no_price": ("no base price on the item card", "artiklikaardil ei ole baashinda"),
+    "cmp.item.with_vat": ("base price with VAT", "baashind koos käibemaksuga"),
+    "cmp.item.without_vat": ("base price without VAT", "baashind käibemaksuta"),
+    "cmp.item.units": ("for {n} units", "{n} ühiku hind"),
+    "cmp.item.lists": ("other prices on price lists: {n} ({names})", "teised hinnad hinnakirjades: {n} ({names})"),
+    "cmp.item.bought": ("Last purchase price", "Viimane ostuhind"),
+    "cmp.item.no_cost": ("the last goods receipts have no price that can be used", "viimastel laosissetulekutel ei ole hinda, mida kasutada"),
+    "cmp.item.margin": ("base price without VAT against the last purchase price", "baashind käibemaksuta võrreldes viimase ostuhinnaga"),
+    "cmp.item.gaps": ("Gaps on the item card", "Puudused artiklikaardil"),
+    "cmp.item.ask.free": ("How many of item {item} are free to sell?", "Kui palju artiklit {item} saab veel müüa?"),
+    "cmp.item.ask.deliver": ("What can I deliver today of item {item}?", "Mida saan täna artiklist {item} välja saata?"),
+    "cmp.item.ask.arrive": ("When does item {item} arrive from the supplier?", "Millal saabub artikkel {item} tarnijalt?"),
+    "cmp.item.ask.sales": ("Compare the sales of item {item} by month with last year.", "Võrdle artikli {item} müüki kuude kaupa eelmise aastaga."),
+    "cmp.item.ask.lasts": ("How long does item {item} last, and how much do I order?", "Kui kauaks artiklit {item} jätkub ja kui palju seda juurde tellida?"),
+    "cmp.item.ask.price": ("Suggest a new sales price for item {item}.", "Paku artiklile {item} uus müügihind."),
+    "cmp.item.ask.bought": ("Did the purchase price of item {item} go up?", "Kas artikli {item} ostuhind on tõusnud?"),
+    "cmp.item.ask.margin": ("What is the gross profit of item {item} this year?", "Milline on artikli {item} selle aasta müügikate?"),
+    "cmp.item.first": (
+        "Item {item} on one page. The question at the end of a row opens more about it.",
+        "Artikkel {item} ühes tabelis. Rea lõpus olev küsimus näitab selle kohta rohkem."),
+    "cmp.item.free": (
+        "Free is what is in stock, less unconfirmed deliveries and reservations. Goods on sales orders are not taken off. A warehouse that is short counts as 0.",
+        "Vaba on laos olev kogus, millest on maha arvatud kinnitamata lähetused ja reserveeritud kaup. Müügitellimustel olev kaup ei ole maha arvatud. Ladu, kus kaupa jääb puudu, läheb arvesse nullina."),
+    "cmp.item.basis": (
+        "Sold is the quantity on confirmed invoices and cash notes, less credit notes. Sold from stock is what deliveries and invoices took from the stock, less returns: the pace comes from it.",
+        "Müüdud on kogus kinnitatud arvetel ja kassaarvetel, kreeditarved maha arvatud. Müük laost on kogus, mille lähetused ja arved laost välja viisid, tagastused maha arvatud. Müügitempo arvutan selle järgi."),
+    "cmp.item.intrastat": (
+        "The commodity code or the weight is missing on the card. That matters only if you buy this item from other EU countries or sell it there. I looked at its last goods receipt and last invoice only.",
+        "Kaardil puudub EKN kood või kaal. See on oluline ainult siis, kui ostad seda artiklit teistest EL-i riikidest või müüd sinna. Vaatasin ainult viimast laosissetulekut ja viimast arvet."),
+    "cmp.item.unreadable": (
+        "I cannot say anything about this item, because I could not read: {names}.",
+        "Ma ei saa selle artikli kohta midagi öelda, sest lugeda ei õnnestunud: {names}."),
+    "cmp.item.several": (
+        "More than one item fits “{item}”: {items}. Ask again with the item code.",
+        "„{item}“ sobib mitme artikliga: {items}. Küsi uuesti artiklikoodiga."),
     "cmp.lasts.name": ("How long the stock lasts", "Kui kauaks kaupa jätkub"),
     "cmp.lasts.question": (
         "Which items run out in the next weeks, and how much do I order? How long does our stock last?",

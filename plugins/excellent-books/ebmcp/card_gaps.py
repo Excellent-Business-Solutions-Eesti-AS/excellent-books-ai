@@ -313,6 +313,18 @@ def _customer_gaps(read, contact_docs, add, issues):
     return len(cards), sum(not r.get("eMail") for r in cards)
 
 
+def explain(language, gap, card, cards, shared_field):
+    """Why this gap matters, with the codes of the other cards that share the value."""
+    text = partial(_text, language)
+    others, reason = [other["Code"] for other in cards if other is not card], text("why." + gap)
+    if others:
+        codes = ", ".join(others[:5]) + (" ..." if len(others) > 5 else "")
+        same = (text("shared." + gap, codes=codes, value=card[shared_field])
+                if shared_field else text("same_as", codes=codes))
+        reason = same + " " + reason
+    return reason
+
+
 def run(reader, spec, language, hr_gate, today):
     text = partial(_text, language)
     title = text("title")
@@ -342,15 +354,8 @@ def run(reader, spec, language, hr_gate, today):
         cards = cards if isinstance(cards, list) else [cards]
         cards.sort(key=lambda card: (not documents[card["Code"]], card["Code"]))
         for card in cards:
-            others = [other["Code"] for other in cards if other is not card]
-            why = text("why." + gap)
-            if others:
-                codes = ", ".join(others[:5]) + (" ..." if len(others) > 5 else "")
-                same = (text("shared." + gap, codes=codes, value=card[shared_field])
-                        if shared_field else text("same_as", codes=codes))
-                why = same + " " + why
             gaps[gap].append((not documents[cards[0]["Code"]], cards[0]["Code"], card["Code"],
-                              card.get("Name", ""), why, documents[card["Code"]]))
+                              card.get("Name", ""), explain(language, gap, card, cards, shared_field), documents[card["Code"]]))
 
     n_items, group = _item_gaps(read, item_docs, eu, sold, add, issues) if items else (0, False)
     n_customers, emails = _customer_gaps(read, contact_docs, add, issues) if customers else (0, None)

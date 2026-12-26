@@ -97,10 +97,10 @@ RULES:
   is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: what needs me today; month results; money ahead; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
-month close, VAT check, late entries; invoices on drafts; e-invoices to enter; confirm purchase invoices; prices: below cost, rises, new;
-orders: status, to invoice, deliver; incoming goods; stock: free, unsold,
-to buy, runs out, order counters, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
+find_report first for: what needs me today; month results; why profit changed; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
+month close, VAT check, late entries; e-invoices to enter; confirm purchase invoices; prices: below cost, rises, new;
+orders: status, to invoice, deliver; incoming goods; item in full; stock: free, unsold,
+to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
 contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
 Unknown field: describe_register.
@@ -111,7 +111,7 @@ RUNNING:
 - run_report(id, spec): optional `language`, `periods`. Use printed headings for `where`, `sum`, `group_by`.
   `catalogue_unavailable`: tell the person, no retry.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. Open receivables
-  ARVc, payables APVc (by DueDate); RVal is OUTSTANDING, never turnover.
+  ARVc, payables APVc; RVal is OUTSTANDING, never turnover.
 - show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). Related: links=true.
   For a file: download="pdf" or the attached file name. Relay `printed`.
 For Excel: download="excel" in run_report/find_records; give the link/path.
@@ -1655,19 +1655,20 @@ async def find_report(question: Annotated[str, Field(description=(
     """Search the Excellent Books report catalogue and return matching entries with call and run cards.
 
     One report answers each of these, so search here before reading registers: what needs the person today (a morning
-    overview); how a month went for the owner; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
+    overview); how a month went for the owner; why the profit is bigger or smaller than before; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
     remind about unpaid invoices today (`reminders` holds the data for the texts); sales, purchases or gross profit by month, customer or item; whether a month can be closed and what is still open in it; why the sales or purchase ledger does not
     match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
     or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
     Deficiency List are right; prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
     not invoiced; which delivered orders are not invoiced, with the invoices ready to plan; where an order is stuck, a customer's open or late
-    orders; which orders can be delivered today, with the deliveries ready to plan; how much of an item is free to sell; goods that left stock twice
+    orders; which orders can be delivered today, with the deliveries ready to plan; everything about one item in one table; how much of an item is free to sell; goods that left stock twice
     or not at all; what is late or on the way from suppliers and when goods for a sales order arrive; where a serial or
     batch number is, who bought it, which batches expire soon; what the stock settings do; which stock documents are unconfirmed; why a delivery, goods
     receipt or stock movement cannot be confirmed; which documents of a month look wrong before the VAT
     return is filed; what was entered into a month after its VAT return;
     accruals not booked; whether the depreciation is booked and the fixed assets match the ledger; year-end exchange rates; unpaid invoices already on an unconfirmed receipt or payment
     (before reminders); which purchase invoices are not confirmed, with the confirmation ready to plan;
+    what to pay to suppliers this week or next, and what is overdue, with one payment draft ready to plan;
     received e-invoices that are not purchase invoices yet;
     which quotations to chase and how many were won; why an invoice cannot be changed or un-confirmed;
     contracts due for invoicing; what is missing or double on item and customer cards; what the person can ask here.
@@ -2226,8 +2227,8 @@ async def run_report(id: Annotated[str, Field(description=(
             result["ready_answer"] = comparisons.AFTER[id]
         if "next" in result:            # a register that cannot be written takes only its own calls away
             ready = result["next"]["calls"]
-            closed = {reg for reg in {call["register"] for call in ready} if await asyncio.to_thread(_no_plan, {reg})}
-            result["next"]["calls"] = [call for call in ready if call["register"] not in closed]
+            closed = {reg for reg in {call.get("register", "PUVc") for call in ready} if await asyncio.to_thread(_no_plan, {reg})}
+            result["next"]["calls"] = [call for call in ready if call.get("register", "PUVc") not in closed]
             if closed and not result["next"]["calls"] or not ready and await asyncio.to_thread(_no_plan, set()):
                 del result["next"]
             for call in ready if company else ():
@@ -2827,6 +2828,7 @@ async def plan_goods_receipt(vendor: Annotated[str | None, Field(description=(
     For a confirmed purchase order, give purchase_order and location. Omit vendor and lines
     to receive the remaining quantities at the order prices. For a partial delivery give lines.
     If an item occurs twice, include its order unit_price to identify the row.
+    Several whole orders with one approval: plan_record_change with register="PUVc" and records.
 
     **Show the preview to the person and wait.** For a chat preview, the result includes
     `confirm_text` and approval requires the person's explicit yes.
@@ -3008,6 +3010,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     register="POVc", {"fields": {...}, "rows": [...]}: new purchase orders, up to 10.
     register="IVVc", {"from_record": "ORVc:336"}: unconfirmed invoices from sales orders, up to 10.
     register="SHVc", {"from_record": "ORVc:336"}: unconfirmed deliveries from sales orders, up to 10.
+    register="PUVc", {"from_record": "POVc:86"}: unconfirmed goods receipts of all that is still to come, up to 10.
     register="IVVc" or "VIVc", {"record_id": "858", "fields": {"OKFlag": "1"}}: confirm sales or purchase invoices, up to 10.
     register="PLVc", {"record_id": "<price list>/<item>", "fields": {"ExVatPrice": "12.90"}} or register="INVc",
     {"record_id": "<item>", "fields": {"UPrice1": "12.90"}}: new sales prices, up to 50.

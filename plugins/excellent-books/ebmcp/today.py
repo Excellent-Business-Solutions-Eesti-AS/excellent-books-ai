@@ -10,7 +10,7 @@ from decimal import Decimal
 from functools import partial
 
 from . import (contracts_due, control, deliver_today, erp, goods_way, money_ahead, orders_to_invoice, payment_reminders, quotations,
-               records, register_fields, reports, stock_answers, stock_lasts)
+               records, register_fields, reports, stock_answers, stock_lasts, what_to_pay)
 from .comparison_texts import amount_text, say
 from .year_check import _read, _show, _valid
 
@@ -59,10 +59,10 @@ def matches(question, keywords):
     return bool(re.search(_ASKED, text)) and not re.search(_OTHER, own)
 
 
-def shared_fields(session, register, sort, fields):
+def shared_fields(session, register, sort, fields, shared=_SHARED):
     """The fields to ask for, in one order. A field that this Books does not name is asked only when the topic itself asks for it."""
     names = fields.split(",")
-    if (wide := _SHARED.get((register, sort))) and (declared := register_fields.declared(session, register, fetch=False)):
+    if (wide := shared.get((register, sort))) and (declared := register_fields.declared(session, register, fetch=False)):
         names = [n for n in wide if n in names or n in register_fields.names(declared)] + [n for n in names if n not in wide]
     return ",".join(names)
 
@@ -132,7 +132,7 @@ def _money(day, reader):
 
 
 def _bills(day, reader):
-    """No ready answer lists them. The invoices and the credit notes are those of the money ahead."""
+    """As in the money ahead: a credit note pays the invoices of its supplier. what_to_pay lists the invoices without that, and says so."""
     read = partial(_read, reader, spec={}, language=day.language, hr_gate=day.hr_gate, filters={})
     rows = read("APVc", money_ahead._SIDES["APVc"], record_cap=records.READ_CAP)
     if rows is None:            # too many for one read: those due from a year ago on
@@ -232,7 +232,7 @@ def _documents(day, reader):
 _Topic = namedtuple("_Topic", "key find answer ask areas turn")
 _TOPICS = (
     _Topic("money", _money, money_ahead.ID, "ask.enough", ("money",), 6),
-    _Topic("bills", _bills, None, "cmp.today.ask.bills", ("purchases", "money"), 5),
+    _Topic("bills", _bills, what_to_pay.ID, "cmp.today.ask.bills", ("purchases", "money"), 5),
     _Topic("deliver", _deliver, "MCP/deliver-today", "ask.deliver", ("sales", "stock"), 7),
     _Topic("invoice", _invoice, orders_to_invoice.ID, "ask.to_invoice", ("sales", "money"), 8),
     _Topic("lasts", _lasts, "MCP/stock-lasts", "ask.run_out", ("purchases", "stock"), 10),

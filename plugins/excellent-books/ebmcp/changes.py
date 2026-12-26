@@ -1113,6 +1113,27 @@ def _waiting_warnings(session, register, header, lines, record_id, current_lines
     return warnings
 
 
+def _paid_bills(session, lines):
+    """{line: supplier, the supplier's number and currency} of a supplier payment: the person approves money by more than our number."""
+    names, deadline = {}, monotonic() + 10
+    for line in lines[:30]:
+        number = str(_fields_of(line).get("VISerNr") or "").strip().lstrip("0")
+        if not number.isdecimal() or (left := deadline - monotonic()) <= 0:
+            continue
+        try:
+            found = write_outcome.checked_records(_get(session, "/VIVc", sort="SerNr", range=f"{number}:{number}",
+                                                       fields="SerNr,VECode,VEName,InvoiceNr,CurncyCode", timeout=left), "VIVc")
+        except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain):
+            raise
+        except Exception:           # a help for the reader, never a stop
+            continue
+        bill = next((r for r in found if r.get("SerNr") == number), None)
+        if bill:
+            who = " ".join(filter(None, (bill.get("VEName", "").strip()[:30], f"({bill['VECode']})" if bill.get("VECode") else "")))
+            names[str(line["line"])] = ", ".join(filter(None, (who, bill.get("InvoiceNr", "").strip(), bill.get("CurncyCode", ""))))
+    return names
+
+
 def _expense_warnings(lines: list, current_lines: dict | None) -> list:
     """Check the resulting lines the plan writes, including their unchanged fields."""
     warnings = []
@@ -2357,6 +2378,8 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
             record_id=record_id, approving=approving, current_lines=current_lines, preview=preview)
     if register in ("IPVc", "OPVc") or register == "VIVc" and not record_id:
         warnings += _waiting_warnings(session, register, header, lines, record_id, current_lines)
+    if register == "OPVc" and (names := _paid_bills(session, lines)):
+        preview["item_names"] = names
     if approving and [name.casefold() for name in header] == ["okflag"]:
         if register == "VIVc":                  # the check of a new one; two of one plan with one number are found too
             warnings += _waiting_warnings(session, register, current, (), record_id, None)
@@ -2406,6 +2429,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
 # Another register or form needs its own measured recipe first.
 MAX_RECORDS = 10
 MAX_PRICES = 50
+_NAME_ALL_SECONDS = 20              # how long a plan goes on after a record that cannot be planned
 PRICE_FIELDS = {"PLVc": "ExVatPrice", "INVc": "UPrice1"}
 _BATCH = {                          # register: (its form, how many)
     "POVc": ('{"fields": {...}, "rows": [...]}', MAX_RECORDS),
@@ -2413,18 +2437,20 @@ _BATCH = {                          # register: (its form, how many)
              'confirm an invoice', MAX_RECORDS),
     "VIVc": ('{"record_id": "<invoice>", "fields": {"OKFlag": "1"}} to confirm a purchase invoice', MAX_RECORDS),
     "SHVc": ('{"from_record": "ORVc:<number>"}', MAX_RECORDS),
+    "PUVc": ('{"from_record": "POVc:<number>"}', MAX_RECORDS),
     "PLVc": ('{"record_id": "<price list>/<item>", "fields": {"ExVatPrice": "12.90"}}', MAX_PRICES),
     "INVc": ('{"record_id": "<item>", "fields": {"UPrice1": "12.90"}}', MAX_PRICES)}
 # The same words under every record are said once for the plan.
-_SAID_ONCE = {"price_list_edit": "price_list_edits", "conversion": "conversion"}
+_SAID_ONCE = {"price_list_edit": "price_list_edits", "conversion": "conversion", "receipts_stock": "receipts_stock",
+              **dict.fromkeys(("receipt_delivery", "receipt_deliveries", "receipt_many"), "receipts_deliveries")}
 
 
 def plan_records(session, store: approval.PlanStore, register, records, *, language: str | None = None) -> dict:
     """Checks several records of one form and returns one preview for one approval. Writes nothing.
-    One record that cannot be planned refuses the whole plan."""
+    One record that cannot be planned refuses the whole plan; the answer names all such records."""
     register = next((name for name in _BATCH if name.casefold() == str(register or "").strip().casefold()), None)
     if register is None:
-        raise ChangeError("records plans several new purchase orders (POVc), deliveries (SHVc) or invoices (IVVc) from sales orders, "
+        raise ChangeError("records plans several new purchase orders (POVc), deliveries (SHVc) or invoices (IVVc) from sales orders, goods receipts (PUVc) from purchase orders, "
                           "confirmations of sales invoices (IVVc) or purchase invoices (VIVc), or price changes (PLVc, INVc). "
                           "Plan every other record on its own. "
                           "Nothing was planned.")
@@ -2434,8 +2460,8 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
                           "Nothing was planned." % (most, register, form))
     confirming = register == "VIVc" or register == "IVVc" and isinstance(records[0], dict) and "record_id" in records[0]
     one = (_draft_price if register in PRICE_FIELDS else _draft_confirmation if confirming else _draft_invoice if register == "IVVc"
-           else _draft_delivery if register == "SHVc" else _draft_order)
-    drafts, seen, names = [], {}, {}
+           else _draft_delivery if register == "SHVc" else _draft_receipt if register == "PUVc" else _draft_order)
+    drafts, seen, names, refused, started = [], {}, {}, [], monotonic()
     for number, record in enumerate(records, 1):
         try:
             draft = one(session, register, record, language)
@@ -2444,14 +2470,21 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
             # The approval counts its writes one by one. Two equal ones could not be told apart, and
             # the same record twice is a mistake of the caller.
             existing = bool(draft.payload["record_id"])
-            marks = (_stored_key(draft.payload),) if existing else draft.writes
+            marks = ((_stored_key(draft.payload),) if existing else (record["from_record"],) if register == "PUVc"   # its write has a mark of its own
+                     else draft.writes)
             if twin := next((seen[m] for m in marks if m in seen), None):
                 raise ChangeError("It is the same%s as record %d." % (" record" if existing else "", twin))
         except ChangeError as exc:
-            why = str(exc) if "othing was planned" in str(exc) else "%s Nothing was planned." % exc
-            raise type(exc)("Record %d of %d: %s" % (number, len(records), why)) from exc
+            # Every record that cannot be planned is named at once: the next plan is then right.
+            refused.append((exc, "Record %d of %d: %s" % (number, len(records), str(exc).replace("Nothing was planned.", "").strip())))
+            if len(refused) == MAX_RECORDS or monotonic() - started > _NAME_ALL_SECONDS:
+                break
+            continue
         seen.update(dict.fromkeys(marks, number))
         drafts.append(draft)
+    if refused:
+        first = refused[0][0]
+        raise type(first)(" ".join([*(said for _, said in refused), "Nothing was planned."])) from first
     if register == "SHVc":
         from . import conversions
         conversions.add_quantities(session, drafts)
@@ -2571,6 +2604,16 @@ def _draft_delivery(session, register, record, language) -> Draft | dict:
     return draft
 
 
+def _draft_receipt(session, register, record, language) -> Draft | dict:
+    from . import receipts
+
+    if (not isinstance(record, dict) or record.keys() != {"from_record"}
+            or not re.fullmatch("POVc:[1-9][0-9]*", str(record["from_record"]))):
+        raise ChangeError("Give only from_record, as POVc:<number>: each one is a goods receipt from a purchase order. For a part "
+                          "of an order use plan_goods_receipt.")
+    return receipts.draft(session, record["from_record"].partition(":")[2], language)
+
+
 def _draft_confirmation(session, register, record, language) -> Draft | dict:
     """An ordinary approval of one sales or purchase invoice, and nothing else."""
     kind = "sales" if register == "IVVc" else "purchase"
@@ -2640,6 +2683,8 @@ def _batch_title(register, drafts, confirming=False) -> dict:
         return message("confirm_title" if register == "IVVc" else "bills_confirm_title", invoices=count)
     if register == "SHVc":
         return message("deliveries_title", deliveries=count)
+    if register == "PUVc":
+        return message("receipts_title", receipts=count)
     if register == "INVc":
         return message("item_prices_title", items=count)
     if register == "IVVc":
@@ -3274,7 +3319,7 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
     The first that is refused, uncertain or cannot be sent stops the rest. A record that somebody changed after
     the preview is not written, and the others go on. So they do after an invoice that Books refused to confirm,
     when it is read back as it was: confirmations do not depend on each other. Each record ends in one bucket."""
-    from . import conversions
+    from . import conversions, receipts
 
     register, records = plan.payload["register"], plan.payload["records"]
     writes, at = approved.envelope.writes, 0
@@ -3299,6 +3344,8 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
                 try:
                     if still_allowed is not None and not still_allowed():
                         result = {"status": write_outcome.NOT_ATTEMPTED, "note": NO_LONGER_ALLOWED}
+                    elif register == "PUVc":
+                        result = receipts.execute_draft(session, approved, single)
                     elif payload.get("from_record"):
                         result = conversions.execute(session, approved, single)
                     else:
@@ -3363,6 +3410,8 @@ INVOICES_NEXT = ("When the reason is solved, plan only the orders that have no n
                  "order in created again: Books could make a second invoice.")
 DELIVERIES_NEXT = ("When the reason is solved, plan only the orders that have no new delivery in Excellent Books. Never plan an "
                    "order in created again: Books could make a second delivery.")
+RECEIPTS_NEXT = ("When the reason is solved, plan only the orders that have no new goods receipt in Excellent Books. The goods of "
+                 "an order in created are on its new receipt already.")
 NOT_CONFIRMED = "Books did not confirm this invoice. It was read back afterwards and nothing in it changed."
 CONFIRM_UNPROVEN = ("It is not proven that Books refused this invoice. It was not confirmed when it was read back, but that can change. "
                     "Check it in Excellent Books before anything is planned again.")
@@ -3387,7 +3436,7 @@ def records_next(outcome) -> str:
         return PRICES_NEXT
     if "updated" in outcome:
         return CONFIRM_NEXT
-    return {"IVVc": INVOICES_NEXT, "SHVc": DELIVERIES_NEXT}.get(register, RECORDS_NEXT)
+    return {"IVVc": INVOICES_NEXT, "SHVc": DELIVERIES_NEXT, "PUVc": RECEIPTS_NEXT}.get(register, RECORDS_NEXT)
 
 
 def _record_entry(number: int, payload: dict) -> dict:

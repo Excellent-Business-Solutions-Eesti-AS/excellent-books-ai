@@ -94,6 +94,11 @@ class _MyStandardUnavailableNotSent(MyStandardUnavailable, NotSent):
     """The bearer could not be obtained before sending the requested operation."""
 
 
+def _linked_receipt(kind, form) -> bool:
+    """A receipt for a purchase order, alone or one of several, is never sent twice: it could exceed the balance just checked."""
+    return kind in ("goods_receipt", "records") and "set_row_field.0.OrdRow=" in form
+
+
 class UnapprovedWrite(NotSent):
     """Refused before any HTTP: no matching, live approval covers this write."""
 
@@ -1286,9 +1291,7 @@ class Session:
                             if protected and attempt == 1:
                                 raise _CompanyAccessWriteRefused(self.cfg.company) from None
                             raise CompanyAccessError(self.cfg.company) from None
-                    # A second linked receipt could exceed the balance we just checked.
-                    linked_receipt = (protected and approved.envelope.kind == "goods_receipt"
-                                      and "set_row_field.0.OrdRow=" in form)
+                    linked_receipt = protected and _linked_receipt(approved.envelope.kind, form)
                     if (exc.code in (401, 403) and attempt == 1 and not self._in_login
                             and not upload and not conversion and not linked_receipt
                             and not self._read_refused(method, web, request_timeout)):

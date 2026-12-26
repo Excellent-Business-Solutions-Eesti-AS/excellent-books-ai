@@ -109,6 +109,7 @@ _COMMON = {
 _OVERRIDES = {
     ("orvc", "quotenr"): ("Quotation number", "Pakkumise number"),
     ("shvc", "ship"): ("Quantity delivered", "Lähetatud kogus"),
+    ("opvc", "item_name"): ("Supplier and invoice", "Tarnija ja arve"),
     ("actvc", "okflag"): ("Done", "Tehtud"),
     ("actvc", "transdate"): ("Activity date", "Tegevuse kuupäev"),
     ("actvc", "cucode"): ("Contact code", "Kontakti kood"),
@@ -993,6 +994,18 @@ _MESSAGES = {
     "deliveries_title": (
         "{deliveries} unconfirmed deliveries will be made from sales orders.",
         "Müügitellimustest koostatakse {deliveries} kinnitamata lähetust."),
+    "receipts_title": (
+        "{receipts} unconfirmed goods receipts will be made from purchase orders.",
+        "Ostutellimustest koostatakse {receipts} kinnitamata laosissetulekut."),
+    "receipts_stock": (
+        "The stock does not change yet. The goods go into stock when a person confirms each receipt in Excellent Books.",
+        "Laoseis veel ei muutu. Kaup läheb lattu siis, kui laosissetulek Excellent Booksis kinnitatakse."),
+    "receipts_deliveries": (
+        "When these receipts are confirmed, the quantities on unconfirmed deliveries can change, also for other items.",
+        "Nende laosissetulekute kinnitamine võib muuta koguseid kinnitamata lähetustel, ka teistel artiklitel."),
+    "receipt_waiting": (
+        "Part of this purchase order is already on a receipt that nobody has confirmed: {codes}.",
+        "Osa sellest ostutellimusest on juba laosissetulekul, mida keegi ei ole kinnitanud: {codes}."),
     "confirm_title": (
         "{invoices} sales invoices will be confirmed (OK).",
         "Kinnitatakse {invoices} müügiarvet."),

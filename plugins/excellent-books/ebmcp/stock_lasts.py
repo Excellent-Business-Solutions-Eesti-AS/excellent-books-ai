@@ -13,7 +13,7 @@ from . import control, deliver_today, erp, goods_way, records, reports, stock_an
 from .comparison_texts import decimal_sign, say
 from .ledger_check import _value
 from .quotations import _days
-from .year_check import _read, _show, _valid
+from .year_check import _read, _show, _valid, time_limit
 
 _SALES = ("SHVc", "IVVc", "IVCashVc", "RetVc")      # a return and a credit note bring goods back: they reduce the pace
 _NUMBERS = dict(days=30, period=90)
@@ -21,6 +21,7 @@ _CODES = ("item", "supplier", "warehouse")
 _LONGEST = 731
 _PART = timedelta(days=30)      # one read of the history covers so many days and the day before them
 _RESERVE = 60                   # of 120 seconds, and half of a shorter time: the history of a busy company gets the first half
+_ITEM_SECONDS = 20               # one item by its own index
 _WEEK = 7                       # a new item: one good first day is not the pace of every day
 _FEW = 3                        # days with sales: fewer prove little
 _CHECKED = 200                  # items to look at one by one, the soonest first
@@ -125,10 +126,15 @@ def _oldest(reader, code, language, hr_gate):
         raise
     except (OSError, erp.HTTPException, erp.ErpError):
         return ""
-    return next((r.get("TransDate", "") for r in rows or [] if r.get("StockAffectf") == "1"), "")
+    return _first_moved(rows or [])
 
 
-def run(reader, spec, language, hr_gate, today):
+def _first_moved(rows):
+    return next((r.get("TransDate", "") for r in rows if r.get("StockAffectf") == "1"), "")
+
+
+def run(reader, spec, language, hr_gate, today, history=None):
+    """history: every line of the item history of the one item, the oldest first, when the caller has read them."""
     text = partial(_text, language)
     ahead, period = (_days(spec.get(k, v)) for k, v in _NUMBERS.items())
     item, supplier, warehouse = (str(spec.get(k, "")).strip() for k in _CODES)
@@ -159,7 +165,11 @@ def run(reader, spec, language, hr_gate, today):
             return title, [], [text("no_items", supplier=supplier)]
 
     reserve = _RESERVE * min(1, reader.remaining() / 120)
-    sold, sale_days, covered = _sold(read, reader, start, today, item, warehouse, reserve)
+    if history is None:
+        sold, sale_days, covered = _sold(read, reader, start, today, item, warehouse, reserve)
+    else:
+        sold, sale_days, covered = Counter(), defaultdict(set), start
+        count_sales([r for r in history if start.isoformat() <= r.get("TransDate", "") <= today.isoformat()], sold, sale_days, item, warehouse)
     if covered is None:
         return failed()
     unread.clear()              # an older part of the history that did not fit has its own sentence
@@ -223,7 +233,7 @@ def run(reader, spec, language, hr_gate, today):
         if reader.remaining() <= reserve / 4:
             skipped += 1
             reader.cut = True
-        elif not (oldest := _oldest(reader, code, language, hr_gate)):
+        elif not (oldest := _oldest(reader, code, language, hr_gate) if history is None else _first_moved(history)):
             skipped += 1
             reader.cut = True
         elif oldest >= covered.isoformat():
@@ -328,28 +338,43 @@ def _calls(ready, warehouse, language):
     return dict(why=why, calls=[dict(register="POVc", **({"records": first} if len(first) > 1 else first[0]), language=language)])
 
 
+def count_sales(rows, sold, days, item, warehouse=""):
+    """Add the lines of the item history that are sales out of stock to sold {item: quantity} and days {item: its days with sales}."""
+    for r in rows:
+        code, day = r.get("ArtCode", "").upper(), r.get("TransDate", "")
+        if (r.get("FileName") in _SALES and r.get("StockAffectf") == "1" and r.get("Invalid") != "1" and r.get("ItemType") == "1"
+                and _valid(day) and (not item or code == item.upper())
+                and (not warehouse or r.get("Location", "").casefold() == warehouse.casefold())):
+            sold[code] -= _value(r, "Qty")
+            if _value(r, "Qty") < 0:
+                days[code].add(day)
+
+
 def _sold(read, reader, start, today, item, warehouse, reserve):
     """{item: quantity that left by sales}, {item: its days with sales} and the first day that was read. The newest days come
     first: a busy company gets a shorter period, never a wrong pace."""
+    from . import comparisons as cmp
+
     sold, days, covered, end, spent = Counter(), defaultdict(set), None, today, 0
+    fields = "TransDate ArtCode Location FileName Qty StockAffectf Invalid ItemType"
+
+    # One item goes by the item: a company can have 275,000 of them. With more lines than one page holds it goes by date, as for all.
+    if item and not cmp._ODD_CODE.search(item):
+        with time_limit(reader, _ITEM_SECONDS):             # the reads by date must have their time after it
+            rows = read("history", "ItemHistVc", "ArtCode TransDate" + fields.removeprefix("TransDate ArtCode"), f"{item}:{item}",
+                        filters={**_MOVED, "filter.TransDate": f"{start.isoformat()}:{today.isoformat()}"})
+        if rows is not None:
+            count_sales(rows, sold, days, item, warehouse)
+            return sold, days, start
     while end >= start:
         begin = max(start, end - _PART)
         left = reader.remaining()
         if covered and left - spent < reserve:         # the next part takes about as long as the last one
             break
-        fields = "TransDate ArtCode Location FileName Qty StockAffectf Invalid ItemType"
-        # One item is read by date too: a read by item takes its whole life, and one code can fill more than a page.
         rows = read("history", "ItemHistVc", fields, f"{begin.isoformat()}:{end.isoformat()}", filters=_MOVED)
         if rows is None:
             break
-        for r in rows:
-            code, day = r.get("ArtCode", "").upper(), r.get("TransDate", "")
-            if (r.get("FileName") in _SALES and r.get("StockAffectf") == "1" and r.get("Invalid") != "1" and r.get("ItemType") == "1"
-                    and _valid(day) and (not item or code == item.upper())
-                    and (not warehouse or r.get("Location", "").casefold() == warehouse.casefold())):
-                sold[code] -= _value(r, "Qty")
-                if _value(r, "Qty") < 0:
-                    days[code].add(day)
+        count_sales(rows, sold, days, item, warehouse)
         covered, end, spent = begin, begin - timedelta(days=1), left - reader.remaining()
     return sold, days, covered
 
@@ -399,7 +424,8 @@ def _suppliers(read, choices, listed, warehouse, unread):
 
     fields = "ItemCode VECode " + _PURCHASE_ITEM
     before, cut = len(unread), False
-    found = read("purchase_items", "PIVc", fields, filters=_DEFAULT, record_cap=records.READ_CAP)
+    single = len(listed) == 1 and not cmp._ODD_CODE.search(listed[0])       # one item: straight to its own rows
+    found = None if single else read("purchase_items", "PIVc", fields, filters=_DEFAULT, record_cap=records.READ_CAP)
     if found is None:
         del unread[before:]         # too many for one read, or it failed: then the next read fails too and is named
         found, cut = [], len(listed) > _CHECKED

@@ -477,12 +477,14 @@ PEOPLE_REPORTS = frozenset({
     "TC/inspect-hansa-log", "SY/user-activities", "SY/mail-list", "Courses/participant-list",
     "Timekeeper/hours-worked-analysis", "MCP/serial-number",      # who bought this machine: often a private person
     "MCP/money-ahead",      # the biggest payer and payee of each week by name
+    "MCP/what-to-pay",      # the suppliers by name
     "MCP/payment-habits",   # who pays late, by name
     "MCP/payment-reminders",        # who owes, with the e-mail address
     "MCP/vat-check",        # the customer or supplier of a document, by name
     "MCP/orders-to-invoice",        # the customer of each order, by name
     "MCP/today",            # who owes, who waits, by name
     "MCP/month-close",      # the customer of an invoice, an order or a contract, by name
+    "MCP/profit-change",    # the customers whose gross profit changed most, by name
 })
 # A filled one of these in any row or document of any other result names a person. Register rows
 # only in practice: a report's columns are labels in the API user's language, so reports are

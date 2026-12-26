@@ -11,10 +11,10 @@ NAMES = {"en": "English", "et": "Eesti", "fi": "Suomi", "lv": "Latviešu", "lt":
 # Group -> its questions. The ready answer that must come first in find_report, or None for a record or product help.
 GROUPS = {
     "month": {"today": "today", "month": "month-overview", "sales": "sales-by-month", "sales_customers": "sales-by-month",
-              "profit": "gross-profit-by-month", "suppliers": "purchases-by-month"},
+              "profit": "gross-profit-by-month", "profit_change": "profit-change", "suppliers": "purchases-by-month"},
     "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
-    "stock": {"deliver": "deliver-today", "to_invoice": "orders-to-invoice", "order": "order-status", "late": "order-status", "free": "item-stock",
+    "stock": {"deliver": "deliver-today", "to_invoice": "orders-to-invoice", "order": "order-status", "late": "order-status", "free": "item-stock", "item": "item-overview",
               "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
               "documents": "unconfirmed-stock-documents", "confirm": "confirm-check", "twice": "stock-twice",
               "settings": "stock-settings", "counters": "order-counters",
@@ -22,7 +22,7 @@ GROUPS = {
               "below_cost": "prices-below-cost"},
     "purchases": {"arrive": "goods-on-the-way", "arrive_order": "goods-on-the-way",
                   "bills": "purchase-invoices-to-confirm",
-                  "pay": None, "einvoices": "e-invoices-not-entered",
+                  "pay": "what-to-pay", "einvoices": "e-invoices-not-entered",
                   "payments": "invoices-on-unconfirmed-payments", "enough": "money-ahead",
                   "dearer": "purchase-price-rises",
                   "new_prices": "new-sales-prices"},
@@ -52,6 +52,7 @@ TEXTS = {
         "Which customers bought less than last year?", "Millised kliendid ostsid vähem kui eelmisel aastal?"),
     "ask.profit": (
         "What is our gross profit this year by item group?", "Milline on meie selle aasta müügikate artikliklasside kaupa?"),
+    "ask.profit_change": ("Why is the profit smaller than last year?", "Miks on kasum väiksem kui eelmisel aastal?"),
     "ask.suppliers": (
         "How much did we buy from each supplier this year?", "Kui palju me sel aastal igalt tarnijalt ostsime?"),
     "ask.group.customers": ("Customers and sales", "Kliendid ja müük"),
@@ -74,6 +75,7 @@ TEXTS = {
     "ask.order": ("Where is sales order 301 stuck?", "Kus on müügitellimus 301 kinni?"),
     "ask.late": ("Which sales orders are late?", "Millised müügitellimused on hiljaks jäänud?"),
     "ask.free": ("How many of item 2007 are free to sell?", "Kui palju artiklit 2007 saab veel müüa?"),
+    "ask.item": ("Tell me everything about item 2007.", "Räägi mulle kõik artikli 2007 kohta."),
     "ask.buy": ("What must we buy for the open sales orders?", "Mida peame avatud müügitellimuste jaoks juurde ostma?"),
     "ask.run_out": (
         "Which items run out in the next weeks, and how much do I order?",

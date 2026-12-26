@@ -10,6 +10,10 @@ from .comparison_texts import TEXTS, plural, say
 
 HISTORY_ROWS = records.READ_CAP
 HISTORY_MONTHS = 24
+HISTORY = "ArtCode SerNr Location FileName TransNr TransDate Qty StockAffectf Invalid"
+OPEN = {"ORVc": ("OSFlag SerNr Closed OKFlag Location PlanShip OrdDate Reserved", "ArtCode Quant Shipd2 Shipd1 Location"),
+        "POVc": ("OSFlag SerNr Closed OKFlag Location PlanShip TransDate", "ArtCode Quant Shipd2 PlanShipRow")}
+CARD, STATUS, SETTINGS = "Code Name ItemType Terminated Unittext Unittext2 SerNrf", "Code Location Instock Instock2 Variety", "MainStock BKSHUpdOnPU"
 _DOCS = {
     "SHVc": ("deliveries", "Ship", "ShipDate Location Invalid OrderNr"),
     "PUVc": ("goods_receipts", "Quant", "TransDate Location Invalid"),
@@ -103,7 +107,7 @@ def _filtered(reader, reg, names, code, today):
     key = names[0]
     params = dict(fields=",".join(names), timeout=records.TIMEOUT, limit=records.READ_CAP + 1)
     if code and not (":" in code or "%" in code):
-        params.update(sort=key, range=code)
+        params.update(sort=key, range=f"{code}:{code}")
     if reg == "ItemHistVc":
         params["limit"] = HISTORY_ROWS + 1
     rows = []
@@ -307,8 +311,7 @@ def _item(read, card, status, settings, spec, text, missing, window):
             deliveries.append(text("delivery", n=number, date=date, q=quantity))
         else:
             zeros.append(text("zero", n=number))
-    open_sales = read("ORVc", "OSFlag SerNr Closed OKFlag Location PlanShip OrdDate Reserved",
-                      "ArtCode Quant Shipd2 Shipd1 Location")
+    open_sales = read("ORVc", *OPEN["ORVc"])
     for row in read("StockReservVc", "ArtCode SerNr Donef FromLocation Quant QuantDone"):
         wh = row.get("FromLocation") or main
         if row.get("ArtCode", "").casefold() != code.casefold() or row.get("Donef") == "1":
@@ -320,7 +323,7 @@ def _item(read, card, status, settings, spec, text, missing, window):
             reserved[wh] += q
             extra[wh] += q
             reservations.append(text("reservation", n=row.get("SerNr", ""), wh=wh, q=q))
-    open_purchases = read("POVc", "OSFlag SerNr Closed OKFlag Location PlanShip TransDate", "ArtCode Quant Shipd2 PlanShipRow")
+    open_purchases = read("POVc", *OPEN["POVc"])
     for reg, target, docs in (("ORVc", sales, open_sales), ("POVc", purchases, open_purchases)):
         sale = reg == "ORVc"
         for doc in docs:
@@ -361,7 +364,7 @@ def _item(read, card, status, settings, spec, text, missing, window):
             detail = (text("transfer", wh=wh, to=to, q=q) if reg == "StockMovVc" else
                       _change(text, q, 0) if reg in ("PUVc", "RetVc") else _change(text, 0, q))
             receipts.append(f"{_kind(text, reg)} {number} ({detail})")
-    history = read("ItemHistVc", "ArtCode SerNr Location FileName TransNr TransDate Qty StockAffectf Invalid", key=code)
+    history = read("ItemHistVc", HISTORY, key=code)
     movements, summaries = _history(history, warehouse, stock, missing, window, text, odd)
     if card.get("SerNrf") in ("1", "2"):
         numbers = [f"{r.get('Serial', '')} ({r.get('Location', '')}, {_number(_quantity(r, 'Quant'))})"
@@ -448,6 +451,8 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
     def read(reg, fields, lines="", *, key=""):
         head, matrix = fields.split(), lines.split()
         names = head + matrix
+        if item and reader.brief and (reg == "SerBalVc" or reg in _DOCS and reg != "SHVc"):
+            return []           # inside another answer: only what the figures of the warehouses need
         try:
             if reader.remaining() > 0 and not (hr_gate(register=reg) or records._read_refusal(reg, head[0], names)
                                                or comparisons._listing(reader.session, reg, names)):
@@ -479,7 +484,7 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
         return comparisons._incomplete("INVc" if item else "MainStockBlock", 0, None, language, slow=True)
     stocked = False
     if item:
-        cards = read("INVc", "Code Name ItemType Terminated Unittext Unittext2 SerNrf", key=spec["item"].strip())
+        cards = read("INVc", CARD, key=spec["item"].strip())
         if not cards:
             if missing:
                 return dict(error="comparison_incomplete", why=missing["INVc"])
@@ -487,11 +492,11 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
         card = cards[0]
         stocked = card.get("ItemType") == "1"
         if stocked:
-            status = read("ItemStatusVc", "Code Location Instock Instock2 Variety", key=card["Code"])
+            status = read("ItemStatusVc", STATUS, key=card["Code"])
         else:
             rows, notes = [], [text("nonstock", code=card["Code"], kind=text(card.get("ItemType", "0")))]
     if stocked or not item:
-        settings = (read("MainStockBlock", "MainStock BKSHUpdOnPU" if item else "MainStock") or [{}])[0]
+        settings = (read("MainStockBlock", SETTINGS if item else "MainStock") or [{}])[0]
         if item:
             rows, notes = _item(read, card, status, settings, spec, text, missing, window)
         else:

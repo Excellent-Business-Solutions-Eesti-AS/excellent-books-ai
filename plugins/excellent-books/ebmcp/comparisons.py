@@ -26,6 +26,9 @@ from . import today
 from . import fixed_assets
 from . import month_close
 from . import bills_to_confirm
+from . import profit_change
+from . import item_overview
+from . import what_to_pay
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -57,6 +60,9 @@ _CLOSE[today.ID] = today
 _CLOSE[month_close.ID] = month_close
 _CLOSE[fixed_assets.ID] = fixed_assets
 _CLOSE[bills_to_confirm.ID] = bills_to_confirm
+_CLOSE[profit_change.ID] = profit_change
+_CLOSE[item_overview.ID] = item_overview
+_CLOSE[what_to_pay.ID] = what_to_pay
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -273,12 +279,43 @@ _HOW_TO = re.compile(
     r"\bkuidas\b.*\b(?:teha|teen|teeme|luua|loon|sisestada|sisestan|lisada|lisan|koostada|koostan|muuta|muudan|kustutada|kinnitada)\b")
 
 
+# The words of our own instructions and of the find_report description: an AI that read them asks with them. Longest first.
+_OWN_WORDS = sorted(((words, rid) for rid, several in {
+    MONTH: "how a month went for the owner; month results",
+    month_close.ID: "whether a month can be closed",
+    what_to_pay.ID: "what to pay; what to pay suppliers; what to pay to suppliers; which bills to pay; supplier payment proposal; one payment draft ready to plan",
+    payment_reminders.ID: "whom to remind about unpaid invoices; late payers, reminders; reminders",
+    payment_habits.ID: "late payers",
+    item_overview.ID: "item in full; everything about one item",
+    INVOICE_CHANGE: "why an invoice cannot be changed or un-confirmed; can't confirm/change",
+    EINVOICES: "e-invoices to enter",
+    serial_numbers.EXPIRING: "serials, expiry; expiry",
+    serial_numbers.ID: "serials",
+    quotations.FOLLOW: "quotations",
+}.items() for words in several.split("; ")), key=lambda one: -len(one[0]))
+
+
+# What the person saved or did already, and how something is done, is another question.
+_NOT_OWN = r"\b(where (can|do|does|is|are)|how (do|can|to)|saved|yesterday|last (week|month|year))\b"
+
+
+def own_words(question, keywords):
+    """The answer that our own texts describe with these words. Up to two words must be the whole question: "reminders" stands in many."""
+    text = " ".join((question or keywords or "").casefold().replace("’", "'").split()).strip(" .?!")
+    return next((rid for words, rid in _OWN_WORDS
+                 if text == words or len(words.split()) > 2 and not re.search(_NOT_OWN, text) and re.search(rf"(?<!\w){re.escape(words)}(?! attention)(?!\w)", text)), None)
+
+
 def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
+    if rid == own_words(question, keywords):
+        return True
     if rid != today.ID and question and today.matches(question, ""):
         return False            # the AI's keywords name one topic, the person asked for all of them
     if rid != month_close.ID and question and month_close.matches(question, ""):
         return False            # the same: the check before closing a month names the VAT, the ledgers and the late entries
+    if rid != item_overview.ID and question and item_overview.matches(question, ""):
+        return False            # the same: everything about one item names its stock, orders and prices
     if rid in (purchase_rises.ID, GROSS_PROFIT, PRICES) and new_sales_prices.matches(question, keywords):
         return False            # "new prices with a margin of 30 %" asks for prices
     if rid in _CLOSE:
@@ -517,12 +554,13 @@ class _Reader(records._PageReads):
     # For an answer made of several ready answers (today.py): the replies that its parts share, no extras that take long,
     # and what a part says about itself: a read without the right, what it could not read, what it cut.
     # unsure: all was read, but this was not compared (a sentence in the person's language). Only the month close check looks at it.
-    kept, brief, denied, unread, cut, unsure = None, False, False, (), False, ""
+    # shared: the fields of the reads that the parts have in common, when they are not those of today.py.
+    kept, shared, brief, denied, unread, cut, unsure = None, today._SHARED, False, False, (), False, ""
 
     def _same(self, path, params):
         """The name of a reply that the parts share. A part asks for the fields of all of them, so one read is enough."""
         if self.kept is not None and "fields" in params:
-            params["fields"] = today.shared_fields(self.session, path[1:], params.get("sort", ""), params["fields"])
+            params["fields"] = today.shared_fields(self.session, path[1:], params.get("sort", ""), params["fields"], self.shared)
         return (path, *sorted((k, str(v)) for k, v in params.items() if k != "timeout"))
 
     def holds(self, path, **params):
@@ -1062,12 +1100,25 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                     deliveries = dict(calls=[], why="The ready deliveries are left out, because this table does not show every order. For them run "
                                                     "this answer again without a filter, or with customer for one customer.")
                 answer["next"] = deliveries
+            if (arrived := getattr(reader, "order_receipts", None)) and not full_table:
+                call, = arrived["calls"]
+                numbers = {r["from_record"].partition(":")[2] for r in call.get("records", ())} or {call["purchase_order"]}
+                if where or group_by or numbers & {row[header[0]] for row in rows[len(answer["rows"]):]}:
+                    arrived = dict(calls=[], why="The ready goods receipts are left out, because this table does not show every order. For them run "
+                                                 "this answer again without a filter, or with supplier for one supplier.")
+                answer["next"] = arrived
             if (bills := getattr(reader, "confirmations", None)) and not full_table:
                 shown = {row[header[0]] for row in rows[:len(answer["rows"])]}
                 if where or group_by or not all(record["record_id"] in shown for call in bills["calls"] for record in call.get("records", [call])):
                     bills = dict(calls=[], why="The ready confirmation is left out, because this table does not show every invoice. For it run "
                                                "this answer again without a filter, or with supplier for one supplier.")
                 answer["next"] = bills
+            if (payment := getattr(reader, "payment_draft", None)) and not full_table:
+                shown = {row[header[0]] for row in rows[:len(answer["rows"])]}
+                if where or group_by or not all(line["VISerNr"] in shown for call in payment["calls"] for line in call["rows"]):
+                    payment = dict(calls=[], why="The ready payment is left out, because this table does not show every invoice. For it run this answer "
+                                                 "again without a filter, or with an earlier until, or with supplier for one supplier.")
+                answer["next"] = payment
             if (changes := getattr(reader, "price_changes", None)) and not full_table:
                 if where or group_by or answer["truncated"]:        # no change of a price that is not shown
                     items = ", ".join(dict.fromkeys(str(row[header[0]]) for row in rows if row[header[9]] != ""))

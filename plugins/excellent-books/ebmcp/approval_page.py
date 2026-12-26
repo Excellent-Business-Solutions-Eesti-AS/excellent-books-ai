@@ -1533,11 +1533,15 @@ def _bill_lines(head, rows, register, language, item_names, between):
 
 
 def _row_lines(rows, register, language, item_names):
-    """One line for each row of a sales invoice or delivery: "- 2 × 10.00 = 20.00: code, name". The name last: Books' own text."""
+    """One line for each row of a sales invoice, delivery or goods receipt: "- 2 × 10.00 = 20.00: code, name". The name last:
+    Books' own text."""
     for row in rows:
         value = {k: _chat_preview_value(register, k, v, language) for k, v in row.items()}
-        amounts = value.get("Quant", "") + (f" × {value['Price']}" if "Price" in value else "") + (
+        price = value.get("Price", value.get("UPrice"))
+        amounts = value.get("Quant", "") + (f" × {price}" if price is not None else "") + (
             f" − {value['vRebate']} %" if "vRebate" in value else "") + (f" = {value['Sum']}" if "Sum" in value else "")
+        if so_far := [f"{_chat_value(preview_texts.label(register, k, language))} {value[k]}" for k in ("ordered", "received") if k in value]:
+            amounts += f" ({', '.join(so_far)})"
         names = [value[k] for k in ("ArtCode", "Spec") if k in value and (item_names or k == "ArtCode" or "ArtCode" not in value)]
         yield "- " + ": ".join(filter(None, (amounts, ", ".join(names))))
 
@@ -1577,7 +1581,7 @@ def _chat_records(envelope, data, register, language, *, for_approval, item_name
     if prices:
         parts += _price_lines(data["records"], register, language, copy)
     confirming = envelope.needs_ack
-    short = confirming or register == "SHVc"
+    short = confirming or register in ("SHVc", "PUVc")
     if short:
         lines = _short_lines(envelope, data, register, language, copy, for_approval=for_approval, item_names=item_names)
         if lines is None:

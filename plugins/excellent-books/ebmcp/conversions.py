@@ -254,6 +254,8 @@ def draft(session, register, from_record, language):
     if (source, register) == ("QTVc", "IVVc"):
         raise changes.ChangeError("Books can make duplicate invoices from a quotation. Make the order "
                                   "from the quotation, then the invoice from the order.")
+    if (source, register) == ("POVc", "PUVc"):
+        raise changes.ChangeError("For one purchase order use plan_goods_receipt with purchase_order. records plans the receipts of 2 to 10 orders.")
     if (source, register) not in erp.CONVERSIONS or not _NUMBER.fullmatch(number):
         raise changes.ChangeError("Give QTVc:<number> for an ORVc order or ORVc:<number> for "
                                   "a SHVc delivery or IVVc invoice, or IVVc:<number> for a credit note in IVVc.")

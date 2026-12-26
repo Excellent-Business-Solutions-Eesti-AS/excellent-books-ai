@@ -9,21 +9,24 @@ from datetime import timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import deliver_today, order_status, reports, stock_answers
+from . import deliver_today, order_status, receipts, reports, stock_answers
 from .comparison_texts import decimal_sign, say
 from .ledger_check import _value
 from .quotations import _days
 from .year_check import _read, _show, _valid
 
 # OrdNr is in the header and can be on a row: a filled one on the row counts.
-_HEAD = "OSFlag SerNr OKFlag VECode Addr0 TransDate PlanShip PlanShipDate Location OrdNr"
-_ROWS = "stp ArtCode Quant Shipd1 Shipd2 PlanShipRow OrderType OrdNr"
+_HEAD = "OSFlag SerNr OKFlag VECode Addr0 TransDate PlanShip PlanShipDate Location OrdNr CurncyCode InclVAT"
+_ROWS = "stp ArtCode Quant Shipd1 Shipd2 PlanShipRow OrderType OrdNr VEQuant PriceFactor PIFactor"
 _STATES = ("late", "soon", "confirm", "later", "none")
 _CODES = ("item", "supplier", "order")
 _NAMED = 5
 _WAITERS = 3        # so many sales orders in one cell
+_READY = 10         # receipts in one call (changes.MAX_RECORDS)
 
-_LATE = r"\b(late|overdue|delayed|behind schedule|missed)\b|\b(not|never|hasn't|haven't|didn't) (yet )?(arrived?|come|been delivered)\b"
+_LATE = r"\b(late|overdue|delayed|behind schedule|missed)\b|\b(not|never|hasn't|haven't|didn't) (yet )?(been )?(arrived?|come|delivered|received)\b"
+_TAKE_IN = (r"^(?!.*\b(purchase orders?|ostutellimus\w*) (no\.? ?|nr\.? ?)?\d)(?=.*\b(receiv(e|ing)|take in|(make|create|prepare|enter|do) (the |a |an )?goods receipts?)\b)(?=.*\b(purchase orders?|suppliers?|vendors?|arrived)\b)|"
+            r"^(?!.*\b(purchase orders?|ostutellimus\w*) (no\.? ?|nr\.? ?)?\d)(?=.*\b(vastu (võt\w*|võe\w*)|laosissetulek\w*|(lattu|arvele) (võt\w*|võe\w*)|(võt\w*|võe\w*) .*\b(vastu|lattu|arvele))\b)(?=.*\b(ostutellimus\w*|tarnija\w*|saabu\w*|kohal)\b)")
 _GO = (rf"^(?=.*\b(purchase orders?|suppliers?|vendors?)\b)(?=.*({_LATE}|\b(arriv(e|es|ing|als?)|coming|expected|on the way|due (this|next|today|tomorrow))\b))|"
        r"\b(goods|items?|parts|stock|deliver(y|ies)|what)\b.*\b(arriv(e|es|ing|als?)|coming in|comes in|on the way|on its way)\b|"
        r"\b(arriving|arrivals?|on the way|incoming)\b.*\b(goods|items?|stock|deliver(y|ies)|this week|next week|today|tomorrow)\b|"
@@ -35,12 +38,12 @@ _GO = (rf"^(?=.*\b(purchase orders?|suppliers?|vendors?)\b)(?=.*({_LATE}|\b(arri
        r"^(?=.*\bmillal\b)(?=.*\b(tuleb|tulevad|jõua(b|vad)|on kohal)\b)(?=.*\b(kaup|kauba|kaubad|artik\w+|ostutellimus\w*)\b)|"
        r"\b(kaup|kaubad|tarned?)\b.*\b(hilin\w*|hiljaks|teel)\b|\bhilinenud (kaup|kaubad|tarne\w*)\b|"
        r"\bkes\b.*\b(ootab|ootavad)\b.*\b(kaup\w*|kauba\w*|artik\w+|ostutellimus\w*)\b|"
-       r"\btellimus\w* (ootab|ootavad)\b.*\b(kaup\w*|kauba\w*|artik\w+)\b")
+       r"\btellimus\w* (ootab|ootavad)\b.*\b(kaup\w*|kauba\w*|artik\w+)\b|" + _TAKE_IN)
 _OTHER = (r"\b(e-?invoices?|invoices?|bills?|pay|paid|payments?|e-?mails?|quotations?|quotes?|buy|bought|purchased?(?! orders?)|outstanding|"
           r"how (do|to|can|should)|unconfirmed|not confirmed|confirm|why|returns?|sold|sell|prices?|value|vat|contracts?|"
-          r"invoiced|receive|can (we |i |be )?(deliver|ship|send|go))\b|"
+          r"invoiced|did (we|i|they)|last (week|month|year)|can (we |i |be )?(deliver|ship|send|go))\b|"
           r"\b(kuidas|miks|osta\w*|kinnita\w*|müü[abdnt]\w*|tasu\w*|makse?\w*|laeku\w*|hind|hinna\w*|väärtus|lepingu\w*|e-kir\w*|"
-          r"saa(n|me|b|vad)? (välja|teele|lähetada))\b|\b(saab|saavad|läheb|lähevad)\b[^,?]*\botsa\b|arve|pakkumi|tagasta|vastu (võt|võe)")
+          r"saa(n|me|b|vad)? (välja|teele|lähetada))\b|\b(saab|saavad|läheb|lähevad)\b[^,?]*\botsa\b|arve|pakkumi|tagasta")
 
 
 def matches(question, keywords):
@@ -155,14 +158,66 @@ def _give(parts, orders):
     return {(o["n"], code): o["goods"][0]["left"] for code, orders in need.items() for o in orders if o["goods"][0]["left"] > 0}
 
 
+def _ready(read, orders, parts, cards, today, supplier):
+    """The purchase orders whose goods should all be here by now and that a receipt can take whole: [(number, warehouse)], the
+    oldest first. The same tests as receipts.draft makes: one order it refuses would stop the whole call."""
+    waiting = defaultdict(list)
+    for p in parts:
+        waiting[p["n"]].append(p)
+    found = []
+    for rows in orders:
+        head, due = rows[0], waiting.get(rows[0]["SerNr"], ())
+        coming = [r for r in rows if r.get("ArtCode") and _value(r, "Quant") > _value(r, "Shipd1")]
+        if (due and coming and len(coming) <= receipts.MAX_LINES and (not supplier or head.get("VECode", "").casefold() == supplier)
+                and all(p["state"] != "confirm" and p["day"] and p["day"] <= today.isoformat() and not p["drop"] for p in due)
+                and head.get("TransDate", "") <= today.isoformat() and head.get("InclVAT", "0") in ("", "0")
+                and all((card := cards.get(r["ArtCode"].upper(), {})).get("ItemType") == "1" and card.get("Terminated", "0") in ("", "0")
+                        and not receipts._supplier_unit(r.get("Quant", ""), {f: r.get(f, "") for f in ("VEQuant", "PriceFactor", "PIFactor")})
+                        for r in coming)):
+            found.append((min(p["day"] for p in due), int(head["SerNr"]), head))
+    if not found:
+        return []
+    base = next((r.get("BaseCur1") for r in read("base", "BaseCurBlock", "BaseCur1", known=True) or []), None)
+    suppliers = {r.get("Code", ""): r for r in read("suppliers", "CUVc", "Code blockedFlag OnHoldFlag", codes={h.get("VECode", "") for *_, h in found},
+                                                    known=True) or []}
+    return [(str(n), h.get("Location", "")) for _, n, h in sorted(found, key=lambda f: f[:2])
+            if h.get("CurncyCode", "") in ("", base) and (card := suppliers.get(h.get("VECode", ""))) is not None
+            and "1" not in (card.get("blockedFlag"), card.get("OnHoldFlag"))]
+
+
+def calls(ready, main, language):
+    """The call for the receipts of these purchase orders: one order has the tool plan_goods_receipt, which also confirms."""
+    if not ready:
+        return None
+    wait = " Make it only when the goods have really arrived: ask the person. "
+    if len(ready) == 1:
+        (number, place), = ready
+        if not (place or main):
+            return None
+        return dict(why="One plan_goods_receipt call: all that is still to come on this purchase order." + wait
+                        + "After the approval the goods are in stock at once.",
+                    calls=[dict(purchase_order=number, location=place or main, language=language)])
+    numbers = [n for n, place in ready if place or main]        # without a warehouse the whole call would be refused
+    if len(numbers) < 2:
+        return calls([(n, place) for n, place in ready if place or main], main, language)
+    why = ("One plan_record_change call: an unconfirmed goods receipt for each purchase order, with all that is still to come on it." + wait
+           + "One approval covers all of them. For fewer receipts leave out records. Only orders planned for today or earlier are in the call. "
+             "The goods go into stock when a person confirms each receipt in Excellent Books.")
+    if len(numbers) > _READY:
+        why += (f" These are the first {_READY} of {len(numbers)}. When they are made, run this answer again for the next: "
+                + ", ".join(numbers[_READY:][:50]) + (" …" if len(numbers) > _READY + 50 else "") + ".")
+    return dict(why=why, calls=[dict(register="PUVc", records=[dict(from_record="POVc:" + n) for n in numbers[:_READY]], language=language)])
+
+
 def run(reader, spec, language, hr_gate, today):
     text = partial(_text, language)
     title, unread = text("name"), []
     reader.unread = unread
 
-    def read(name, register, fields, period=None, lines="", filters={}, codes=None):      # {}: no filter of the other answers
-        rows = _read(reader, register, fields, {}, language, hr_gate, period, lines=lines, filters=filters, codes=codes)
-        if rows is None:
+    def read(name, register, fields, period=None, lines="", filters={}, codes=None, known=False):      # {}: no filter of the other answers
+        rows = _read(reader, register, fields, {}, language, hr_gate, period, lines=lines, filters=filters, codes=codes,
+                     **(dict(optional=True, known_only=True) if known else {}))
+        if rows is None and not known:          # known: only the ready call needs it
             label = text(name) if name in ("read_purchase", "read_receipts") else say(
                 language, ("cmp.deliver." if name.startswith("read_") else "cmp.confirm.check_") + name)
             unread.extend([label] if label not in unread else [])
@@ -180,8 +235,9 @@ def run(reader, spec, language, hr_gate, today):
     if orders is None:
         return title, [], [text("unreadable", names=", ".join(unread))]
     codes = {r.get("ArtCode", "") for rows in orders for r in rows}
-    cards = {r.get("Code", "").upper(): r for r in read("items", "INVc", "Code ItemType", codes=codes) or []}
-    parts, plain = _parts([rows for rows in orders if rows[0].get("OKFlag") == "1"], cards, today, until)
+    cards = {r.get("Code", "").upper(): r for r in read("items", "INVc", "Code ItemType Terminated", codes=codes) or []}
+    confirmed = [rows for rows in orders if rows[0].get("OKFlag") == "1"]
+    parts, plain = _parts(confirmed, cards, today, until)
     direct = Counter()
     for p in parts:
         if p["drop"] and p["order"]:
@@ -257,6 +313,17 @@ def run(reader, spec, language, hr_gate, today):
         return "; ".join(names[:_WAITERS]) + (" " + text("more", n=len(names) - _WAITERS) if len(names) > _WAITERS else "")
 
     main = sales.get("main", "") if sales else ""
+    if not (asked or item or unread):           # with one item the table does not show the whole orders
+        ready = _ready(read, confirmed, parts, cards, today, supplier)
+        stock_place = main
+        if not main and not all(place for _, place in ready):       # not read when no sales order is open
+            stock_place = next((r.get("MainStock", "") for r in read("settings", "MainStockBlock", "MainStock", known=True) or []), "")
+        reader.order_receipts = calls(ready, stock_place, language)
+        late = {p["n"] for p in parts if p["day"] and p["day"] <= today.isoformat() and p["state"] != "confirm"} - {n for n, place in ready if place or stock_place}
+        if reader.order_receipts and late:          # else the reader adds them to the call, and one of them refuses it
+            reader.order_receipts["why"] += (
+                " Also due, but not in the call, because this receipt needs a look first or is made in Excellent Books: "
+                + ", ".join(sorted(late, key=int)[:_NAMED]) + (" …" if len(late) > _NAMED else "") + ". plan_goods_receipt says why for one order.")
     return title, [(p["n"], p["h"].get("Addr0") or p["h"].get("VECode", ""), p["code"], float(p["left"]), p["day"] or p["text"],
                     text(p["state"]), who(p), p["h"].get("TransDate", ""), p["h"].get("Location") or main) for p in listed], notes
 
