@@ -225,6 +225,16 @@ Näiteid:
 
 - Kui palju kliendid meile praegu võlgu on?
 - Millised ostuarved on maksmata?
+- Milliste töötajate kulutused on veel hüvitamata?
+- Millistel klientidel on veel kasutamata ettemakseid?
+- Millised tarnijatele tehtud ettemaksed on kasutamata? Näita jääki tarnijate kaupa baasvaluutas.
+- Millised pakkumised sel kvartalil aktsepteeriti?
+- Näita projektide nimekirja koos klientide ja alguskuupäevadega.
+- Näita osakonna KONTOR tulemusi kuude kaupa septembrist novembrini.
+- Näita kannet TAS.86. Ingliskeelses programmis on selle number PAYMT.86.
+- Mis hinnaga ostame artiklit 2006 eri tarnijatelt? Näita ka selle artikli hindu kõigis hinnakirjades.
+- Milliste artiklite loendatud kogus erines viimasel inventuuril dokumendile salvestatud laokogusest?
+- Mida kliendid sel kvartalil tagastasid? Näita koguseid artiklite ja klientide kaupa.
 - Näita mulle eelmise kuu saldoandmikku.
 - Millised kanded on kontol 5110 novembris?
 - Leia kanded, kus „üür“ on kanderea tekstis või kande kommentaaris. Näita kanderea täisteksti ja ütle, kust sõna leidsid.

@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import control, erp, records, reports
+from . import control, erp, records, reports, supplier_prepayments
 from .comparison_texts import amount_text, say
 from .ledger_check import _value
 from .quotations import _days
@@ -312,6 +312,10 @@ def run(reader, spec, language, hr_gate, today):
         notes.append(text("credits", customers=money(in_used), suppliers=money(out_used)))
     if in_unused or out_unused:
         notes.append(text("unused", customers=money(in_unused), suppliers=money(out_unused)))
+    if not reader.brief:
+        advances = supplier_prepayments.read(reader, hr_gate, day)
+        if advances:
+            notes.append(f"{say(language, 'cmp.supplier.unused')}: {money(sum(advances.values()))}.")
     foreign = Counter(code for side, field in ((income, "ARCurncyCode"), (costs, "CurncyCode")) for i in side
                       if "" < i[0] <= until and (code := i[3].get(field)) and base and code != base)
     if foreign:

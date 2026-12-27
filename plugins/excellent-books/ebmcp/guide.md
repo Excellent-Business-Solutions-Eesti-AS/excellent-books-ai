@@ -225,6 +225,16 @@ Examples:
 
 - How much do our customers owe us right now?
 - Which purchase invoices are unpaid?
+- Which expense claims are unpaid?
+- Which customers still have unused prepayments?
+- Do we have unused supplier prepayments? Show the balance by supplier in base currency.
+- Which quotations were accepted this quarter?
+- List projects with customers and start dates.
+- Show the monthly results of department KONTOR from September to November.
+- Show transaction PAYMT.86. Its Estonian number is TAS.86.
+- What do we pay each supplier for item 2006? Show its prices in every price list.
+- Which counted quantities differed from the stock quantities saved on the last stocktaking?
+- What did customers return this quarter? Show quantities by item and customer.
 - Show me the trial balance for last month.
 - What was posted to account 5110 in November?
 - Find postings with “rent” in the posting text or the transaction comment. Show the full posting text and where you found the word.

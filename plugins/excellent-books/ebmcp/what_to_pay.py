@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import changes, money_ahead, records, reports, unconfirmed_payments
+from . import changes, money_ahead, records, reports, supplier_prepayments, unconfirmed_payments
 from .comparison_texts import amount_text, say
 from .ledger_check import _value
 from .preview_texts import message, render
@@ -21,6 +21,7 @@ SOON = 7                # days from today, when the person names no day
 _READY = 12             # rows of one payment: the preview of so many, with their suppliers, fits in the chat in every language
 _OPEN_SECONDS = 60      # for all open invoices; then those of the last year only
 _ONE_SECONDS = 20       # for the purchase invoices one by one
+_ADVANCE_SECONDS = 2    # all suppliers together, after checking the bills
 _ZERO = Decimal(0)
 _OPEN = "SerNr VECode VEName InvoiceNr DueDate RVal BookRVal CurncyCode"
 _INVOICE = "SerNr Closed HoldSum BankAcc"
@@ -129,10 +130,27 @@ def run(reader, spec, language, hr_gate, today):
         found = []                                              # its own card, and only the other one has open invoices
     bills = [r for r in found if r.get("SerNr") and (first_day or "0") <= r.get("DueDate", "") <= until and _value(r, "RVal") > 0]
     undated = [r for r in found if not r.get("DueDate") and _value(r, "RVal") > 0]
+
+    def advances(codes):
+        """Without the history the draft stays, and says that prepayments were not checked."""
+        if not codes:
+            return {}, True
+        if reader.remaining() < 5 * _ADVANCE_SECONDS:
+            return {}, False
+        with time_limit(reader, _ADVANCE_SECONDS):
+            values = supplier_prepayments.read(reader, hr_gate, today.isoformat(), next(iter(codes)) if len(codes) == 1 else "")
+        if values is None:
+            return {}, False
+        return {c: text("advance", amount=f"{amount_text(language, values[c])} {base}".rstrip())
+                for c in codes & values.keys()}, True
+
     if not bills:
         notes = [text("none", period=period)]
         if supplier and not found and read("CUVc", "Code", codes={supplier}) == []:
             notes = [text("no_supplier", code=supplier)]
+        elif supplier:
+            unused, complete = advances({supplier})
+            notes.extend(unused.values() if complete else [text("limits")])
         return title, [], [*notes, *_missing(text, language, undated, since, base)]
     bills.sort(key=lambda r: (r["DueDate"], int(r["SerNr"]) if r["SerNr"].isdecimal() else 0))
 
@@ -179,15 +197,20 @@ def run(reader, spec, language, hr_gate, today):
             yield text("no_account")
 
     remarks = {r["SerNr"]: [*before(r)] for r in bills}
-    good = [r for r in bills if not remarks[r["SerNr"]]]
-    good.sort(key=lambda r: (r.get("CurncyCode") or base) != base)          # one payment has one currency
     span, checked = sorted(map(int, filter(str.isdecimal, numbers))), None
     whole = read("VIVc", _INVOICE, f"{span[0]}:{span[-1]}", record_cap=records.READ_CAP)
     if whole is not None:
         invoices = {r.get("SerNr"): r for r in whole}
         for r in bills:
             remarks[r["SerNr"]] += inside(r, invoices.get(r["SerNr"], {}))
-    else:                                       # too many between the first and the last: only as many as one payment takes
+    codes = {r["VECode"] for r in bills if r.get("VECode") and not remarks[r["SerNr"]]}
+    unused, complete = advances(codes)
+    for r in bills:
+        if note := unused.get(r.get("VECode")):
+            remarks[r["SerNr"]].insert(0, note)
+    good = [r for r in bills if r.get("VECode") in codes and not remarks[r["SerNr"]]]
+    good.sort(key=lambda r: (r.get("CurncyCode") or base) != base)          # one payment has one currency
+    if whole is None:                           # only as many eligible invoices as one payment takes
         checked = 0
         with time_limit(reader, _ONE_SECONDS):
             for r in good:
@@ -201,6 +224,11 @@ def run(reader, spec, language, hr_gate, today):
     if good and not unread:
         currency = good[0].get("CurncyCode") or base
         reader.payment_draft = calls([r for r in good if (r.get("CurncyCode") or base) == currency][:_READY], left, currency, today, language)
+        if not complete:
+            reader.payment_draft["why"] += (" Supplier prepayments were not checked. Tell the person before the approval:"
+                                            " a supplier may still have an unused prepayment.")
+    pending = None if say(language, "cmp.wait.OPVc") in unread else paying      # last: the draft needs the time more
+    balance = _balance(reader, text, money, bills, pending, base, language, hr_gate)
 
     now = today.isoformat()
     rows = [(r["SerNr"], f"{r['VEName']} ({r.get('VECode', '')})" if r.get("VEName") else r.get("VECode", ""), r.get("InvoiceNr", ""), r["DueDate"],
@@ -218,7 +246,7 @@ def run(reader, spec, language, hr_gate, today):
     if given := [c for r in credits.values() for c in r]:
         notes.append(text("credits", amount=_sums(language, given, base)))
     notes += _missing(text, language, undated, since, base)
-    return title, rows, [*notes, *_balance(reader, text, money, bills, None if say(language, "cmp.wait.OPVc") in unread else paying, base, language, hr_gate), text("books"), text("limits")]
+    return title, rows, [*notes, *balance, text("books"), text("excluded" if complete else "limits")]
 
 
 def _quiet(reader, language, hr_gate, register, fields, period=None, lines="", **more):

@@ -1,6 +1,6 @@
 """One Profit & Loss per object and period. A comma in ObjStr would ask for the intersection."""
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date
 from functools import partial
 from itertools import product
@@ -65,7 +65,8 @@ def entry(make, rid):
     spec = {k: dict(type=types.get(k, "string"), label=" / ".join(say(lang, "cmp." + v) for lang in ("en", "et")))
             for k, v in _LABELS.items()}
     doc = make(rid, "modNL", *(_text(lang, k) for k in ("title", "question") for lang in ("en", "et")), _OBJECT, spec)
-    doc["run_hint"] = ("Give object codes or names, or one type. Leave both out to list types and counts. "
+    doc["run_hint"] = ("Give object codes or names, or one type. Leave both out for counts and up to 40 codes "
+                       "and names per type, including closed objects. "
                        "Use month or from and until. Default is year to date. For 2 to 12 months give months "
                        "as a list of YYYY-MM values. previous_year defaults to false for that list and true otherwise. "
                        "Use TS reports for projects.")
@@ -223,6 +224,37 @@ def _one(reader, code, spans, kinds, turned, language, hr_gate):
     return figures, statements, remark, []
 
 
+def _listing(cards, names, counts, language):
+    """Keep whole object names and leave room for the number omitted."""
+    grouped = defaultdict(list)
+    closed = say(language, "cmp.column.closed").lower()
+    for card in cards:
+        group = grouped[card.get("OTCode", "")]
+        if len(group) < _LISTED:
+            label = " — ".join(filter(None, (card["Code"], card.get("Comment"))))
+            group.append(label + (f" ({closed})" if card.get("TerminateFlag") == "1" else ""))
+    left, remaining = 6000, len(cards)
+    for kind in names:
+        if not counts[kind]:
+            continue
+        labels = grouped[kind]
+        after = remaining - counts[kind]
+        tail = say(language, "cmp.way.more", n=after) if after else ""
+        while True:
+            omitted = counts[kind] - len(labels)
+            more = [say(language, "cmp.way.more", n=omitted)] if omitted else []
+            line = f"{kind or names[kind]}: " + ", ".join(labels + more)
+            if len(line) + len(tail) <= left:
+                yield line
+                left -= len(line)
+                remaining = after
+                break
+            if not labels:
+                yield say(language, "cmp.way.more", n=remaining)
+                return
+            labels.pop()
+
+
 def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=None):
     from . import comparisons as cmp
 
@@ -261,10 +293,7 @@ def run(reader, spec, language, hr_gate, today, *, report_offered=None, where=No
         if counts[""]:
             names[""] = text("untyped")
             hint += " " + text("by_code")
-        # The codes themselves, so that the next question can name them.
-        listed = [f"{kind or names[kind]}: " + ", ".join(codes[:_LISTED]) + (" …" if len(codes) > _LISTED else "")
-                  for kind in names
-                  if (codes := [c["Code"] for c in cards if c.get("OTCode", "") == kind and c.get("TerminateFlag") != "1"])]
+        listed = _listing(cards, names, counts, language)
         return title, [(k, v, counts[k]) for k, v in names.items()], [hint, *listed]
 
     selected = {}

@@ -9,19 +9,29 @@ from functools import cache, partial
 from . import control, dates, erp, money, privacy, records, reports
 from .comparison_texts import amount_text, decimal_sign, say
 from .ledger_check import _value
-from .year_check import _read, _show, _valid
+from .year_check import _read, _show, _valid, time_limit
 
 FOLLOW = "MCP/quotations-to-follow-up"
 RESULTS = "MCP/quotation-results"
 _REG = "QTVc"
 _HEADER = "SerNr QTDate CustCode Addr0 SalesMan ValidUntilDate OrderNr Rejected Closed Sum4 Sum3 BaseSum4 CurncyCode"
 _LINES = "Quant Invd Invoiced"
+_DECISION_FIELDS = "SerNr QTDate RejectDate CustCode Addr0 SalesMan OrderNr Sum4 Sum3 CurncyCode Rejected"
+_ACCEPT = r"accept(?:ed)?|say yes|said yes|heakskiidu|aktsepteeri\w*|vastu (?:võet|võt)\w*|(?:võet|võt)\w* vastu"
+_REJECT = r"reject(?:ed)?|declin(?:e|ed)|say no|said no|tagasi ?lük\w*|lük\w* tagasi|ütles ära"
+_DECISION = {"accepted": rf"\b(?:{_ACCEPT})\b", "rejected": rf"\b(?:{_REJECT})\b"}
+_NOT = r"(?:\b(?:not|never|ei|pole|polnud)|n['’]t)\b(?: \w+){0,4} "
+_NEGATED = (rf"{_NOT}(?:{_ACCEPT}|{_REJECT})\b|"
+            r"\b(?:unaccepted|aktsepteerimata|vastu võtmata)\b")
 _QUOTE = r"\b(quotations?|quotes?|(?:müügi|hinna)?pakkum\w*)\b"
 _FOLLOW = (r"\b(open|outstanding|chase|follow[ -]?up|expir\w*|valid[ -]until|overdue|"
            r"avatud|aegu\w*|kehti\w*|järeltegev\w*|järelkõne\w*|järelkontroll\w*|üle küsi\w*)\b")
 _WON = r"\b(won(?!['’]t)|wins?|võit(?:s|nud)\w*)\b"
+_CONVERSION = r"(?:bec[ao]me|becom\w*|turn\w* into|end(?:s|ed)? up as|convert\w* (?:to|into))"
+_NO_ORDER = _NOT + _CONVERSION + r" (?:an? )?(?:confirmed )?(?:sales )?orders?\b"
 _RESULTS = (r"\b(win rates?|conversion rates?|võidumäär\w*|edukuse määr\w*)\b|"
-            r"(?:bec[ao]me|becom\w*|turn\w* into|end(?:s|ed)? up as|convert\w* (?:to|into)|(?:have|got) (?:an? )?).*\borders?\b|"
+            + _CONVERSION + r".*\borders?\b|"
+            r"\b(?:have|got) (?:an? )?(?:sales )?orders?\b|"
             r"\b(tellimuse[dk]s?|tellimusteks)\b.*\b(sai[dm]?|saab|saanud|muutus\w*)\b|"
             r"\b(sai[dm]?|saab|saanud|muutus\w*|jõudis\w*|jõuab|läks)\b.*\btellimus\w*|" + _WON)
 _RATE = r"\b(win rates?|võidumäär\w*|edukuse määr\w*)\b"
@@ -41,12 +51,35 @@ _DATE_FIELDS = {"date": "QTDate", "until": "ValidUntilDate", "contact_field": "M
 _QUOTATION_LIMIT = 30_000
 
 
+def without_order(text):
+    return re.search(_NO_ORDER, text.casefold())
+
+
+def decision(question, keywords=""):
+    """Keep win rates and orders on the original quotation period."""
+    if re.search(r"\b(?:salesperson|salesman|shipments?|returns?)\b", f"{question} {keywords}", re.I):
+        return None
+    for text in (question, keywords):
+        text = (text or "").casefold()
+        if re.search(_NOT_FOR, text) or re.search(_FOLLOW, text) or re.search(_NEGATED, text):
+            return None
+        if re.search(_RESULTS, re.sub(_NO_ORDER, "", text)):
+            return None
+        if not re.search(_QUOTE, text):
+            if re.search(_ORDERS, text):
+                return None
+            continue
+        found = [key for key, pattern in _DECISION.items() if re.search(pattern, text)]
+        if found:
+            return found[0] if len(found) == 1 else None
+
+
 def _route(text):
     text = re.sub(r"\b(?:(?:can|could|may|might) (?:we |i )?(?:still )?|still )win\b", "", text)     # not decided yet
     quote = re.search(_QUOTE, text)
     if re.search(_RATE, text) or (quote and re.search(_RESULTS, text)):
         return RESULTS
-    if quote and re.search(_FOLLOW, text):
+    if quote and (re.search(_FOLLOW, text) or re.search(_NEGATED, text)):
         return FOLLOW
 
 
@@ -56,6 +89,8 @@ def matches(rid, question, keywords):
         return False
     if route := _route(question):
         return rid == route
+    if decision(question, keywords):
+        return rid == RESULTS
     if re.search(_NOT_FOR, keywords):
         return False
     if re.search(_WON, question) and re.search(_QUOTE, keywords):
@@ -71,24 +106,35 @@ def entry(make, rid):
     follow = rid == FOLLOW
     key = "follow" if follow else "results"
     fields = {"days": "integer", "old": "integer", "salesperson": "string", "customer": "string"} if follow else {
-        "from": "date", "to": "date", "by": "string"}
+        "from": "date", "to": "date", "by": "string", "decision": "string"}
     spec = {name: dict(type=kind, label=" / ".join(_text(lang, "spec." + name) for lang in ("en", "et")))
             for name, kind in fields.items()}
     doc = make(rid, "modQT", *(_text(lang, name + "." + key) for name in ("title", "question")
                               for lang in ("en", "et")), _FOLLOW if follow else _RESULTS, spec)
     for language, field in (("en", "answers"), ("et", "answers_et")):
         doc[field].extend(_text(language, "examples." + key).split("\n"))
+        if not follow:
+            doc[field].extend(_text(language, "list_" + choice) for choice in _DECISION)
+    if not follow:
+        doc["run_hint"] = _text("en", "hint")
     return doc
 
 
-def headings(rid, language):
-    keys = (("quotation", "date", "customer", "salesperson", "until", "net", "currency", "reason") if rid == FOLLOW
-            else ("group", "quotations", "ordered", "share", "accepted", "rejected", "closed", "undecided",
-                  "quoted_value", "ordered_value"))
+def headings(rid, language, spec=None):
+    if rid == FOLLOW:
+        keys = ("quotation", "date", "customer", "salesperson", "until", "net", "currency", "reason")
+    elif spec and spec.get("decision"):
+        keys = ("quotation", "quotation_date", "decision_date", "customer_code", "customer", "salesperson",
+                "order", "net", "currency")
+    else:
+        keys = ("group", "quotations", "ordered", "share", "accepted", "rejected", "closed", "undecided",
+                "quoted_value", "ordered_value")
     return [_text(language, key) for key in keys]
 
 
 def excel_spec(field, value, language):
+    if field == "decision":
+        value = _text(language, "marked" if value == "accepted" else "declined")
     return _text(language, "spec." + field), _text(language, value) if field == "by" else value
 
 
@@ -115,6 +161,8 @@ def check_spec(rid, spec, language, day):
             if field in spec and (not isinstance(spec[field], str) or not spec[field].strip()):
                 raise reports.SpecError(_text(language, "bad_code", field=field))
     else:
+        if "decision" in spec and (spec["decision"] not in ("accepted", "rejected") or spec.get("by", "none") != "none"):
+            raise reports.SpecError(_text(language, "bad_decision"))
         if spec.get("by", "none") not in _GROUPS:
             raise reports.SpecError(_text(language, "bad_by"))
         start, end = _period(spec, day)
@@ -129,8 +177,9 @@ class _TooManyQuotations(Exception):
 def _read_quotations(reader, sort, span, hr_gate, follow):
     from .comparisons import _listing
 
-    header = (_HEADER + (" MakeContactDate" if follow else "")).split()
-    fields = header + _LINES.split()
+    decisions = sort in ("SerNr", "RejectDate")
+    header = _DECISION_FIELDS.split() if decisions else (_HEADER + (" MakeContactDate" if follow else "")).split()
+    fields = header if decisions else header + _LINES.split()
     if (reader.remaining() <= 0 or hr_gate(register=_REG) or records._read_refusal(_REG, sort, fields)
             or _listing(reader.session, _REG, fields)):
         return None
@@ -140,8 +189,10 @@ def _read_quotations(reader, sort, span, hr_gate, follow):
             params["range"] = bounds
         reply = reader.rest_get("/" + _REG, timeout=records.TIMEOUT, **params)
         page = records._read_on(reader, _REG, params, reply, key, bounds, records.READ_CAP - 1, None,
-                                True, set(header), max_records=room)
+                                not decisions, set(header), max_records=room)
         rows = page["records"]
+        if page["why"] in ("time", "timeout"):
+            raise TimeoutError
         if len(rows) > room or page["why"] == "limit":
             raise _TooManyQuotations
         if not page["why"]:
@@ -153,27 +204,31 @@ def _read_quotations(reader, sort, span, hr_gate, follow):
 
         # A date can fill a whole page. Retain the completed dates and page that day by serial.
         stopped = page["stopped_at"]
-        if key != "QTDate" or not _valid(stopped):
+        if key not in ("QTDate", "RejectDate") or not _valid(stopped):
             raise OSError("Incomplete quotation read")
         rows = rows[:page["kept"]]
-        dense = read("SerNr", "", room - len(rows), **{"filter.QTDate": stopped})
-        if any(group[0].get("QTDate") != stopped for group in dense):
+        dense = read("SerNr", "", room - len(rows), **{"filter." + key: stopped})
+        if any((group if decisions else group[0]).get(key) != stopped for group in dense):
             raise OSError("Incomplete quotation read")
         rows.extend(dense)
         end = bounds.split(":")[1]
         if stopped < end:
             following = date.fromisoformat(stopped) + timedelta(days=1)
-            rows.extend(read("QTDate", f"{following}:{end}", room - len(rows)))
+            rows.extend(read(key, f"{following}:{end}", room - len(rows)))
         return rows
 
     try:
         rows = read(sort, span, _QUOTATION_LIMIT)
     except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
         raise
-    except (OSError, erp.HTTPException, erp.ErpError):
+    except (OSError, erp.HTTPException, erp.ErpError) as exc:
+        if sort == "SerNr" and isinstance(getattr(exc, "reason", exc), TimeoutError):
+            raise TimeoutError from exc
         return None
     if reader.remaining() > 0:
         return privacy.mask_private_keys(rows)[0]
+    if sort == "SerNr":
+        raise TimeoutError
 
 
 def _set(value):
@@ -285,8 +340,11 @@ def _follow_up(quotes, spec, day, text, amount, base, read_date):
                                                text(reason, days=old if reason == "old" else days))))
     table = [row for reason in _REASONS for _, row in sorted(
         listed[reason], key=lambda item: (item[0] is None, -(item[0] or 0), item[1][0]))]
-    total = money.total(value for q in quotes if (value := q.in_base(base)) is not None)
-    notes = [text("open_summary", n=len(quotes), total=amount(total), currency=currency, listed=len(table))]
+    known = [value for q in quotes if (value := q.in_base(base)) is not None]
+    if quotes and not known:
+        notes = [text("open_count", n=len(quotes), listed=len(table))]
+    else:
+        notes = [text("open_summary", n=len(quotes), total=amount(money.total(known)), currency=currency, listed=len(table))]
     notes.extend(text("reason_count", reason=text(key, days=old if key == "old" else days), n=len(listed[key]))
                  for key in _REASONS if listed[key])
     if salespeople:
@@ -363,15 +421,80 @@ def _results(quotes, spec, day, text, base, read_date, language):
     return table, notes
 
 
+def _decisions(rows, choice, bounds, text, base, read_date, period_only, language):
+    """Only an explicit decision dates an outcome. Orders can exist without one."""
+    start, end = map(date.fromisoformat, bounds)
+    wanted = "2" if choice == "accepted" else "1"
+    table, undated, unmarked, invalid = [], [], [], []
+    for row in rows:
+        number = row.get("SerNr")
+        mark = row.get("Rejected", "0")
+        if not number or mark not in ("0", "1", "2"):
+            raise ValueError("Incomplete quotation")
+        day = read_date(row.get("RejectDate"))
+        if period_only and (not day or not start <= day <= end):
+            raise ValueError("Decision outside the requested period")
+        order = row.get("OrderNr") if _set(row.get("OrderNr")) else ""
+        if not period_only and order and (not day or mark != "2"):
+            (unmarked if day else undated).append(f"{number} → {order}")
+        if not day and mark in ("1", "2"):
+            invalid.append(number)
+        if mark != wanted or not day or not start <= day <= end:
+            continue
+        quoted = read_date(row.get("QTDate"))
+        net = _value(row, "Sum4") - _value(row, "Sum3")
+        if not net.is_finite():
+            raise ValueError("Invalid quotation value")
+        values = (number, _show(quoted.isoformat()) if quoted else "", _show(day.isoformat()),
+                  row.get("CustCode", ""), row.get("Addr0", ""), row.get("SalesMan", ""), order,
+                  float(net), row.get("CurncyCode") or base or text("base_currency"))
+        table.append((-day.toordinal(), int(number), values))
+    notes = []
+
+    def examples(values):
+        shown = values[:20]
+        if len(values) > len(shown):
+            shown.append(say(language, "cmp.way.more", n=len(values) - len(shown)))
+        return ", ".join(shown)
+
+    for key, pairs in (("undated_orders", undated), ("unmarked_orders", unmarked)):
+        if pairs:
+            notes.append(text(key, n=len(pairs), pairs=examples(pairs)))
+    if invalid:
+        notes.append(text("invalid_dates", n=len(invalid), numbers=examples(invalid)))
+    return [values for _, _, values in sorted(table)], notes
+
+
 def run(reader, rid, spec, language, hr_gate, day):
+    if "decision" in spec:
+        with time_limit(reader, 20):
+            return _answer(reader, rid, spec, language, hr_gate, day)
+    return _answer(reader, rid, spec, language, hr_gate, day)
+
+
+def _answer(reader, rid, spec, language, hr_gate, day):
     text = partial(_text, language)
     follow = rid == FOLLOW
     title = text("title.follow" if follow else "title.results")
     bounds = _period(spec, day)
     warnings = reader.unread = []
     sort, span = ("Rejected", "0:0") if follow else ("QTDate", ":".join(bounds))
+    choice = spec.get("decision")
+    if choice:
+        title = text("list_" + choice)
+        sort, span = "SerNr", ""
     try:
-        rows = _read_quotations(reader, sort, span, hr_gate, follow)
+        if choice:
+            # Leave a quarter of the available time for the indexed decision read.
+            try:
+                with time_limit(reader, reader.remaining() * 0.75):
+                    rows = _read_quotations(reader, sort, span, hr_gate, follow)
+            except (_TooManyQuotations, TimeoutError):
+                sort = "RejectDate"
+                rows = _read_quotations(reader, sort, ":".join(bounds), hr_gate, False)
+                warnings.append(text("period_only"))
+        else:
+            rows = _read_quotations(reader, sort, span, hr_gate, follow)
     except _TooManyQuotations:
         note = text("cap", register=_REG)
         if not follow:
@@ -386,17 +509,21 @@ def run(reader, rid, spec, language, hr_gate, day):
             quoted_dates = (group[0].get("QTDate") for group in rows)
             if any(not _valid(quoted) or not bounds[0] <= quoted <= bounds[1] for quoted in quoted_dates):
                 raise ValueError("Quotation outside the requested period")
-        quotes = _quotations(rows, spec, follow)
+        quotes = rows if choice else _quotations(rows, spec, follow)
     except (ValueError, ArithmeticError):
         warnings.append(text("unread", register=_REG))
         return title, [], warnings
 
     read_setting = partial(_read, reader, spec=spec, language=language, hr_gate=hr_gate)
     base = ""
+    settings_notes = []
     if quotes:
         currency = read_setting("BaseCurBlock", "BaseCur1")
         if not currency:
-            warnings.append(text("unread", register="BaseCurBlock"))
+            if follow and all(q.header.get("CurncyCode") for q in quotes):
+                settings_notes.append(text("unread", register="BaseCurBlock"))
+            else:
+                warnings.append(text("unread", register="BaseCurBlock"))
         else:
             base = currency[0].get("BaseCur1", "")
 
@@ -411,8 +538,16 @@ def run(reader, rid, spec, language, hr_gate, day):
         return None
 
     read_date = partial(_read_date, date_format=date_format)
+    if choice:
+        try:
+            table, notes = _decisions(rows, choice, bounds, text, base, read_date, sort == "RejectDate", language)
+        except (ValueError, ArithmeticError):
+            warnings.append(text("unread", register=_REG))
+            return title, [], warnings
+        return title, table, notes + warnings
     if follow:
         table, notes = _follow_up(quotes, spec, day, text, partial(amount_text, language), base, read_date)
+        notes.extend(settings_notes)
     else:
         table, notes = _results(quotes, spec, day, text, base, read_date, language)
     if n := sum(q.in_base(base) is None for q in quotes):

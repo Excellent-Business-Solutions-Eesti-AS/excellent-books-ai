@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from . import dates, erp, privacy, records, remote_catalog, report_html, reports
+from . import dates, erp, privacy, records, remote_catalog, report_html, reports, supplier_prepayments
 from .comparison_texts import amount_text, ledger_row, say
 
 
@@ -69,6 +69,8 @@ def _invoice(row, sales, currency, lookup):
               else _base(_value(row, total), original, currency))
     if credit and amount is not None:
         amount = -amount
+    if not sales and amount is not None:
+        amount -= row.get("applied_base", _ZERO)
     return _Effect(_day(row), amount, contacts, row.get(account, ""), cause, number)
 
 
@@ -332,7 +334,7 @@ def sources(spec):
         yield "IPVc", (payment + "OKFlag").split(), "InvoiceNr InvVal InvCurncy CustCode ovst".split()
     else:
         yield "APVc", "VECode SerNr BookRVal".split(), []
-        yield "VIVc", (invoice + "VECode APAcc PayVal").split(), []
+        yield "VIVc", (invoice + "VECode APAcc PayVal").split(), ["stp", "ovst", "Sum"]
         yield "OPVc", (payment + "OrderedFlag DoneFlag").split(), "VISerNr PInvVal PInvCurncy VECode ovst".split()
     yield "TRVc", "TransDate Number IntYc".split(), "AccNumber DebVal CredVal CompCode Typ SerNr ovst".split()
     yield "FBVc", "TransDate SerNr SimFlag".split(), "AccNumber DebVal CredVal".split()
@@ -354,7 +356,10 @@ def _cell(value):
 
 
 def _invoice_header(lines):
-    return next((r for r in lines if r.get("stp") == "3" and _number(r.get("OrdRow"))), lines[0])
+    header = next((r for r in lines if r.get("stp") == "3" and _number(r.get("OrdRow"))), lines[0])
+    # A purchase prepayment settles part of PayVal on the same posting. Sum is already in base currency.
+    applied = sum((_value(r, "Sum") for r in lines if r.get("stp") == "6" and not _value(r, "ovst")), _ZERO)
+    return dict(header, applied_base=applied) if applied else header
 
 
 def _printed(value):
@@ -445,7 +450,7 @@ def _window(read, sources, start, day, count):
     return start, data
 
 
-def _report_line(optional, sales, day, today, summary, result, notes, text):
+def _report_line(optional, sales, day, today, summary, result, notes, text, reader, hr_gate):
     reg, number = ("ARPayVc", "CUPNr") if sales else ("APPayVc", "VEPNr")
     report = text("sales_report" if sales else "purchase_report")
     rows = optional(reg, number + " PayDate BookRVal", default=None)
@@ -458,8 +463,12 @@ def _report_line(optional, sales, day, today, summary, result, notes, text):
     except InvalidOperation:
         rows = None
     if rows is None or summary["open_invoices"] is None:
-        notes.append(text("no_prepayments", report=report))
-        return
+        balances = None if sales or summary["open_invoices"] is None else supplier_prepayments.read(reader, hr_gate, day)
+        if balances is None:
+            notes.append(text("no_prepayments", report=report))
+            return
+        amounts = {True: sum(balances.values(), _ZERO)}
+        notes.append(text("booked"))
     # A contact journal without an invoice is on account too. Do not count
     # it twice if the open register already supplies unnumbered balances.
     on_account = amounts.get(False, result["on_account"])
@@ -492,7 +501,7 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
         rows = cmp._read(reader, cmp.LEDGER, *source, spec, language, **options)
         if isinstance(rows, dict):
             raise _Stop(rows)
-        return [_invoice_header(r) for r in rows] if rows and source == inv and sales else rows
+        return [_invoice_header(r) for r in rows] if rows and source == inv else rows
 
     def optional(reg, fields, default=(), **options):
         names, rows = fields.split(), None
@@ -634,7 +643,7 @@ def run(reader, spec, language, hr_gate, select, where, sums, group_by, max_rows
                 notes.append(text("account_line", code=code, name=printed[code][1], amount=amount,
                                   opened=opened_here if opened_here is not None else "?",
                                   difference=difference if difference is not None else "?"))
-        _report_line(optional, sales, day, today, summary, result, notes, text)
+        _report_line(optional, sales, day, today, summary, result, notes, text, reader, hr_gate)
         return summary, result["findings"], names, notes, not reader.brief and initial != count(), result["unread"]
 
     try:

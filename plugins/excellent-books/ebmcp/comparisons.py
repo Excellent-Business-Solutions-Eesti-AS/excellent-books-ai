@@ -15,7 +15,7 @@ from . import serial_numbers
 from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today, incoming_einvoices, invoice_change,
                late_entries, month_overview, order_status, quotations, stock_answers, stock_ledger, stock_settings, stock_twice,
                unconfirmed_payments)
-from . import goods_way, money_ahead, order_counters, stock_lasts
+from . import goods_way, money_ahead, order_counters, stock_lasts, stocktaking
 from . import orders_to_invoice
 from . import payment_habits
 from . import payment_reminders
@@ -69,6 +69,7 @@ _CLOSE[item_prices.ID] = item_prices
 _CLOSE[customer_overview.ID] = customer_overview
 _CLOSE[supplier_overview.ID] = supplier_overview
 _CLOSE[what_to_pay.ID] = what_to_pay
+_CLOSE[stocktaking.ID] = stocktaking
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -307,6 +308,8 @@ _OWN_WORDS = sorted(((words, rid) for rid, several in {
     serial_numbers.EXPIRING: "serials, expiry; expiry",
     serial_numbers.ID: "serials",
     quotations.FOLLOW: "quotations",
+    quotations.RESULTS: "accepted quotations",
+    stocktaking.ID: "stocktaking; stocktaking differences",
 }.items() for words in several.split("; ")), key=lambda one: -len(one[0]))
 
 
@@ -331,6 +334,13 @@ def own_words(question, keywords):
                  if text == words or len(words.split()) > 2 and not re.search(_NOT_OWN, text) and re.search(rf"(?<!\w){re.escape(words)}(?! attention)(?!\w)", text)), None)
 
 
+def item_history(question, keywords):
+    text = (question or keywords or "").casefold()
+    return (re.search(r"\b(item history|stock history (?:of|for) item|artikli (?:\S+ )?(?:lao)?ajalugu)\b", text)
+            or (re.search(r"\b(?:stock movements?|laoliikumis\w*|laokannete)\b", text)
+                and re.search(r"\b(?:item|article|product|artikli|toote)\b", text)))
+
+
 def matches(rid, question, keywords):
     """Generic words like stock or invoices alone must not displace a catalogue report."""
     if rid == own_words(question, keywords):
@@ -351,6 +361,8 @@ def matches(rid, question, keywords):
         return False
     if rid in (purchase_rises.ID, GROSS_PROFIT, PRICES) and new_sales_prices.matches(question, keywords):
         return False            # "new prices with a margin of 30 %" asks for prices
+    if rid == stocktaking.ID and item_history(question, keywords):
+        return False
     if rid in _CLOSE:
         return _CLOSE[rid].matches(question, keywords)
     if rid in _QUOTATIONS:
@@ -376,6 +388,8 @@ def matches(rid, question, keywords):
     if rid == ORDERS and _HOW_TO.search((question or keywords or "").casefold()):
         return False            # product help, whatever the AI's own keywords say
     if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+        if item_history(question, keywords):
+            return rid == ITEM_STOCK
         return stock_answers.matches(rid == ITEM_STOCK, question, keywords)
     if rid == MONTH:
         return month_overview.matches(question, keywords)
@@ -947,7 +961,7 @@ def _headings(rid, language, *, split=False, monthly=True, previous=False, month
     if rid in _CLOSE:
         return _CLOSE[rid].headings(language, split)
     if rid in _QUOTATIONS:
-        return quotations.headings(rid, language)
+        return quotations.headings(rid, language, split)
     if rid in _WAITING:
         return _WAITING[rid].headings(language, split)
     if rid == ORDER_STATUS:
@@ -988,7 +1002,7 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
         return select, where, sums, group_by
     split = "order" in spec if rid == ORDER_STATUS else rid == ORDERS and _per_warehouse(spec)
     options = dict(split=split, monthly=_month_rows(rid, spec), previous=rid in _MONTHLY_BY and _previous(spec))
-    if rid in _CLOSE:
+    if rid in _CLOSE or rid in _QUOTATIONS:
         options["split"] = spec
     if rid == ITEM_STOCK:
         options["split"] = spec.get("history") == "yes"
@@ -997,6 +1011,8 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
     printed = _headings(rid, language, **options)
     english = _headings(rid, "en", **options)
     aliases = {en: local for en, local in zip(english, printed) if en not in printed}
+    if rid == stocktaking.ID:
+        aliases["Books quantity"] = printed[4]
     for asked, ours in (("Item", "Item code"), ("Item code", "Item")):       # the AI takes the name from another answer
         if ours in english and asked not in english and asked not in printed:
             aliases[asked] = printed[english.index(ours)]
@@ -1098,14 +1114,16 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
     try:
         if rid in _CLOSE or rid in _QUOTATIONS:
             if rid in _QUOTATIONS:
-                header = quotations.headings(rid, language)
-                if rid == quotations.RESULTS and header[3] in (sums or []):
+                header = _headings(rid, language, split=spec)
+                if rid == quotations.RESULTS and "decision" not in spec and header[3] in (sums or []):
                     raise reports.SpecError(say(language, "cmp.gp.no_sum"))
                 title, values, notes = quotations.run(reader, rid, spec, language, hr_gate, date.today())
             else:
                 module = _CLOSE[rid]
                 options = {"filtered": True} if rid == postings.ID and where else {}
                 header = module.headings(language, spec, **options)
+                if rid == stocktaking.ID and sums:
+                    raise reports.SpecError(stocktaking.text(language, "no_sum"))
                 if rid == item_prices.ID and sums:
                     raise reports.SpecError(item_prices.text(language, "no_sum"))
                 if rid == object_result.ID:
@@ -1131,6 +1149,12 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 if failure:
                     return failure
             match = _exact(rows, where, code_fields=(header[1],)) if rid == CARD_GAPS else None
+            if rid == stocktaking.ID:
+                match = _exact(rows, where, code_fields=header[:3])
+            if rid == quotations.RESULTS and "decision" in spec:
+                match = _exact(rows, where, code_fields=[header[i] for i in (0, 3, 5, 6, 8)])
+                if header[7] in (sums or []) and len({r[header[8]] for r in rows if match(r)}) > 1:
+                    raise reports.SpecError(say(language, "cmp.wait.no_sum"))
             if rid == item_prices.ID:
                 match = _exact(rows, where, code_fields=[header[i] for i in (1, 4, 5, 7)])
                 header = [h for h in header if h in (select or ()) or any(r[h] != "" for r in rows)]
@@ -1160,7 +1184,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             if not full_table and "budget_note" in reports.fit_budget(answer):
                 notes.append(answer.pop("budget_note"))
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
-            if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID, item_prices.ID) and reader.unread:
+            if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID, item_prices.ID,
+                       stocktaking.ID, *_QUOTATIONS) and reader.unread:
                 answer.update(not_read=reader.unread, partial=True)
             if rid == object_result.ID and reader.report_calls and not full_table and not group_by:
                 shown = [r[header[0]] for r in rows if match(r)][:len(answer["rows"])]

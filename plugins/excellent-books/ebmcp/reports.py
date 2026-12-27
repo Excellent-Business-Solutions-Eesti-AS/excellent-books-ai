@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Optional
 from xml.etree import ElementTree
 
-from . import config, control, dates, erp_fields, privacy, register_fields, remote_catalog
+from . import config, control, dates, erp_fields, privacy, register_fields, remote_catalog, supplier_prepayments
 
 
 # A comparison with optional reports must distinguish a session stop from a report refusal.
@@ -1327,6 +1327,10 @@ def run(doc: dict, session, spec: dict, select: Optional[list] = None,
     seen: dict = {}
     result = _run(doc, session, spec, select, where, sums, group_by, max_rows, timeout, join, raw,
                   seen, language=language, full_table=full_table, period_batch=period_batch)
+    if result.get("error") and supplier_prepayments.selected(doc, spec or {}):
+        from .comparison_texts import say
+        why = say("nb" if language == "no" else language, "cmp.supplier.prepayment_unknown")
+        result = dict(result, why=(why + " " + result.get("why", "")).strip())
     if result.get("error") and seen.get("sending"):
         added = client_defaults(doc, spec or {}, seen.get("allowed"))
         if added:
@@ -1597,6 +1601,9 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
             reader_notes += [n for n in (server_log.reuse_note(got),
                                          server_log.reach_note(report, bound, got.kb, first_kb))
                              if n]
+        elif supplier_prepayments.selected(doc, sent):
+            report, seconds = supplier_prepayments.balances(doc, session, sent, timeout, language, options)
+            response = types.SimpleNamespace(seconds=seconds)
         else:
             response = session.run_report(doc["window_class"], doc["repname"], sent,
                                           timeout=timeout, **options)
@@ -1739,7 +1746,16 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         max_rows, cap_note = server_log.cap_rows(max_rows)
         reader_notes += [cap_note] if cap_note else []
     try:
-        matches = _prepare_where(where)
+        if report.layout == "prepayments":
+            from . import comparisons
+            matches = comparisons._exact(records, where, code_fields=report.header[:1])
+            if where or join:
+                report.footer = []
+            if report.header[3] in (sums or []) and len({r[report.header[2]] for r in records if matches(r)}) > 1:
+                from .comparison_texts import say
+                raise SpecError(say(supplier_prepayments.language_of(report, language), "cmp.wait.no_sum"))
+        else:
+            matches = _prepare_where(where)
         shaped = postprocess(records, select=select, where=where, sums=sums, group_by=group_by,
                              prepared_where=matches, group_headings=report.keys() if group_by and "," in group_by else (),
                              max_rows=(len(records) or 1) if page_from_bound else max_rows)
@@ -1983,6 +1999,11 @@ def _notes(doc: dict, report, shaped: dict, lang: str = "") -> list:
         notes.append("This looks like the report's own title block rather than data: a narrow "
                      "result with very few rows is what an unfilled report prints.")
     guidance = []
+    if doc.get("id") == "PL/prepayment-history-p-l" and (report.empty or (
+            report.width <= 2 and not report.header and not report.footer and not report.block_footers)):
+        from .comparison_texts import say
+        language = next((key for key, code in LANGUAGES.items() if code == lang), "en")
+        guidance.append(say(language, "cmp.supplier.prepayment_unknown"))
     if report.layout == "ledger":
         guidance.append("Block code and Block name identify the contact. Payments and credit notes have rows "
                         "of their own, under their own numbers, right after their invoice. In History the "

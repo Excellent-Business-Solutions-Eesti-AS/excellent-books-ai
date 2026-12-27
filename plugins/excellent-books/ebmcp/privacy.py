@@ -453,6 +453,7 @@ def consent_required(mode: str, *, stale: bool = False) -> str:
 # Human Resources, activities, employees, and people's communications (mail,
 # chat, calls; the release review of 10-05, I2, from the demo's own listing).
 PEOPLE_REGISTERS = frozenset({
+    "ExcAEVc", "ARPayVc", "PRVc", "RetVc",
     "CUVc", "ActVc",
     "EmplVc", "ContractVc", "CalcPayrollVc", "PaymPayrollVc", "WorkedHoursVc", "SummedHoursVc",
     "AbsenceVc", "PlanAbsenceVc", "VacBalanceVc", "VacReservVc", "VacDaysFBVc", "DPDVacBalanceVc",
@@ -469,6 +470,7 @@ PEOPLE_MODULES = frozenset({"modHRM", "modCRM", "modTel", "modEmail"})
 # Reports elsewhere that print people: the ones the policing rules of 10-01..10-04 named for the
 # personal data they print, the contact lists, and the server log (logins, e-mails, addresses).
 PEOPLE_REPORTS = frozenset({
+    "MCP/quotations-to-follow-up", "MCP/quotation-results",
     "SL/contact-list", "SY/person-list", "SY/user-login-history", "Hotel/guest-book",
     "Hotel/rooming-list", "DBMain/message-history", "DBMain/global-message-history",
     "DBMain/skype-call-history", "DBMain/skype-message-count", "DBMain/my-meets",

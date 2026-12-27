@@ -120,7 +120,7 @@ class Report:
             cells = list(row) + [""] * (len(keys) - len(row))
             rec = {}
             for at, (key, cell) in enumerate(zip(keys, cells)):
-                if self.layout == "statement" and at < 2:
+                if self.layout in ("statement", "prepayments") and at < 2:
                     value = None
                 elif (self.block_footers or self.layout == "ledger") and key in _BLOCK_COLUMNS:
                     value = None

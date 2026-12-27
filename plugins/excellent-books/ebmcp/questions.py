@@ -16,6 +16,7 @@ GROUPS = {
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
     "stock": {"deliver": "deliver-today", "to_invoice": "orders-to-invoice", "order": "order-status", "late": "order-status", "free": "item-stock", "item": "item-overview",
               "item_prices": "item-prices",
+              "stocktaking": "stocktaking-differences",
               "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
               "documents": "unconfirmed-stock-documents", "confirm": "confirm-check", "twice": "stock-twice",
               "settings": "stock-settings", "counters": "order-counters",
@@ -72,6 +73,7 @@ TEXTS = {
         "Compare customers 1010 and 1020: sales, debt and open orders.", "Võrdle kliente 1010 ja 1020: müük, võlg ja avatud tellimused."),
     "ask.not_invoiced": (
         "Which customers have not been invoiced this year?", "Millistele klientidele pole sel aastal arvet tehtud?"),
+    "ask.stocktaking": ("Which counted quantities differed from the stock quantities saved on the last stocktaking?", "Milliste artiklite loendatud kogus erines viimasel inventuuril dokumendile salvestatud laokogusest?"),
     "ask.quotations": ("Which quotations should I follow up?", "Milliste pakkumiste kohta peaksin kliendilt üle küsima?"),
     "ask.won": ("How many quotations became orders this year?", "Mitu pakkumist sai sel aastal tellimuseks?"),
     "ask.contracts": ("Which contracts are due for an invoice?", "Millised lepingud on arveldamata?"),

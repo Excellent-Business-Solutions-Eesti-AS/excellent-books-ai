@@ -11,7 +11,7 @@ import re
 from collections import Counter, defaultdict
 from threading import Lock
 
-from . import comparisons, remote_catalog, reports
+from . import comparisons, remote_catalog, reports, supplier_prepayments
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 _TARGET = re.compile(r"(?:→|->)\s*([A-Za-z0-9_]+/[a-z0-9-]+|REST\b.*)$")
@@ -96,6 +96,7 @@ def _topic_factor(asked, offered):
 
 
 # What customers ask about that Excellent Books does not have.
+_PAYROLL = ("payroll", "salary", "salaries", "wages", "payslip", "palga", "palgad", "töötasu")
 NOT_IN_BOOKS = [
     {"words": ("opportunit", "müügivõimalus", "pipeline", "müügitoru", "müügitsük"),
      "say": ("Excellent Books has no sales-opportunities register. A sales pipeline is usually "
@@ -103,14 +104,103 @@ NOT_IN_BOOKS = [
              "müügitoru — https://www.excellent.ee/kasutajatugi/muugitoru-ehk-muugitsukli-"
              "ulevaate-seadistamine/). Answer the rest of the question and say this part plainly; "
              "do not look further for an opportunities register.")},
-    {"words": ("payroll", "salary", "salaries", "wages", "payslip", "palga", "palgad", "töötasu"),
+    {"words": _PAYROLL,
      "say": ("HR and payroll are not available through this connector. Say so and point the person to "
              "Excellent Books itself.")},
 ]
 
 # Short questions where words shared with other entries outweigh the right one. A ready answer still goes before these.
 _INVOICE_NUMBER = r"(?:no\.? |nr\.? |number )?(?=[\w/-]*\d)[\w/-]+"
+_ADVANCE = r"\b(?:pre[ -]?payments?|advances?|ettemaks\w*|avanss\w*)\b"
+_OPEN_ADVANCE = r"\b(?:unused|remaining|available|balances?|open|outstanding|kasutamata|avatud|alles|(?:ettemaksu)?jää[kg]\w*)\b"
+_BALANCE_WORD = (r"suppliers?|vendors?|list|much|there|any|still|remain|right|now|today|"
+                 r"tarnija\w*|hankija\w*|millis\w*|summas|näita|veel|juures|tehtud|makstud|praegu")
+_CREDIT = r"\b(?:credit (?:notes?|memos?)|kreeditarv\w*)\b"
+_RETURN = r"\b(?:return(?:s|ed)?|(?:kauba|kliendi)?tagasta?\w*)\b"
+
+
+def _supplier_advance(text):
+    """A supplier mentioned elsewhere in the question does not make it a supplier balance."""
+    subject = text.partition(" as of ")[0]
+    return (re.search(_ADVANCE, subject) and re.search(r"\b(?:suppliers?\b|vendors?\b|tarnija|hankija)", subject)
+            and all(re.fullmatch(_BALANCE_WORD + "|" + _OPEN_ADVANCE, word)
+                    for word in _tokens(re.sub(_ADVANCE, "", subject)) - {"history"}))
+
+
+def _balance_day(text, today):
+    """Only a standalone balance question may replace the movement report."""
+    subject, as_of, day = text.strip(" ?!.").partition(" as of ")
+    if not re.search(_OPEN_ADVANCE, subject) or "history" in _tokens(subject):
+        return
+    if not as_of:
+        return str(today)
+    period = comparisons.postings.example(day, today)
+    if (match := re.fullmatch(r"(\d{1,2}) \w+ \d{4}", day)) and "month" in period:
+        day = f"{period['month']}-{int(match[1]):02d}"
+    elif re.fullmatch(r"\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4}", day):
+        day = period["from"]
+    try:
+        return str(comparisons.date.fromisoformat(day))
+    except ValueError:
+        return None
+
+
+def _prepayment_card(card, text, today):
+    """Keep the history example unless the person asks for what is still available."""
+    spec = card["example_spec"]
+    number = re.search(_ADVANCE + r"\s+(?:(?:number|no|nr)\.?\s*|#\s*)?(\d+)\b", text)
+    if number:
+        spec["long1"] = int(number[1])
+        text = text[:number.start()] + text[number.end():]
+    elif _supplier_advance(text) and (day := _balance_day(text, today)):
+        card["example_spec"] = supplier_prepayments.spec(day)
+        return True
+    period = comparisons.postings.example(text, today)
+    if "month" in period:
+        try:
+            start, end = comparisons.vat_check._month(period, today)
+            spec.update(sStartDate=str(start), sEndDate=str(end))
+        except (ValueError, OverflowError):
+            pass
+    elif "from" in period:
+        onwards = re.search(r"\b(?:from|since|alates)\s+\d{4}[.?!]?$", text)
+        spec.update(sStartDate=period["from"], sEndDate=str(today) if onwards else period["until"])
+
+
+def _credit_target(text):
+    if re.search(_CREDIT, text):
+        if re.search(r"\b(?:customer " + _CREDIT + r"|kreeditarv\w* klient\w*)", text):
+            return "IVVc"
+        if re.search(r"\b(?:supplier|vendor|purchase|ostu|tarnija\w*|hankija\w*) " + _CREDIT +
+                     r"|\b(?:from (?:our |the )?(?:suppliers?|vendors?)|esitasid? (?:meile )?(?:tarnijad|hankijad))\b", text):
+            return "PL/purchase-invoice-journal"
+        if re.search(_RETURN, text):
+            return "IVVc"
+
+
 _FIRST = (
+    ("PRVc", r"\b(?:(?:which|what|list|show) projects\b.*\b(?:start|started|starting|began)|"
+             r"(?:millis\w*|näita|loetle) projekt(?:id|e)\b.*\b(?:alga|alust)\w*)\b"),
+    ("PLDefVc", r"\b(?:price lists|hinnakirj\w*)\b.*\b(?:names?|called|codes?|nim\w*|kood\w*)\b|"
+                r"\b(?:names?|codes?)\b.*\bprice lists\b"),
+    ("ExcAEVc", r"^(?:expenses awaiting reimbursement|hüvitamata kulud)\W*$|"
+                r"^(?=.*\b(?:employees?|staff|claims?|töötaja\w*|kulutus\w*)\b)"
+                r"(?=.*\b(?:expenses?|reimbursements?|kulu(?:tus\w*|d|sid))\b)"
+                r"(?=.*\b(?:unpaid|unreimbursed|outstanding|due|owe|awaiting reimbursement|hüvitamata|maksmata)\b)"),
+    ("PRVc", r"^(?:(?:list projects|(?:(?:give|show) me the )?project list)(?: with customers? and start dates?)?|"
+             r"project codes|projektijuht|"
+             r"(?:näita )?projekt(?:id|ide nimekir\w*)(?: koos klien\w* ja alguskuupäev\w*)?)\W*$"),
+    ("SL/prepayment-history-s-l", r"\b(?:customer prepayment history|customer (?:advance|prepayment) (?:cash )?refunds?|"
+                                  r"klient\w* ettemaksete ajalugu|klient\w* ettemakse\w* .*tagasi)\b"),
+    ("ARPayVc", r"\b(?:unused customer advances|open customer prepayments|customers\b.*\bunused prepayments|"
+                r"ettemaksust alles|klient\w* (?:on veel )?(?:kasutamata ettemakse\w*|ettemaksujää\w*))\b"),
+    ("PLDefVc", r"^(?:(?:which|what) price lists do we have|(?:list|show) (?:our |all )?price lists|"
+                r"millised hinnakirjad meil on|näita hinnakirju)\W*$"),
+    ("SL/item-price-list-statistics", r"^price list\W*$"),
+    ("RetPUVc", r"\b(?:(?:supplier|vendor) returns|returns? to (?:suppliers?|vendors?)|tagastused (?:tarnija|hankija)\w*)\b"),
+    ("RetVc", r"\b(?:customer returns|customers return\b|returned by item and customer|"
+              r"kliendid\b.*\btagastasid|tagastused artiklite ja klientide kaupa)\b"),
+    ("StockTakeVc", comparisons.stocktaking.DOCUMENTS),
     ("SO/outstanding-orders",
      r"^\W*(?:(?:show|list|give)(?: me| us)? |what are )?(?:all |the |our )*(?:open|outstanding) sales orders\W*$|"
      r"^\W*(?:(?:näita|loetle) )?(?:mulle |meile |kõi(?:k|ki) |meie )*(?:avatud|täitmata) müügitellimus(?:i|ed|te nimekir\w*)\W*$"),
@@ -342,6 +432,11 @@ def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywor
                 and (r["id"] not in comparisons.ENTRIES or comparisons.matches(r["id"], question, keywords))
                 and (not r["country_words"] or r["id"].casefold() == exact
                      or any(word.startswith(r["country_words"]) for word in words))}
+    if any(word.startswith(_PAYROLL) for word in words):
+        eligible.pop("ExcAEVc", None)
+    supplier = _supplier_advance(exact or (keywords or "").casefold())
+    if supplier:
+        eligible.pop("ARPayVc", None)
     phrasings = [frozenset(_tokens(question))]
     extra = frozenset(_tokens(keywords))
     if extra and extra != phrasings[0]:
@@ -359,11 +454,17 @@ def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywor
 
     first = next((rid for text in (question, keywords) for rid, asked in _FIRST
                   if rid in eligible and re.search(asked, (text or "").casefold())), None)
+    if first == "RetPUVc" and re.search(r"\b(?:fifo|costs?|reasons?|omahind\w*|põhjus\w*)\b", f"{question} {keywords}", re.I):
+        first = None
     own = comparisons.own_words(question, keywords)
     if own in eligible:
         first = own
     elif comparisons.ENTRIES.keys() & eligible.keys():
         first = None
+    elif supplier and supplier_prepayments.ID in eligible:
+        first = supplier_prepayments.ID
+    if (credit := _credit_target(exact)) in eligible:
+        first = credit
 
     # A caller can request a card for an id from more, with the same gates.
     first = next((rid for rid in eligible if rid.casefold() == exact), first)
@@ -522,11 +623,30 @@ def _answer(catalogue, scored, question, module, limit, keywords, refusal, compa
     matches = [_match(row, score, wanted, refusal(row), company) for row, score, wanted in scored[:limit]]
     top = scored[0][1] if scored else 0.0
     result = {"matches": matches, "hint": _hint(matches, top, module)}
+    text = (question or keywords or "").casefold()
     absent = not_in_books(question, keywords)
     if absent:
         result["not_in_books"] = absent
     _with_run_cards(matches, catalogue)
+    credit = _credit_target(text)
     for match in matches:
+        if match["id"] == supplier_prepayments.ID and "run" in match:
+            if _prepayment_card(match["run"], text, comparisons.date.today()):
+                result["hint"] = ('Show each currency and its base value. If the balance is unavailable, say '
+                                  '"I could not verify the outstanding balance of supplier prepayments."')
+        if match["id"] == credit == "IVVc":
+            company_arg = f", company={json.dumps(company)}" if company is not None else ""
+            match["call"] = ('find_records(register="IVVc", sort="InvDate", range="from:to", '
+                             'where={"InvType":"3"}' + company_arg + ")")
+        if match["id"] == credit == "PL/purchase-invoice-journal" and "run" in match:
+            match["run"]["example_spec"].update({"flags[3]": False, "flags[4]": False, "flags[5]": True})
+        if match["id"] == comparisons.ITEM_STOCK and "run" in match and comparisons.item_history(question, keywords):
+            match["run"]["example_spec"]["history"] = "yes"
+        if match["id"] == comparisons.quotations.RESULTS and "run" in match:
+            if decision := comparisons.quotations.decision(question, keywords):
+                match["run"]["example_spec"]["decision"] = decision
+                if decision == "accepted" and comparisons.quotations.without_order(text):
+                    match["run"]["where"] = {"Order": ""}
         if match["id"] == comparisons.postings.ID and "run" in match:
             match["run"]["example_spec"] = comparisons.postings.example(question or keywords, comparisons.date.today())
         if (match["id"] == comparisons.PAYMENTS and "run" in match
@@ -691,6 +811,8 @@ def _call(row: dict, kind: str) -> str:
     if kind == "report":
         return f"run_report(id={name}, spec={{...}})"
     route = row.get("route_call") or ""
+    if row["id"] == "PLDefVc" and row.get("route_sort") == "Code":
+        return 'find_records(register="PLDefVc", sort="Code", max_rows=200)'
     if (match := _ROUTE_CALL.fullmatch(route)) and match[1] == row["id"]:
         return route
     keys = row["keys"]
@@ -734,7 +856,11 @@ def _hint(matches: list, best: float, module: str) -> str:
 
 
 def example_spec(doc: dict) -> dict:
-    return dict((doc.get("verified") or {}).get("spec") or {})
+    spec = dict((doc.get("verified") or {}).get("spec") or {})
+    if doc.get("id") == supplier_prepayments.ID and spec.pop("flags[5]", False):
+        today = comparisons.date.today()
+        spec.update(sStartDate=f"{today.year}-01-01", sEndDate=str(today))
+    return spec
 
 
 def run_card(doc: dict) -> dict:

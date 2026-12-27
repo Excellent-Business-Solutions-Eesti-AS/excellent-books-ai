@@ -33,7 +33,7 @@ _ITEM = (r"\b(where did (my |our |the )?stock go|kuhu .*?(?:laoseis|artikkel \S+
          r"how many \S+ are on hand|palju on \S+ .*?laos .*?vaba|"
          r"palju artiklit \S+ on laos|stock shows .*?deliver only|laos on .*?lähetada ainult|"
          r"(?:item|artiklit|artikli|artikkel) \S+.*?(?:in stock|vaba|laos)|(?:in stock|free) for item \S+)")
-_WAITING = (r"\b(?:stock (?:documents?|paperwork)|deliver(?:y|ies)|goods receipts?|stock movements?|write-offs?|returns?|stocktakings?|"
+_WAITING = (r"\b(?:stock (?:documents?|paperwork|counts?)|deliver(?:y|ies)|goods receipts?|stock movements?|write-offs?|returns?|stocktakings?|"
             r"laodokumen\w*|lähetus\w*|laosissetulek\w*|laoliikumis\w*|laomahakandmis\w*|tagastus\w*|inventuur\w*)\b")
 # "Confirm the goods receipts" asks for the list with its ready call. One receipt by number, why and how are other questions.
 _TO_CONFIRM = (r"^(?!.*\b(?:why|can't|cannot|how|undo|reverse|cancel|remove|miks|ei saa|kuidas|tühista\w*|tagasi)\b)(?!.*\d{3}).*(?:\bconfirm(?:ing|ation)?\b.*\bgoods receipts\b|"
@@ -54,7 +54,8 @@ def matches(item, question, keywords):
             return not item
         if re.search(_OTHER, re.sub(r"\b(?:purchase orders? due|ostutellimused saabuvad|can (?:still )?be sold)\b", "", text)):
             return False
-        if re.search(_WAITING, text) and re.search(r"\b(unconfirmed|unapproved|not (?:yet )?(?:confirmed|approved)|pending|kinnitamata|vastu võtmata)\b", text):
+        pending = re.sub(r"\b(?:excluding|exclude|without|except|no|not) (?:the )?drafts?\b", "", text)
+        if re.search(_WAITING, text) and re.search(r"\b(unconfirmed|unapproved|not (?:yet )?(?:confirmed|approved)|pending|drafts?|kinnitamata|vastu võtmata)\b", pending):
             return not item
         if re.search(_ITEM, text):
             return item

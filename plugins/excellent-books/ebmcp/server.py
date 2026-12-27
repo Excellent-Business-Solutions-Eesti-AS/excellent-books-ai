@@ -99,17 +99,15 @@ RULES:
 find_report first for: what needs me today; month results; why profit changed; object result; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
 month close, VAT check, late entries; postings: account, text, amount; e-invoices to enter; confirm purchase invoices; confirm goods receipts; prices: below cost, rises, new;
 orders: status, to invoice, deliver; incoming goods; item prices; item table; customer table; supplier table; stock: free, unsold,
-to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; can't confirm/change;
+to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; stocktaking; can't confirm/change;
 contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
-Unknown field: describe_register.
-
+Unknown field? describe_register.
 One call at a time to Books.
-- find_report(question): English keywords if non-English; never guess a report id. Use its `run` card.
-- run_report(id, spec): `language`, `periods`. Headings for `where`, `sum`, `group_by`.
-@@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. Codes: where={key: [up to 100]}. Open receivables
-  ARVc, payables APVc; RVal is OUTSTANDING, never turnover.
-- show_documents(register, numbers): 1-3 documents, TRVc by printed number (ARVE.286). links=true.
+- find_report(question): English keywords if non-English; never guess a report id. Use `run`.
+- run_report(id,spec): `language`, periods. Headings for where/sum/group_by.
+@@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. where={key:[up to 100]}. Receivables ARVc, payables APVc. RVal is OUTSTANDING, never turnover. Price lists PLDefVc max_rows=200.
+- show_documents(register,numbers): 1-3, TRVc by printed no. (ARVE.286). links=true.
   File: download="pdf" or attachment name. Relay `printed`.
 Excel: download="excel" in run_report/find_records; give link/path.
 """
@@ -1670,7 +1668,8 @@ async def find_report(question: Annotated[str, Field(description=(
     (before reminders); which purchase invoices are not confirmed, with the confirmation ready to plan; which goods receipts wait for confirmation, ready to plan;
     what to pay to suppliers this week or next, and what is overdue, with one payment draft ready to plan;
     received e-invoices that are not purchase invoices yet;
-    which quotations to chase and how many were won; why an invoice cannot be changed or un-confirmed;
+    which quotations to chase and how many were won; accepted quotations; stocktaking differences;
+    why an invoice cannot be changed or un-confirmed;
     contracts due for invoicing; what is missing or double on item and customer cards; what the person can ask here.
 
     Args:
@@ -2030,6 +2029,13 @@ def _excel_download(live, result, columns, filters, doc, language):
     if doc and doc["id"].startswith("MCP/"):    # our own rows: text that looks like a number is a code
         kinds = {c: "text" for c in columns
                  if any(isinstance(r.get(c), str) and excel._kind(r[c]) == "number" for r in rows)}
+        if doc["id"] == comparisons.stocktaking.ID:
+            codes = result["header"][:3]
+            kinds.update(dict.fromkeys(codes, "text"))
+            if groups:
+                for key, field in zip(("key", "key2"), group_fields or [filters.get("Group by")]):
+                    if field in codes:
+                        kinds[key] = "text"
     if register := result.get("register"):
         types = result.get("field_types", {})
         marked = set(result.get("mark_fields", []))
@@ -2331,7 +2337,9 @@ def _hr_join(join):
 async def find_records(register: Annotated[str, Field(description=(
                            "Register code: CUVc contacts and customers, INVc items, IVVc sales "
                            "invoices, ARVc unpaid sales invoices, APVc unpaid purchase invoices, "
-                           "ORVc sales orders. Choose it yourself."))],
+                           "ORVc sales orders, PRVc projects, PLDefVc price lists, ARPayVc open customer "
+                           "prepayments, ExcAEVc unpaid expense claims, RetVc customer returns, "
+                           "StockTakeVc stocktakings. Choose it yourself."))],
                        sort: Annotated[str, Field(description=(
                            "Key field to sort and range by. Choose it yourself, never ask the "
                            "person: Code for CUVc and INVc, SerNr for one document (InvoiceNr on ARVc), "
@@ -2360,6 +2368,19 @@ async def find_records(register: Annotated[str, Field(description=(
 
     Catalogued so far:
 
+    - Projects: find_records(register="PRVc", sort="Code"). For one customer sort by CustCode.
+      For a period filter StartDate with where on the whole list.
+    - Price lists: find_records(register="PLDefVc", sort="Code", max_rows=200). Leave range out.
+    - Unused customer prepayments: find_records(register="ARPayVc", sort="CUPNr", sum=["BookRVal"], max_rows=200).
+      Show payments on account without a prepayment number separately.
+    - Unpaid expense claims: find_records(register="ExcAEVc", sort="ExpenceNr", sum=["BookRVal"], max_rows=200).
+      BookRVal gives the reported amount in base currency. Books lists these claims as unpaid.
+      If a claim has been partly reimbursed, verify the remaining balance.
+    - Confirmed customer returns: find_records(register="RetVc", sort="TransDate", range="2026-10-01:2026-12-26",
+      group_by="ArtCode,CustCode", sum=["Quant"]). For details request SerNr TransDate CustCode CustName OrdNr
+      SHNr ArtCode Quant SerialNr. Keep supplier returns (RetPUVc) and credit notes (IVVc by InvDate,
+      where={"InvType":"3"}) separate. A credit note may cover the same return or only adjust the amount.
+    - Stocktaking documents: find_records(register="StockTakeVc", sort="SerNr").
     - `ARVc` — open sales invoices. Keys: `CustCode`, `DueDate`, `InvoiceNr`.
     - `APVc` — open purchase invoices. Keys: `VECode`, `DueDate`. A supplier given by name
       is found here or on `VIVc` (all purchase invoices) with

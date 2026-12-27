@@ -530,7 +530,8 @@ def read_block(session, register: str, entry: dict, span: str = "",
 # -- an invoice in another currency (Kaupo, 2026-10-01, Q2) ----------------------------------
 
 SERIALS = 20            # invoice numbers named in a currency split; the count covers them all
-OPEN_INVOICE_CURRENCY = {"ARVc": "ARCurncyCode", "APVc": "CurncyCode"}
+OPEN_INVOICE_CURRENCY = {"ARVc": "ARCurncyCode", "APVc": "CurncyCode",
+                         "ARPayVc": "CurncyCode", "ExcAEVc": "ERCurncyCode"}
 
 
 _TO_INVOICE_INPUTS = ("Shipd2", "Invd", "Quant", "Sum")
@@ -570,6 +571,9 @@ def _other_currency(row: dict, rule: dict) -> bool:
     """True when the record's base-currency total is not its own total, past rounding."""
     amount = reports._as_number(row.get(rule["amount"]))
     base = reports._as_number(row.get(rule["base"]))
+    if rule["base"] == "BookRVal":
+        # Books supplies the booked balance even for a rate close to one. It omits zeros.
+        return (amount or 0) != (base or 0)
     if base is None:
         return False            # blank only on zero-value drafts (3 of 3,803 on :4455)
     if amount is None:
@@ -586,6 +590,8 @@ def _in_base_currency(row: dict, rule: dict) -> dict:
     converted field scales by the record's own rate, base / amount."""
     amount = reports._as_number(row.get(rule["amount"]))
     base = reports._as_number(row.get(rule["base"])) or 0.0
+    if rule["base"] == "BookRVal":
+        return {**row, rule["amount"]: row.get(rule["base"]) or "0"}
     ratio = base / amount if amount else 0.0
     out = dict(row)
     for field in rule.get("converts") or []:
@@ -666,14 +672,15 @@ def apply_currency_rule(rows: list, rule: dict, where: Optional[dict], sums: Opt
         other = list({r[serial]: r for r in other}.values())
         converted = list(converted_by_serial.values())
     # Records, not lines: a by-line read carries each record once per line (review S7).
-    count = (lambda rs: len({r.get(serial) for r in rs})) if serial and all(
+    count = (lambda rs: len({r.get(serial) for r in rs})) if serial and serial != "CUPNr" and all(
         r.get(serial) for r in matched) else len
+    markers = ("0", "-1") if serial == "CUPNr" else ()
     split = {           # keyed by the register's own noun and counted in records, like the note
         "base_currency": {noun: count(home),
                           "totals": {f: reports._total(home, f) for f in present}},
         "other_currencies": {noun: count(other),
                              "serials": list(dict.fromkeys(
-                                 r[serial] for r in other if r.get(serial)))[:SERIALS],
+                                 r[serial] for r in other if r.get(serial) and r[serial] not in markers))[:SERIALS],
                              "totals_in_base_currency": {f: reports._total(converted, f)
                                                          for f in present}},
     }
@@ -685,6 +692,9 @@ def apply_currency_rule(rows: list, rule: dict, where: Optional[dict], sums: Opt
                "" if own_currency_groups else " and group", noun,
                rule["amount"],
                rule["base"], (" " + " ".join(str(rule["say"]).split())) if rule.get("say") else ""))
+    if serial in ("CUPNr", "ExpenceNr"):
+        note = (f"Balances that differ after conversion to the base currency: {count(other)} of {count(matched)}. "
+                "The rows show the original balances. Totals use the base currency.")
     if whole_record_split:
         note = ("Of the %d %s with matching lines, %d are in another currency. "
                 "The currency_split totals cover the whole %s, once each, in the base currency."
@@ -697,6 +707,8 @@ def _one_currency_note(rows: list, rule: dict) -> str:
     """The rule checked every record and none is in another currency: say so, or the AI
     hedges ("I did not check the rest": live claude.ai test 2026-12-02, 193 open orders)."""
     serial = rule.get("serial")
+    if serial in ("CUPNr", "ExpenceNr"):
+        return "The balances match their amounts in the base currency. No conversion was needed."
     keyed = bool(serial) and all(r.get(serial) for r in rows)
     count = len({r.get(serial) for r in rows}) if keyed else len(rows)
     return ("All %d %s are in the base currency (%s equals %s on each), so the totals need no "
@@ -1987,6 +1999,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # The catalogue names some amounts too, for a Books whose listing could not be read.
     amounts = [*((rule or {}).get("negative_fields") or []),
                *(((entry or {}).get("currency_rule") or {}).get("converts") or [])]
+    if crule and crule.get("base"):
+        amounts.append(crule["base"])
     number_types = {**dict.fromkeys(amounts, "M4Val"), **types}
     predicate = reports._prepare_where(where) if where else None
     if over_cap and reads_on:
@@ -2094,7 +2108,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         if plain_list and over_cap:
             lookahead = rows[row_cap:row_cap + 1]
         rows = rows[:row_cap]
-    if by_line:
+    returns_by_customer = register == "RetVc" and group_columns == ("ArtCode", "CustCode")
+    if by_line and not returns_by_customer:
         notes.append("One row per line of each %s record, its own fields repeated on every line "
                      "— count the records by their number, not by rows." % register)
     if not rows and register in EMPTY_HERE:
@@ -2151,6 +2166,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                 reason = "not confirmed"
             notes.insert(0, f"{noun} {exact} exists. It is not counted because it is {reason}.")
         notes.append(f"Only among the first {cap:,} records read: {said}" if over_cap else said)
+    # Older invoice reads can lack the whole booked column. A blank among booked balances is zero.
+    has_base = register not in ("ARVc", "APVc") or any(r.get("BookRVal") for r in rows)
     # `where` is applied here, to the values the ERP holds.
     read_any = bool(rows)
     if where and rows:
@@ -2259,7 +2276,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                                      group_column or None, max_rows) \
             if read_any else {"rows": [], "row_count_total": 0, "truncated": False, "totals": {},
                           "groups": []}
-        if not currency and crule and rows and not over_cap:  # listings can have split totals too
+        if not currency and crule and rows and has_base and not over_cap:  # listings can have split totals too
             currency = apply_currency_rule(total_rows, crule, None, sums, group_column or None, max_rows,
                                            whole_record_split=by_item_line, own_currency_groups=own_currency_groups)
     except reports.SpecError as bad:
@@ -2429,9 +2446,14 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             for g in groups:
                 key = (g["key"], g["key2"]) if two else g["key"]
                 g["records"] = len(serials.get((key, g.get("currency")), ()))
-            notes.append("On a by-line read a group's count is its lines; `records` is how many "
-                         "%s records they belong to." % register)
+            if not returns_by_customer:
+                notes.append("On a by-line read a group's count is its lines; `records` is how many "
+                             "%s records they belong to." % register)
         answer.update(rows=[], groups=groups, groups_total=len(groups), truncated=False)
-        notes.append("Grouped by %s, %s; the rows themselves are left out. Call "
-                     "again without group_by to see them." % (" and ".join(group_columns), order))
+        if returns_by_customer:
+            notes.append("Grouped by item and customer. The count is the number of return lines. "
+                         "One return can have several lines and appear under several items.")
+        else:
+            notes.append("Grouped by %s, %s; the rows themselves are left out. Call "
+                         "again without group_by to see them." % (" and ".join(group_columns), order))
     return reports.table_answer(answer, max_rows, full_table=full_table, group_amounts=group_amounts)

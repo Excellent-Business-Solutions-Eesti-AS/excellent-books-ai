@@ -124,9 +124,20 @@ def _history(read, code, base, first, today, receipts):
     return found, end + timedelta(days=1)
 
 
-def _sales(lists, prices, card, today, base, t, unknown, notes):
+def _sales(lists, prices, card, today, base, language, unknown, notes):
     """A contact price also represents its list. Do not invent a zero for a missing price record."""
-    definitions = {rows[0]["Code"]: rows for rows in lists or []}
+    t = partial(text, language)
+    periods = defaultdict(list)
+    for rows in lists or []:
+        periods[rows[0]["Code"]].append(rows)
+
+    def status(h):
+        if h.get("StartDate", "") > today:
+            return "future"
+        return "expired" if h.get("EndDate") and h["EndDate"] < today else "current"
+
+    definitions = {code: next((d for d in reversed(group) if status(d[0]) == "current"), group[-1])
+                   for code, group in periods.items()}
     alike = Counter(code.casefold() for code in definitions)
     folded = {code.casefold(): code for code in definitions if alike[code.casefold()] == 1}
     seen, ordered = set(), []
@@ -144,7 +155,7 @@ def _sales(lists, prices, card, today, base, t, unknown, notes):
         definition = definitions.get(known)
         h = definition[0] if definition else {}
         start, end = h.get("StartDate", ""), h.get("EndDate", "")
-        state = "future" if start > today else "expired" if end and end < today else "current"
+        state = status(h)
         rank = 3 if definition and state != "current" else 2 if not definition else int(bool(contact))
         remarks = list(terms(r, definition)) if definition else []
         if h.get("PLReplCode"):
@@ -154,13 +165,36 @@ def _sales(lists, prices, card, today, base, t, unknown, notes):
                    vat=t("included" if _value(h, "InclVAT") else "excluded") if definition else unknown,
                    start=start, until=end, state=t(state) if definition else unknown, remark=", ".join(remarks))
         ordered.append((rank, row))
-    missing = [d for k, d in definitions.items() if k not in seen]
+    missing = [code for code in definitions if code not in seen]
     if prices is not None and missing:
         groups = defaultdict(list)
-        for d in missing[:item_overview._SHOWN]:
-            groups[", ".join(terms({"ArtCode": card["Code"]}, d))].append(d[0]["Code"])
-        labels = [", ".join(codes) + (f" ({detail})" if detail else "") for detail, codes in groups.items()]
-        notes.append(t("missing", n=len(missing), lists=" / ".join(labels) + (" …" if len(missing) > item_overview._SHOWN else "")))
+
+        def note(shown):
+            labels = [", ".join(codes) + (f" ({detail})" if detail else "") for detail, codes in groups.items() if codes]
+            if shown < len(missing):
+                labels.append("… " + say(language, "cmp.way.more", n=len(missing) - shown))
+            return t("missing", n=len(missing), lists=" / ".join(labels))
+
+        def label_for(head):
+            label = " — ".join(filter(None, (head["Code"], head.get("Comment"))))
+            start, end = head.get("StartDate"), head.get("EndDate")
+            if start or end:
+                label += f" ({start or '…'} – {end or '…'})"
+            return label
+
+        shown = 0
+        for code in missing[:item_overview._SHOWN]:
+            added = []
+            for definition in periods[code]:
+                codes = groups[", ".join(terms({"ArtCode": card["Code"]}, definition))]
+                codes.append(label_for(definition[0]))
+                added.append(codes)
+            if len(note(shown + 1)) > 6000:
+                for codes in added:
+                    codes.pop()
+                continue
+            shown += 1
+        notes.append(note(shown))
     return [r for _, r in sorted(ordered, key=lambda pair: pair[0])]
 
 
@@ -229,7 +263,7 @@ def run(reader, spec, language, hr_gate, today):
         notes.append(t("no_match"))
     vat = t("included" if _value((settings or [{}])[0], "BasePriceInclVAT") else "excluded") if settings is not None else unknown
     sales = [dict(kind=t("base"), price=card.get("UPrice1", ""), currency=base, vat=vat)]
-    sales.extend(_sales(lists, prices, card, today.isoformat(), base, t, unknown, notes))
+    sales.extend(_sales(lists, prices, card, today.isoformat(), base, language, unknown, notes))
     rows.extend(dict(r, factor=card.get("PriceFactor", "")) for r in sales)
     counts = Counter(r["kind"] for r in rows)
     notes.insert(0, ", ".join(f"{kind} ({n})" for kind, n in counts.items()))
