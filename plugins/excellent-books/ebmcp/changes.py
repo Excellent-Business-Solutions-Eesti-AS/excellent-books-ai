@@ -1671,6 +1671,109 @@ def _check_manual_transaction(session, record_id: str, header: dict) -> list:
     return years
 
 
+_TR_RATES = ("FrRate", "ToRateB1", "ToRateB2", "BaseRate1", "BaseRate2")
+_TR_SIDES = {"DebVal": "CredVal", "CredVal": "DebVal", "DebVal2": "CredVal2", "CredVal2": "DebVal2",
+             "CurDebVal": "CurCredVal", "CurCredVal": "CurDebVal"}
+# Books recalculates currency amounts if the base amount follows them (probe C).
+_TR_WIRE = ("AccNumber", "Curncy", *_TR_RATES, *_TR_SIDES, "Objects", "VATCode", "Comment", "CompCode",
+            "BranchCode", "ExtraComment", "TaxTemplateCode", "Qty", "NomVal")
+_TR_READ = ("IntYc", "Number", "TransDate", "Comment", "stp", "ovst", *_TR_WIRE)
+_TR_NUMERIC = frozenset((*_TR_RATES, *_TR_SIDES, "Qty", "NomVal", "ovst"))
+_TR_SYSTEM = frozenset((
+    "stp", "ovst", "SerNr", "DueDate", "UpdDate", "BRSerNr", "BRRowNr", "Typ", "CorspSer", "Sign",
+    "OldTransDate", "CorrNr", "CorrDate", "CorrYc", "Reconsf", "ReconCode", "ReconDate", "ACShort",
+    "TAccNumber", "TFromFileName", "TFromCode", "SAFTType", "RvrsVATCode"))
+
+
+def _reversal_text(language, key, **args):
+    return preview_texts.render(message("reversal_" + key, **args), language)
+
+
+def _reversal_source(session, source, language):
+    from . import documents, records
+
+    for register, names in (("TRVc", _TR_READ),
+                            ("YearBlock", ("IntYc", "StartDate", "EndDate"))):
+        if refused := records._read_refusal(register, "", names):
+            raise ChangeError(refused["why"])
+    key = source.removeprefix("TRVc:")
+    if re.fullmatch(r"[^/:\s]+\.[0-9]+", key):
+        resolved = documents._printed_transaction(session, key, 30)
+        if isinstance(resolved, dict):
+            if resolved["error"] == "printed_number_unavailable":
+                raise ChangeError(_reversal_text(language, "id"))
+            raise ChangeError(resolved["why"])
+        key = "/".join(resolved)
+    elif not source.startswith("TRVc:") or not _TRANSACTION_ID.fullmatch(key):
+        raise ChangeError(_reversal_text(language, "id"))
+    header, rows, raw = _read_whole(session, "TRVc", key)
+    if header is None:
+        raise ChangeError(_reversal_text(language, "missing", entry=key))
+    years = _check_manual_transaction(session, key, header)
+    return key, header, rows, fingerprint(header, rows, raw), years
+
+
+def _reversal_rows(rows, language):
+    result, omitted = [], set()
+    for number, row in rows.items():
+        if row.get("ovst", "0") != "0":
+            continue
+        if row.get("stp") != "1":
+            raise ChangeError(_reversal_text(language, "type", line=number, kind=row.get("stp", "–")))
+        omitted.update(k for k in _public_fields(row, "TRVc") if k not in _TR_WIRE and k not in _TR_SYSTEM)
+        line = {_TR_SIDES.get(k, k): row[k] for k in _TR_WIRE if k in row}
+        for k in ("Qty", "NomVal"):
+            if k in row:
+                if not _WIRE_NUMBER.fullmatch(row[k]):
+                    raise ChangeError(_reversal_text(language, "value", line=number, field=k))
+                line[k] = format(Decimal(row[k]).copy_negate(), "f")
+        result.append(line)
+    return result, omitted
+
+
+def _posting_value(field, value):
+    # Account and object codes keep leading zeros. Books omits zero amounts.
+    if field in _TR_NUMERIC:
+        if not value:
+            return Decimal(0)
+        if _WIRE_NUMBER.fullmatch(value):
+            return Decimal(value)
+    return value
+
+
+def _existing_reversal(session, source, day, lines):
+    """One optional indexed read. Compare posting fields in order, never the generated header comment."""
+    from . import records
+
+    if records._read_refusal("TRVc", "TransDate", _TR_READ):
+        return
+    span = f"{day}:{day}"
+    try:
+        reply = session.rest_get("/TRVc", sort="TransDate", range=span, timeout=4)
+        entries = write_outcome.checked_records(reply, "TRVc", lines=True)
+    except (erp.SignInAgain, erp.CompanyAccessError):
+        raise
+    except (erp.ErpError, OSError, erp.HTTPException):
+        return
+    echo = erp.data_attrs(reply.body)
+    if echo.get("sort") != "TransDate" or echo.get("range") not in (day, span):
+        return
+
+    def posting(row):
+        return tuple(_posting_value(k, row.get(k)) for k in _TR_WIRE)
+
+    expected = [posting(line) for line in lines]
+    for head, rows in entries:
+        key = _composite_id("TRVc", head)
+        if head.get("TransDate") != day or key == source or not _TRANSACTION_ID.fullmatch(key):
+            continue
+        active = [r for r in rows.values() if r.get("ovst", "0") == "0"]
+        if (len(active) == len(lines) and all(r.get("stp") == "1" for r in active)
+                and [posting(r) for r in active] == expected):
+            return key
+    return ""  # The read succeeded and no reversal matched. None means the check failed.
+
+
 def _preview_name(record):
     name = record and record.get("Name")
     if name and not has_control(name):
@@ -2111,9 +2214,10 @@ def _plan_files(session, register, record_id, attach, preview, payload, reservat
 
 
 def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
-         record_id=None, *, language: str | None = None, attach=None) -> dict:
+         record_id=None, *, language: str | None = None, attach=None, from_record=None) -> dict:
     """Checks the change and returns its preview and plan_id. Writes nothing."""
-    drawn = _draft(session, register, fields, rows, record_id, language=language, attach=attach)
+    drawn = _draft(session, register, fields, rows, record_id, language=language, attach=attach,
+                   from_record=from_record)
     if isinstance(drawn, dict):
         return drawn                            # stopped by the control file
     register = drawn.payload["register"]
@@ -2136,10 +2240,17 @@ class Draft(NamedTuple):
     source: tuple = ()          # a conversion: the source document, (header, rows)
 
 
-def _draft(session, register, fields, rows, record_id, *, language, attach=None) -> Draft | dict:
+def _draft(session, register, fields, rows, record_id, *, language, attach=None, from_record=None) -> Draft | dict:
     stopped = control.register_refusal(register, write=True)   # before the listing is read
     if stopped:
         return stopped
+    if from_record is not None:
+        if register.casefold() != "trvc":
+            raise ChangeError(_reversal_text(language, "id"))
+        conflicts = [k for k, given in (("rows", rows is not None), ("record_id", record_id),
+                                        ("attach", attach is not None)) if given]
+        if conflicts:
+            raise ChangeError(_reversal_text(language, "arguments", names=", ".join(conflicts)))
     if attach is not None and not isinstance(attach, list):
         raise ChangeError("Give attach as a list of files.")
     attach_only = bool(attach) and not fields and not rows
@@ -2152,6 +2263,19 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
     if fields is not None and not isinstance(fields, dict):
         raise ChangeError("fields is a set of field names and values.")
     header = {str(k): _value(v) for k, v in (fields or {}).items()}
+    years, reversal_id, source_digest = None, "", ""
+    if from_record is not None:
+        if extra := header.keys() - {"TransDate", "Comment"}:
+            raise ChangeError(_reversal_text(language, "fields", names=", ".join(sorted(extra))))
+        if not header.get("TransDate"):
+            raise ChangeError(_reversal_text(language, "date"))
+        reversal_id, original, source_rows, source_digest, years = _reversal_source(session, from_record, language)
+        rows, omitted = _reversal_rows(source_rows, language)
+        # Write recipes section 19 verified a 300-character comment.
+        comment = _reversal_text(language, "comment", entry=reversal_id)
+        if original.get("Comment"):
+            comment += ": " + original["Comment"]
+        header.setdefault("Comment", comment[:300])
     lines = _lines(rows, update=bool(record_id))
     if len(lines) > MAX_ROWS:
         raise ChangeError("%d lines is more than this connector writes at once (%d). Import a "
@@ -2258,7 +2382,6 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
         if current and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(DONE_ACTIVITY_REFUSED % record_id)
     approving = _check_approval(register, header, lines, record_id)
-    years = None
 
     preview = {"status": "planned", "register": register,
                "action": "update" if record_id else "create"}
@@ -2382,6 +2505,21 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
         if supplier is not None:
             warnings += purchase_lines.show(session, preview, header, lines, supplier, cards)
     day = header.get("TransDate", (current or {}).get("TransDate") if approving else None)
+    if reversal_id:
+        old_day = original.get("TransDate", "")
+        warnings.append(message("reversal_source", entry=reversal_id, day=year_check._show(old_day) or "–",
+                                comment=original.get("Comment", "–")))
+        if omitted:
+            warnings.append(message("reversal_omitted", names=", ".join(sorted(omitted))))
+        if any(line.get("VATCode") for line in lines):
+            warnings.append(message("reversal_vat", day=year_check._show(day)))
+        if day < old_day:
+            warnings.append(message("reversal_earlier"))
+        match = _existing_reversal(session, reversal_id, day, lines)
+        if match is None:
+            warnings.append(message("reversal_unchecked"))
+        elif match:
+            warnings.append(message("reversal_already", entry=match))
     warnings += year_check.plan_warnings(session, register, day, approving, years=years)
     if about_customer:
         # First: a closed customer stops the document in Books.
@@ -2423,6 +2561,9 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
         "date_checks": date_checks,
         "zero_checks": zero_checks,
         **unfinished_write.plan_identity(session)}
+    if reversal_id:
+        # A normal POST. The conversion executor reserves "from_record" for linked documents.
+        payload["reversal_of"] = reversal_id
     path = (urllib.parse.urlsplit(session.cfg.api_base).path.rstrip("/")
             + _record_path(register, record_id or None))
     writes = tuple(("PATCH" if record_id else "POST", path,
@@ -2432,7 +2573,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None)
                           BEFORE_LINES.get(register.casefold(), frozenset())).decode("ascii"))
                    for variant in variants)
     return Draft(preview, payload, writes,
-                 fingerprint(current, current_lines, current_raw) if record_id else "", approving)
+                 fingerprint(current, current_lines, current_raw) if record_id else source_digest, approving)
 
 
 # One yes for several records: new purchase orders (1.0.88), price changes and invoices from sales
@@ -3179,6 +3320,11 @@ def _before_writing(session, planned: dict, envelope: approval.Envelope,
     writing_fields = not planned.get("attach") or bool(header or planned["lines"])
     if writing_fields and register.casefold() == "ivvc":
         _check_contact(session, register, header, planned["document_header"])
+    if key := planned.get("reversal_of"):
+        language = planned["preview_language"]
+        _, _, _, digest, _ = _reversal_source(session, "TRVc:" + key, language)
+        if digest != envelope.before:
+            raise RecordChanged(_reversal_text(language, "changed", entry=key))
     if record_id:
         if writing_fields and register.casefold() == "trvc":
             _check_manual_transaction(session, record_id, planned["document_header"])
@@ -3842,6 +3988,8 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
         return known_format[0]
 
     def field_saved(field, wanted, kept, side):
+        if planned.get("reversal_of") and side == "lines":
+            return _posting_value(field, wanted) == _posting_value(field, kept)
         if kept in (None, "") and field in zero_checks.get(side, ()) and _amount(wanted) == 0:
             return True
         if field not in date_checks.get(side, ()):
@@ -3866,6 +4014,17 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
             continue
         not_saved += [{"line": number, "field": k, "wanted": v, "stored": now.get(k, "")}
                       for k, v in fields.items() if not field_saved(k, v, now.get(k), "lines")]
+    if planned.get("reversal_of"):
+        # Books omits zeros and fills an empty Comment with the account name.
+        expected = dict(lines)
+        for number, now in stored_lines.items():
+            fields = expected.get(number, {})
+            for k in (*_TR_WIRE, "ovst"):
+                if k == "Comment" or k in fields or k not in now:
+                    continue
+                wanted = "0" if k in _TR_NUMERIC else ""
+                if not field_saved(k, wanted, now[k], "lines"):
+                    not_saved.append({"line": number, "field": k, "wanted": wanted, "stored": now[k]})
     if created and register.casefold() == "plvc" and any("line" not in e for e in not_saved):
         # Sol review 2026-12-03 MUST 1: "Already registered" in a race echoes our price and keeps
         # theirs; a price not stored as approved may not be ours.

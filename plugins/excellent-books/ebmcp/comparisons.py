@@ -30,6 +30,7 @@ from . import object_result, profit_change
 from . import postings
 from . import customer_overview, item_overview, item_prices, supplier_overview
 from . import what_to_pay
+from . import year_close
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -70,6 +71,7 @@ _CLOSE[customer_overview.ID] = customer_overview
 _CLOSE[supplier_overview.ID] = supplier_overview
 _CLOSE[what_to_pay.ID] = what_to_pay
 _CLOSE[stocktaking.ID] = stocktaking
+_CLOSE[year_close.ID] = year_close
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -1185,8 +1187,10 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 notes.append(answer.pop("budget_note"))
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
             if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID, item_prices.ID,
-                       stocktaking.ID, *_QUOTATIONS) and reader.unread:
+                       stocktaking.ID, year_close.ID, *_QUOTATIONS) and reader.unread:
                 answer.update(not_read=reader.unread, partial=True)
+            if rid == year_close.ID and answer["rows"] and not (full_table or where or group_by) and getattr(reader, "closing_entry", None):
+                answer["next"] = reader.closing_entry
             if rid == object_result.ID and reader.report_calls and not full_table and not group_by:
                 shown = [r[header[0]] for r in rows if match(r)][:len(answer["rows"])]
                 calls = [call for code, call in reader.report_calls if code in shown]

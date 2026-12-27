@@ -198,6 +198,8 @@ _OVERRIDES = {
     ("trvc", "curdebval"): ("Debit in currency", "Deebet valuutas"),
     ("trvc", "curcredval"): ("Credit in currency", "Kreedit valuutas"),
     ("trvc", "curncy"): ("Currency", "Valuuta"),
+    ("trvc", "frrate"): ("Exchange rate: currency", "Kurss: valuuta"),
+    ("trvc", "torateb1"): ("Exchange rate: base currency", "Kurss: baasvaluuta"),
     ("trvc", "intyc"): ("Subsystem", "Alamsüsteem"),
     ("vivc", "invoicenr"): ("Supplier’s invoice number", "Tarnija arve number"),
     ("vivc", "payval"): _COMMON["sum4"],
@@ -1229,6 +1231,51 @@ _MESSAGES = {
         "Excellent Books ticks Customer on a new contact. If this is a supplier, say so in the chat.",
         "Excellent Books märgib uue kontakti kliendiks. Kui see on tarnija, öelge seda vestluses.",
     ),
+    "reversal_comment": (
+        "Reversal of {entry}",
+        "Tagasikanne {entry}"),
+    "reversal_source": (
+        "Original entry {entry} ({day}) — {comment}",
+        "Algne kanne {entry} ({day}) — {comment}"),
+    "reversal_vat": (
+        "A line has a VAT code. The reversal changes the VAT return for the period containing {day}.",
+        "Real on käibemaksukood. Tagasikanne muudab selle perioodi käibedeklaratsiooni, kuhu kuulub {day}."),
+    "reversal_earlier": (
+        "The reversal date is before the original entry date.",
+        "Tagasikande kuupäev on algse kande kuupäevast varasem."),
+    "reversal_already": (
+        "It looks taken back already, by entry {entry}.",
+        "Näib, et kanne {entry} on juba selle kande tagasikanne."),
+    "reversal_unchecked": (
+        "This connector could not check whether this entry has already been taken back.",
+        "Ühendus ei saanud kontrollida, kas sellele kandele on juba tehtud tagasikanne."),
+    "reversal_omitted": (
+        "The reversal omits these line fields: {names}.",
+        "Tagasikandest jäävad välja järgmised reaväljad: {names}."),
+    "reversal_date": (
+        "Ask for the reversal date (TransDate). Use 1 January for a year-end revaluation or the original date to reverse a closing entry.",
+        "Küsige tagasikande kuupäeva (TransDate). Aastalõpu ümberhindamise korral kasutage 1. jaanuari ja lõpetuskande tühistamiseks algse kande kuupäeva."),
+    "reversal_arguments": (
+        "With TRVc from_record, omit {names}. The connector reverses the lines.",
+        "Kui kasutate registris TRVc parameetrit from_record, jätke {names} välja. Ühendus vahetab ridadel deebeti ja kreediti."),
+    "reversal_fields": (
+        "Give only TransDate and optionally Comment. Omit {names}.",
+        "Andke ainult TransDate ja soovi korral Comment. Jätke välja {names}."),
+    "reversal_id": (
+        "Give the manual entry ID with its fiscal year code and number, for example TRVc:55/4.",
+        "Andke käsitsi sisestatud kande arvestusaasta kood ja kande number, näiteks TRVc:55/4."),
+    "reversal_missing": (
+        "Books could not find entry {entry}.",
+        "Books ei leidnud kannet {entry}."),
+    "reversal_type": (
+        "Line {line} has stp {kind}. Only lines with stp 1 can be reversed.",
+        "Real {line} on stp {kind}. Tagasikande saab teha ainult siis, kui stp on 1."),
+    "reversal_value": (
+        "Line {line} has an invalid {field} value.",
+        "Real {line} on välja {field} väärtus vigane."),
+    "reversal_changed": (
+        "Entry {entry} changed since the preview. Nothing was written. Plan again.",
+        "Kanne {entry} on pärast eelvaadet muutunud. Midagi ei salvestatud. Koostage uus plaan."),
     "journal_saved": (
         "A journal entry is in the ledger as soon as it is saved.",
         "Kanne on pearaamatus kohe, kui see on salvestatud.",

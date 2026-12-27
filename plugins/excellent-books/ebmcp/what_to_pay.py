@@ -131,11 +131,11 @@ def run(reader, spec, language, hr_gate, today):
     bills = [r for r in found if r.get("SerNr") and (first_day or "0") <= r.get("DueDate", "") <= until and _value(r, "RVal") > 0]
     undated = [r for r in found if not r.get("DueDate") and _value(r, "RVal") > 0]
 
-    def advances(codes):
+    def advances(codes, reserve=0):
         """Without the history the draft stays, and says that prepayments were not checked."""
         if not codes:
             return {}, True
-        if reader.remaining() < 5 * _ADVANCE_SECONDS:
+        if reader.remaining() < max(5 * _ADVANCE_SECONDS, reserve + _ADVANCE_SECONDS):
             return {}, False
         with time_limit(reader, _ADVANCE_SECONDS):
             values = supplier_prepayments.read(reader, hr_gate, today.isoformat(), next(iter(codes)) if len(codes) == 1 else "")
@@ -204,7 +204,8 @@ def run(reader, spec, language, hr_gate, today):
         for r in bills:
             remarks[r["SerNr"]] += inside(r, invoices.get(r["SerNr"], {}))
     codes = {r["VECode"] for r in bills if r.get("VECode") and not remarks[r["SerNr"]]}
-    unused, complete = advances(codes)
+    # If the bulk read failed, keep the full time for individual invoice checks.
+    unused, complete = advances(codes, reserve=_ONE_SECONDS if whole is None else 0)
     for r in bills:
         if note := unused.get(r.get("VECode")):
             remarks[r["SerNr"]].insert(0, note)

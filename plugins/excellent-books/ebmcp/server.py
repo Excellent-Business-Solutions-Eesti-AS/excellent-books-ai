@@ -93,10 +93,10 @@ RULES:
   sentence: hide personal and sensitive data first (GDPR). A reminder, not a reason to refuse.
 - REFUSALS STAND: respect `runnable: false` and `not_runnable`. Explain the refusal and offer
   an alternative if one is supplied.
-- Empty report? Check settings and pitfalls, never "there is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
+- Empty? Check settings/pitfalls, never "there is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
 
-find_report first for: what needs me today; month results; why profit changed; object result; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change;
+find_report first for: what needs me today; month results; why profit changed; object result; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change, closing entry;
 month close, VAT check, late entries; postings: account, text, amount; e-invoices to enter; confirm purchase invoices; confirm goods receipts; prices: below cost, rises, new;
 orders: status, to invoice, deliver; incoming goods; item prices; item table; customer table; supplier table; stock: free, unsold,
 to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; stocktaking; can't confirm/change;
@@ -108,7 +108,7 @@ One call at a time to Books.
 - run_report(id,spec): `language`, periods. Headings for where/sum/group_by.
 @@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. where={key:[up to 100]}. Receivables ARVc, payables APVc. RVal is OUTSTANDING, never turnover. Price lists PLDefVc max_rows=200.
 - show_documents(register,numbers): 1-3, TRVc by printed no. (ARVE.286). links=true.
-  File: download="pdf" or attachment name. Relay `printed`.
+  download="pdf" or attachment name. Relay `printed`.
 Excel: download="excel" in run_report/find_records; give link/path.
 """
 
@@ -1652,7 +1652,7 @@ async def find_report(question: Annotated[str, Field(description=(
     One report answers each of these, so search here before reading registers: what needs the person today (a morning
     overview); how a month went for the owner; why the profit is bigger or smaller than before; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
     remind about unpaid invoices today (`reminders` holds the data for the texts); sales, purchases or gross profit by month, customer or item; whether a month can be closed and what is still open in it; why the sales or purchase ledger does not
-    match its account, or the stock value the stock account; whether Books is ready for the new year; stock not sold; orders short of stock
+    match its account, or the stock value the stock account; whether Books is ready for the new year; whether the closing entry for the year is done; stock not sold; orders short of stock
     or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
     Deficiency List are right; item prices (one item's purchase prices by supplier, base price and sales prices by price list and contact);
     prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
@@ -3070,7 +3070,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     They are saved one after the other. The first that is refused or uncertain stops the rest. Only after a confirmation
     that Books refused, with nothing changed, the others go on.
 
-    from_record makes a linked, unconfirmed document. With it, omit fields, rows, record_id and attach.
+    For the following linked, unconfirmed documents, use from_record without fields, rows, record_id or attach.
     Order: register="ORVc", from_record="QTVc:322". Invoice a quotation through an order.
     Delivery or invoice: register="SHVc" or "IVVc", from_record="ORVc:336".
     Whole credit note: register="IVVc", from_record="IVVc:724" (confirmed invoice, no prior credit).
@@ -3081,6 +3081,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     On a local connector, use attach=[{"path": "C:/files/x.pdf"}] to read a local file.
 
     Create journal entries in TRVc with TransDate and lines of AccNumber with DebVal or CredVal.
+    To reverse a manual entry, use register="TRVc", from_record="TRVc:55/4", fields={"TransDate":"2026-01-01"} and omit rows.
     Books refuses unbalanced entries. Give the transaction ID as "<year code>/<number>".
     Only manual entries with a code from the company's fiscal years can be changed here.
     Correct document-made transactions at their source in Books or plan a correcting journal entry.
@@ -3098,7 +3099,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     CustCode for one customer's own price; change one with record_id "<price list>/<item>", or
     "<price list>/<item>/<customer>" for that customer's own price.
 
-    Copying quotation lines makes an unlinked order. from_record needs Books 8.5.56.1381.
+    Copying quotation lines makes an unlinked order. Linked document conversions need Books 8.5.56.1381.
     On older builds use Create Order or Create Credit Note in Books.
     For partial credit, or any credit on an older build, use IVVc without from_record: InvType 3,
     CredInv set to the invoice number and rows with positive quantities and prices.
@@ -3163,6 +3164,10 @@ async def plan_record_change(register: Annotated[str, Field(description=(
                                               "Nothing was planned.")
                 return changes.plan_records(session_, store, register, records, language=lang)
             if from_record is not None:
+                if register.casefold() == "trvc":
+                    lang = lang or (_caller_connection().language if _hosted() else _chat_language())
+                    return changes.plan(session_, store, register, fields, rows, record_id,
+                                        language=lang, attach=attach, from_record=from_record)
                 from . import conversions
                 if fields is not None or rows is not None or record_id or attach is not None:
                     raise changes.ChangeError("With from_record, omit fields, rows, record_id and attach. "

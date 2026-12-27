@@ -120,7 +120,7 @@ def _denied(rid, language, source, detail=None):
     return {"id": rid, "error": "access_denied", "why": why}
 
 
-def _statement(reader, first, last, hr_gate, *, obj=None):
+def _statement(reader, first, last, hr_gate, *, obj=None, all_accounts=False):
     """Return the accounts and final line, a refusal, or None on read failure."""
     doc = remote_catalog.report(_REPORT)
     if not doc or reader.remaining() <= 0:
@@ -129,6 +129,8 @@ def _statement(reader, first, last, hr_gate, *, obj=None):
         return refused if refused.get("error") == "access_denied" else None
     try:
         spec = dict(_CHOICES, sStartDate=first.isoformat(), sEndDate=last.isoformat())
+        if all_accounts:  # Year close must exclude even unused Profit & Loss accounts.
+            spec["AccSpec"] = 0
         if obj is not None:
             spec["ObjStr"] = obj
         got = reports.run(doc, reader.session, spec, raw=True, timeout=min(60, reader.remaining()))

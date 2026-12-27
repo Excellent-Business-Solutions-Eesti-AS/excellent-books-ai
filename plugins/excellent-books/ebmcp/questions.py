@@ -31,7 +31,8 @@ GROUPS = {
     "books": {"month_close": "month-close",
               "trial": None, "postings": "postings", "ledger": "ledger-against-account", "stock_value": "stock-against-ledger",
               "vat_check": "vat-check", "after_vat": "late-entries",
-              "accruals": "accruals-due", "assets": "fixed-assets-check", "locked": "invoice-change-check", "year": "new-year-check"},
+              "accruals": "accruals-due", "assets": "fixed-assets-check", "locked": "invoice-change-check",
+              "year": "new-year-check", "year_close": "year-close"},
     "cards": {"items": "card-gaps", "contacts": "card-gaps"},
     "files": {"excel": None, "pdf": None},
     "changes": {"order_from_quotation": None, "invoice": None, "receive": None, "price": None},
@@ -130,6 +131,7 @@ TEXTS = {
     "ask.assets": ("Is the depreciation of November booked?", "Kas novembri amortisatsioon on kantud?"),
     "ask.locked": ("Why can't I change invoice 1023?", "Miks ma ei saa arvet 1023 muuta?"),
     "ask.year": ("Are we ready for the new year?", "Kas oleme uueks aastaks valmis?"),
+    "ask.year_close": ("Is the closing entry for the year done?", "Kas aasta lõpetamise kanne on tehtud?"),
     "ask.group.cards": ("Items and contacts", "Artiklid ja kontaktid"),
     "ask.items": (
         "Which item cards lack data or share a barcode?", "Millistel artiklikaartidel on andmed puudu või vöötkood kordub?"),

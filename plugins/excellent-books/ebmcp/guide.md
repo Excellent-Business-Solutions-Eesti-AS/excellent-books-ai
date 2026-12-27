@@ -248,6 +248,8 @@ Examples:
 - How much do we owe this supplier? Show me their latest purchase invoices and purchase orders.
 - Show me the sales price of item 2007 and how many we have in each warehouse.
 - Show me transaction ARVE.286.
+- Is the closing entry for 2025 done? How much of the profit still has to be moved to the previous years' profit?
+- Reverse transaction 2025.17 on 1 January.
 - Save sales invoice 728 as a PDF.
 - Give me all unpaid sales invoices in Excel.
 - Month-end check for December: list the sales invoices, purchase invoices, deliveries, goods receipts, receipts, payments and expense claims that are not confirmed. Then the orders that are delivered but not invoiced, and the goods received without a purchase invoice.
@@ -275,7 +277,7 @@ Approving can do more than save a record. Approving (OK) a document does what ap
 - A document approval, an incoming payment confirmation or a goods receipt does not go through until you confirm that you understand: by the tick in the approval window or, with chat approval on, by your yes to the preview that shows the warning. The connector does not take the approval off a document or mark one invalid.
 - It does not delete anything. Delete in Excellent Books.
 - It does not change settings blocks, access rights, logins, licences, timed jobs, queues, server registers, histories, or the registers Books keeps itself (open invoices, prepayments, stock status).
-- Of the transactions, it creates manual journal entries and changes only those still made by hand; a transaction Books made from a document is never changed.
+- Of the transactions, it creates manual journal entries and changes only those still made by hand; a transaction Books made from a document is never changed. It can reverse a manual entry: a new entry with debit and credit swapped, on the date you name.
 - It does not set or clear posting and status ticks other than the approval, such as a stock movement's sent tick or a production's finished tick. Set those in Excellent Books.
 - Another user can change a document between the final check and saving its approval. The connector checks it again after saving; if it reports a change, open the document in Excellent Books and correct it there.
 - On a supplier payment draft, it can write the payment mode, date, comment, invoice and amount. Order it and mark it done in Excellent Books.

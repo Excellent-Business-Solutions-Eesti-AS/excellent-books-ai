@@ -248,6 +248,8 @@ Näiteid:
 - Kui palju me sellele tarnijale võlgu oleme? Näita mulle ka viimaseid ostuarveid ja ostutellimusi.
 - Näita mulle artikli 2007 müügihinda ja laoseisu ladude kaupa.
 - Näita mulle kannet ARVE.286.
+- Kas 2025. aasta lõpetamise kanne on tehtud? Kui palju kasumist tuleb veel eelmiste perioodide kasumisse kanda?
+- Tee kandele 2025.17 tagasikanne kuupäevaga 1. jaanuar.
 - Salvesta müügiarve nr 728 PDF-failina.
 - Salvesta kõik tasumata müügiarved Exceli failina.
 - Kuu lõpu kontroll detsembri kohta: näita kinnitamata müügiarveid, ostuarveid, lähetusi, laosissetulekuid, laekumisi, tasumisi ja kuluaruandeid. Näita ka tellimusi, mis on lähetatud, aga arveldamata, ning kaupa, mis on saabunud ostuarveta.
@@ -275,7 +277,7 @@ Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK)
 - Dokumendi või laekumise kinnitamine (OK) ja laosissetuleku salvestamine eeldavad, et annate teada, et mõistate eelvaates näidatud hoiatust. Selleks märkige kinnitusaknas ruut. Kui olete vestluses kinnitamise sisse lülitanud, vastake vestluses „jah“. Ühendus ei võta dokumendilt kinnitust ära ega märgi dokumenti kehtetuks.
 - See ei kustuta midagi. Kustutage Excellent Booksis.
 - See ei muuda seadeplokke, ligipääsuõigusi, sisselogimisi, litsentse, ajastatud töid, järjekordi, serveriregistreid, ajalugusid ega registreid, mida Books ise peab (avatud arved, ettemaksed, laoseis).
-- Kannetest loob ühendus käsitsi kandeid ja muudab ainult neid, mis on endiselt käsitsi tehtud; dokumendist tekkinud kannet see ei muuda.
+- Kannetest loob ühendus käsitsi kandeid ja muudab ainult neid, mis on endiselt käsitsi tehtud; dokumendist tekkinud kannet see ei muuda. Käsitsi tehtud kandele saab ühendus teha tagasikande: uue kande Teie nimetatud kuupäevaga, kus deebet ja kreedit on vahetatud.
 - See ei sea ega eemalda postitamise ja oleku märkeid peale kinnituse, näiteks laoliikumise saadetud märget või tootmise valmis märget. Määrake need Excellent Booksis.
 - Teine kasutaja võib dokumenti muuta lõppkontrolli ja kinnituse salvestamise vahel. Pärast salvestamist kontrollib ühendus dokumendi uuesti üle. Kui ühendus annab muudatusest teada, avage dokument Excellent Booksis ja parandage see seal.
 - Tarnijale tehtava tasumise mustandile saab ühendus salvestada makseviisi, kuupäeva, kommentaari, arve ja summa. Ruudud „Tellitud“ ja „Kinnita“ märgite Excellent Booksis ise.

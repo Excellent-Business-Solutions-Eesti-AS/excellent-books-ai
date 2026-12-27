@@ -315,7 +315,7 @@ def run(reader, spec, language, hr_gate, today):
     if not reader.brief:
         advances = supplier_prepayments.read(reader, hr_gate, day)
         if advances:
-            notes.append(f"{say(language, 'cmp.supplier.unused')}: {money(sum(advances.values()))}.")
+            notes.append(text("supplier_prepayments", amount=money(sum(advances.values()))))
     foreign = Counter(code for side, field in ((income, "ARCurncyCode"), (costs, "CurncyCode")) for i in side
                       if "" < i[0] <= until and (code := i[3].get(field)) and base and code != base)
     if foreign:

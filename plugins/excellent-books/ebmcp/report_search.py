@@ -11,7 +11,7 @@ import re
 from collections import Counter, defaultdict
 from threading import Lock
 
-from . import comparisons, remote_catalog, reports, supplier_prepayments
+from . import comparisons, records, remote_catalog, reports, supplier_prepayments
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 _TARGET = re.compile(r"(?:→|->)\s*([A-Za-z0-9_]+/[a-z0-9-]+|REST\b.*)$")
@@ -112,6 +112,14 @@ NOT_IN_BOOKS = [
 # Short questions where words shared with other entries outweigh the right one. A ready answer still goes before these.
 _INVOICE_NUMBER = r"(?:no\.? |nr\.? |number )?(?=[\w/-]*\d)[\w/-]+"
 _ADVANCE = r"\b(?:pre[ -]?payments?|advances?|ettemaks\w*|avanss\w*)\b"
+_REVERSAL = (r"^(?!.*\b(?:reverse charge|pöördmaks|arve|invoice|payment|receipt|order|tellimus|laekumi|tasumi))"
+             r"(?=.*\b(?:reverse|reversal of|undo|take back|tühista|võta\b.*\btagasi|tee\b.*\b(?:tagasikanne|storno)|storneeri)\b)"
+             r"(?=.*\b(?:[0-9]+/|\w+\.)[0-9]+\b)")
+_FULL_HISTORY = r"\b(?:full (?:\w+ ){0,2}history|(?:kogu|täielik) (?:\w+ ){0,2}ajalugu)\b"
+_SUPPLIER = r"\b(?:suppliers?\b|vendors?\b|tarnija|hankija)"
+_UNPAID_ADVANCE = (r"^(?!.*\b(?:customers?\b|clients?\b|klien))(?=.*" + _SUPPLIER + r").*\b"
+                   r"(?:(?:unpaid|outstanding) (?:(?:supplier|vendor) )?(?:advance|prepayment) invoices?\b"
+                   r"|(?:tasumata|maksmata) (?:(?:tarnija|hankija)\w* )?ettemaksuarv\w*)")
 _OPEN_ADVANCE = r"\b(?:unused|remaining|available|balances?|open|outstanding|kasutamata|avatud|alles|(?:ettemaksu)?jää[kg]\w*)\b"
 _BALANCE_WORD = (r"suppliers?|vendors?|list|much|there|any|still|remain|right|now|today|"
                  r"tarnija\w*|hankija\w*|millis\w*|summas|näita|veel|juures|tehtud|makstud|praegu")
@@ -122,9 +130,10 @@ _RETURN = r"\b(?:return(?:s|ed)?|(?:kauba|kliendi)?tagasta?\w*)\b"
 def _supplier_advance(text):
     """A supplier mentioned elsewhere in the question does not make it a supplier balance."""
     subject = text.partition(" as of ")[0]
-    return (re.search(_ADVANCE, subject) and re.search(r"\b(?:suppliers?\b|vendors?\b|tarnija|hankija)", subject)
-            and all(re.fullmatch(_BALANCE_WORD + "|" + _OPEN_ADVANCE, word)
-                    for word in _tokens(re.sub(_ADVANCE, "", subject)) - {"history"}))
+    return (re.search(_ADVANCE, subject) and re.search(_SUPPLIER, subject)
+            and ((re.search(_FULL_HISTORY, subject) and "customer" not in _topics(subject))
+                 or all(re.fullmatch(_BALANCE_WORD + "|" + _OPEN_ADVANCE, word)
+                        for word in _tokens(re.sub(_ADVANCE, "", subject)) - {"history"})))
 
 
 def _balance_day(text, today):
@@ -165,6 +174,8 @@ def _prepayment_card(card, text, today):
     elif "from" in period:
         onwards = re.search(r"\b(?:from|since|alates)\s+\d{4}[.?!]?$", text)
         spec.update(sStartDate=period["from"], sEndDate=str(today) if onwards else period["until"])
+    elif re.search(_FULL_HISTORY, text):
+        spec.update(sStartDate=records.LOWEST_DATE, sEndDate=str(today))
 
 
 def _credit_target(text):
@@ -179,6 +190,7 @@ def _credit_target(text):
 
 
 _FIRST = (
+    ("APVc", _UNPAID_ADVANCE),
     ("PRVc", r"\b(?:(?:which|what|list|show) projects\b.*\b(?:start|started|starting|began)|"
              r"(?:millis\w*|näita|loetle) projekt(?:id|e)\b.*\b(?:alga|alust)\w*)\b"),
     ("PLDefVc", r"\b(?:price lists|hinnakirj\w*)\b.*\b(?:names?|called|codes?|nim\w*|kood\w*)\b|"
@@ -623,11 +635,21 @@ def _answer(catalogue, scored, question, module, limit, keywords, refusal, compa
     matches = [_match(row, score, wanted, refusal(row), company) for row, score, wanted in scored[:limit]]
     top = scored[0][1] if scored else 0.0
     result = {"matches": matches, "hint": _hint(matches, top, module)}
+    if re.search(_REVERSAL, f"{question} {keywords}", re.I):
+        result["hint"] = ('To reverse a manual entry use plan_record_change(register="TRVc", from_record="TRVc:<number as printed>", '
+                          'fields={"TransDate": "<date>"}), not a report. Ask for the date.')
     text = (question or keywords or "").casefold()
     absent = not_in_books(question, keywords)
     if absent:
         result["not_in_books"] = absent
     _with_run_cards(matches, catalogue)
+    company_arg = f", company={json.dumps(company)}" if company is not None else ""
+    if matches and matches[0]["id"] == "APVc" and matches[0]["runnable"] and re.search(_UNPAID_ADVANCE, text):
+        code = re.search(_SUPPLIER + r"\s+([a-z]*\d+)[.?!]?$", question or keywords, re.I)
+        span = f"{code[1]}:{code[1]}" if code else "from:to"
+        matches[0]["call"] = f'find_records(register="APVc", sort="VECode", range="{span}"{company_arg})'
+        result["hint"] = ("Use VECode for the supplier. APVc lists all open purchase invoices. "
+                          "Ask how to identify advance invoices before treating any as advances.")
     credit = _credit_target(text)
     for match in matches:
         if match["id"] == supplier_prepayments.ID and "run" in match:
@@ -635,7 +657,6 @@ def _answer(catalogue, scored, question, module, limit, keywords, refusal, compa
                 result["hint"] = ('Show each currency and its base value. If the balance is unavailable, say '
                                   '"I could not verify the outstanding balance of supplier prepayments."')
         if match["id"] == credit == "IVVc":
-            company_arg = f", company={json.dumps(company)}" if company is not None else ""
             match["call"] = ('find_records(register="IVVc", sort="InvDate", range="from:to", '
                              'where={"InvType":"3"}' + company_arg + ")")
         if match["id"] == credit == "PL/purchase-invoice-journal" and "run" in match:

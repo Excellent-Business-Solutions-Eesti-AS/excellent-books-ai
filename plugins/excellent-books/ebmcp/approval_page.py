@@ -978,7 +978,7 @@ _NOTES = ("confirm", "note")
 def _changes_existing_record(envelope):
     """The race gap exists wherever an existing record is changed, whatever the label:
     OK-ing a document is a PATCH with operation "approve" (review M2)."""
-    return envelope.kind in ("record_change", "records") and (
+    return envelope.operation != "create" and envelope.kind in ("record_change", "records") and (
         envelope.before != "" or any(write[0] == "PATCH" for write in envelope.writes))
 
 
