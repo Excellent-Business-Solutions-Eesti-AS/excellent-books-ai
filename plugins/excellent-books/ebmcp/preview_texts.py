@@ -238,7 +238,7 @@ _REGISTER_CHECKBOXES = frozenset({("cuvc", "cutype"), ("cuvc", "vetype"), ("puvc
 _RECORD_TYPES = {
     "ivvc": ("Sales invoice", "Müügiarve"),
     "ipvc": ("Incoming payment", "Laekumine"),
-    "expvc": ("Expense claim", "Kuluaruanne"),
+    "expvc": ("Expense claim", "Kulutus"),
     "actvc": ("Activity", "Tegevus"),
     "plvc": ("Price", "Hind"),
     "pldefvc": ("Price list", "Hinnakiri"),
@@ -491,9 +491,16 @@ def excel_notes(result, language, columns=()):
         yield note("subtotals")
 
 
-def labels(register, fields, language):
+def labels(register, fields, language, *, new_claim=False):
     """Keep the original fields and their order, qualifying only colliding captions."""
-    pairs = [(field, label(register, field, language)) for field in fields]
+    def field_label(field):
+        if new_claim and field == "VATSum":
+            return label(register, "VATVal", language)
+        if new_claim and field == "WayList":
+            return translated(language, "claim.way_list")
+        return label(register, field, language)
+
+    pairs = [(field, field_label(field)) for field in fields]
     seen, duplicates = set(), set()
     for _, caption in pairs:
         if isinstance(caption, str):
@@ -597,6 +604,8 @@ def outcome_summary(outcome, register, language, *, record_id=None):
     labels = [(key, translated(language, "preview." + key))
               for key in ("saved", "already_attached", "unverified", "not_attempted")]
     buckets = [f["outcome"] for f in outcome["attachments"]]
+    if outcome.get("register") == "ExpVc" and outcome.get("status") == "created" and {"not_attempted", "unverified"} & set(buckets):
+        summary += "\n" + translated(language, "link.claim_saved")
     parts = [f"{label} {buckets.count(key)}" for key, label in labels if key in buckets]
     title = translated(language, "preview.attachments")
     summary = f"{summary}\n{title} — {', '.join(parts)}.".strip()
@@ -788,7 +797,7 @@ _SERIES_NAMES = {
     "SH": ("deliveries", "Lähetuste"), "SD": ("write-offs", "Mahakandmiste"),
     "StockMov": ("stock movements", "Laoliikumiste"), "Ret": ("returned goods", "Tagastatud kaupade"),
     "RetPU": ("returns to suppliers", "Tarnijatele tagastuste"), "StockTake": ("stocktakings", "Inventuuride"),
-    "Exp": ("expense claims", "Kuluaruannete"), "CO": ("contracts", "Lepingute"),
+    "Exp": ("expense claims", "Kulutuste"), "CO": ("contracts", "Lepingute"),
     "CLIn": ("cash in", "Kassa sissetulekute"), "CLOut": ("cash out", "Kassa väljaminekute"),
     "Prod": ("productions", "Tootmiste"), "SVO": ("service orders", "Teenindustellimuste"),
     "WO": ("work orders", "Töökäskude"), "PR": ("projects", "Projektide"),
@@ -1297,7 +1306,7 @@ _MESSAGES = {
         "This approves the expense claim (OK). Excellent Books posts it to the ledger: "
         "the costs go to their expense accounts and the amount is owed to the employee. "
         + _CORRECT_IN_BOOKS,
-        "Kuluaruanne kinnitatakse. Excellent Books teeb selle kohta raamatupidamiskande: "
+        "Kulutus kinnitatakse. Excellent Books teeb selle kohta raamatupidamiskande: "
         "kulud kantakse kulukontodele ja summa jääb kohustuseks töötaja ees. "
         + _CORRECT_IN_BOOKS_ET,
     ),
@@ -1336,6 +1345,12 @@ _MESSAGES = {
         "from the receipt's rate. Use the VAT code from the receipt.",
         "Real {line} pole käibemaksukoodi. Excellent Books valib selle ise. See määr võib "
         "erineda tšekil olevast. Kasutage tšekil märgitud määra koodi.",
+    ),
+    "expense_account_changed": (
+        "Line {line}. With a new account, Excellent Books also replaces the text, the VAT code and the VAT amount, "
+        "except those given in this change.",
+        "Rida {line}. Koos uue kontoga asendab Excellent Books ka teksti, käibemaksukoodi ja käibemaksusumma, "
+        "kui neid selles muudatuses ei ole antud.",
     ),
     "expense_account_missing": (
         "Line {line} has no expense account. Enter an expense account for this line. "
@@ -1484,7 +1499,8 @@ def message(key, **args):
 
 def _is_message(value):
     return (isinstance(value, dict) and value.keys() == {"msg", "args"}
-            and isinstance(value["msg"], str) and value["msg"] in _MESSAGES
+            and isinstance(value["msg"], str)
+            and (value["msg"] in _MESSAGES or value["msg"].startswith("claim.") and value["msg"] in page_texts.EXTRA)
             and isinstance(value["args"], dict))
 
 
@@ -1533,6 +1549,31 @@ def _render(value, language, *, tool=False):
     if not _is_message(value):
         return value
     key, args = value["msg"], value["args"]
+    if key.startswith("claim."):
+        prefix = ""
+        if "lines" in args:
+            numbers = list(map(str, args["lines"]))
+            if len(numbers) == 1:
+                prefix = translated(language, "preview.line") + numbers[0]
+            else:
+                last = translated(language, "claim.and") + " " + numbers[-1]
+                prefix = translated(language, "claim.lines") + " " + ", ".join(numbers[:-1]) + " " + last
+            prefix += ": "
+            fields = args.get("fields", {})
+            if len(fields) == 2:
+                field = translated(language, "claim.pair").format(account=fields["AccNumber"])
+                args = dict(args, field=field, value=fields["VATCode"])
+            elif fields:
+                field, value = next(iter(fields.items()))
+                args = dict(args, field=label("ExpVc", field, language), value=value)
+        elif "field" in args:
+            args = dict(args, field=label("ExpVc", args["field"], language))
+            if "line" in args:
+                prefix = translated(language, "preview.line") + str(args["line"]) + ". "
+        text = translated(language, key).format_map(args)
+        if "lines" in args and text[1:2].islower():      # after the colon; "VAT" keeps its capitals
+            text = text[0].lower() + text[1:]
+        return prefix + text
     en, *translations = _MESSAGES[key]
     tool_template = _TOOL_TEMPLATES.get(key) if tool else None
     et = tool_template is None and language == "et" and bool(translations and translations[0])
@@ -1605,7 +1646,7 @@ def _attachment_summary(preview, language):
     party = next((header[key] for key in ("Name", "CustName", "VEName", "CUName", "Addr0",
                                           "CustCode", "VECode", "CUCode") if header.get(key)), "")
     title = translated(language, "preview.attachments")
-    target = f"{preview['register']} {record}"
+    target = f"{record_type(preview['register'], preview, language)} {record}"
     parts = [f"{title} — {target}" + (f" ({party})" if party else "")]
     for item in preview["attachments"]:
         if item["route"] == "page" and item["kb"] is None:
@@ -1651,6 +1692,8 @@ def _project(preview, format_message, *, tool=False, language="en"):
     for key in ("title", "note", "confirm", "price_note"):
         if key in result:
             result[key] = format_message(result[key])
+    if result.get("claim_sources"):
+        result["claim_sources"] = [format_message(entry) for entry in result["claim_sources"]]
     if isinstance(result.get("records"), list):         # changes.plan_records: each is a preview of its own
         result["records"] = [_project(record, format_message, tool=tool, language=language)
                              for record in result["records"]]

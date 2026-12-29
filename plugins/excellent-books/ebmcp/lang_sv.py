@@ -3191,6 +3191,9 @@ TEXTS: dict[str, str] = {
         "respektive kostnadskonto och beloppet bokförs som en skuld till den anställde. Du kan inte ångra "
         "detta via anslutningen. Bara en person i Excellent Books kan rätta det."
     ),
+    "message.expense_account_changed": (
+        "Rad {line}. När kontot ändras ersätter Excellent Books även texten, momskoden och momsbeloppet. Värden som anges i den här ändringen behålls."
+    ),
     "message.expense_vat_missing": (
         "Rad {line} saknar momskod. Excellent Books väljer själv en kod som kan ge en annan momssats än den "
         "på kvittot. Använd momskoden från kvittot."
@@ -3474,6 +3477,7 @@ TEXTS: dict[str, str] = {
     "page.attachments_busy": "Excellent Books är upptaget. Försök igen senare.",
     "page.attachments_duplicate": "Två filer har samma namn och storlek i kilobyte. Byt namn på en av dem.",
     "page.attachments_ended": "Din session i Excellent Books har avslutats. Anslut igen.",
+    "page.attachments_pick": "Välj en fil för varje namn. Sedan kan du godkänna.",
     "page.attachments_limit": (
         "Du kan bifoga upp till 10 filer per ändring. Den totala storleken får inte överstiga 50 MB."
     ),
@@ -3505,7 +3509,7 @@ TEXTS: dict[str, str] = {
     "page.declined": "Avvisat. Ändringen i förhandsvisningen genomförs inte.",
     "page.details": "Övriga uppgifter",
     "page.document_now": "Dokumentet som det ser ut nu (öppna för att se alla fält och rader)",
-    "page.done": "Klart. Du ser resultatet nedan.",
+    "page.done": "Du ser resultatet nedan.",
     "page.error": "Förfrågan kunde inte godtas.",
     "page.executing": "Ändringen i förhandsvisningen sparas nu. Se resultatet i chatten.",
     "page.expired": "Förhandsvisningen har gått ut. Skapa en ny förhandsvisning innan du godkänner.",
@@ -3645,6 +3649,37 @@ TEXTS: dict[str, str] = {
         "{limit} tecken"
     ),
     "preview.line": "Rad ",
+    "link.build": "Du behöver Excellent Books 8.5.56.1368 eller senare för att bifoga filer här. Erbjud samma plan utan filer.",
+    "link.existing": "Du kan inte bifoga filer till en ny inleverans eller ett nytt verifikat i den här planen. Spara posten först. Bifoga sedan filerna.",
+    "link.claim_saved": "Utläggsrapporten finns redan. Skapa den inte igen. Om en fil saknas bifogar du den till den här utläggsrapporten med en ny plan.",
+    "link.right": "Du behöver fullständig behörighet till registret {register} för att bifoga filer.",
+    "link.closed": "Bifoga filerna till posten med parametern attach. Du kan inte ändra Attach2Vc direkt.",
+    "claim.lines": "Rader",
+    "claim.and": "och",
+    "claim.pair": "konto {account} och momskod",
+    "claim.pair_given": "Konto och momskod angavs i chatten{names}.",
+    "claim.way_list": "Körjournal",
+    "claim.by_amount": "Momskod {value} valdes utifrån momsbeloppet på kvittot.",
+    "claim.unchecked": "Rad {line}. Momsbeloppet kontrollerades inte.",
+    "claim.settings_unread": "Rad {line}. Det gick inte att läsa momsinställningarna.",
+    "claim.today": "Dagens datum ({day}) används som standard för utläggsrapporten.",
+    "claim.signed_in": "{field} {value} (inloggad).",
+    "claim.colleague": "{field} {value} (för en kollega, angivet i chatten).",
+    "claim.given": "{field} {value} (angivet i chatten).",
+    "claim.found": "{field} {value} som i utläggsrapport {claim}.",
+    "claim.earlier": "{field} {value} som i utläggsrapport {claim} och {earlier} tidigare.",
+    "claim.books_vat": "Momsbeloppet är inte angivet. Excellent Books beräknar det.",
+    "claim.no_date": "Rad {line} saknar kvittodatum. För moms gäller utläggsrapportens datum {day}.",
+    "claim.mismatch": "Rad {line}. Momsbeloppet på kvittot stämmer inte med den angivna momskoden.",
+    "claim.currency": "Använd en utläggsrapport per valuta. Ange CurncyCode på rapporten. Ingen plan skapades.",
+    "claim.unread": "Rad {line}. Det gick inte att läsa tidigare utläggsrapporter.",
+    "claim.empty": "Rad {line}. Inga tidigare utlägg matchar kvittot.",
+    "claim.mixed": "Rad {line}. Tidigare utläggsrapporter har olika konton.",
+    "claim.no_vat": "Rad {line}. Ingen tidigare momskod hittades för kontot.",
+    "claim.mixed_vat": "Rad {line}. Olika momskoder har använts för kontot.",
+    "claim.invalid_vat": "Rad {line}. Den tidigare momskoden gäller inte detta datum.",
+    "claim.amount": "Rad {line}. Den tidigare momskoden stämmer inte med kvittots momsbelopp.",
+    "claim.ask": "Fråga personen om det som saknas innan du gör en ny plan. Gissa inte.",
     "preview.more": " och ytterligare {more}",
     "preview.no": "Nej",
     "preview.not_attempted": "Inte skickat",
@@ -3801,6 +3836,9 @@ TEXTS: dict[str, str] = {
     "reason.general.1289": (
         "En betalningsrad utan faktura är en förskottsbetalning. Ange vilken kundorder den gäller (OrderNr) "
         "eller förskottsbetalningens nummer (CUPNr) med tillhörande momskod (VATCode)."
+    ),
+    "reason.field.1547.DocNr": (
+        "Det här kvittot finns redan på en utläggsrapport: numret finns i Books. Leta upp den utläggsrapporten innan du registrerar kvittot igen."
     ),
     "reason.general.1547": (
         "Enligt Books är detta en dubblett. Det kan till exempel vara en leverantörs fakturanummer som har "

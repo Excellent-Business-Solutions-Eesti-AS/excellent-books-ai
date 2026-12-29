@@ -3214,6 +3214,9 @@ TEXTS: dict[str, str] = {
         "iegrāmatos attiecīgajos izmaksu kontos, un summa paliks kā parāds darbiniekam. Ar šo savienojumu "
         "apstiprinājumu nevar atsaukt. Labojumus var veikt tikai lietotājs programmā Excellent Books."
     ),
+    "message.expense_account_changed": (
+        "{line}. rinda. Mainot kontu, Excellent Books aizstāj arī tekstu, PVN kodu un PVN summu. Šajā izmaiņā norādītie dati paliek."
+    ),
     "message.expense_vat_missing": (
         "Rindā {line} nav PVN koda. Excellent Books to izvēlēsies automātiski, un likme var atšķirties no čekā "
         "norādītās. Izmantojiet čekā norādīto PVN kodu."
@@ -3514,6 +3517,7 @@ TEXTS: dict[str, str] = {
         "Diviem failiem ir vienāds nosaukums un lielums kilobaitos. Pārdēvējiet vienu no tiem."
     ),
     "page.attachments_ended": "Jūsu Excellent Books sesija ir beigusies. Izveidojiet savienojumu no jauna.",
+    "page.attachments_pick": "Katram nosaukumam izvēlieties failu. Pēc tam varēsiet apstiprināt.",
     "page.attachments_limit": (
         "Vienam plānam varat pievienot ne vairāk kā 10 failus, kuru kopējais lielums nepārsniedz 50 MB."
     ),
@@ -3545,7 +3549,7 @@ TEXTS: dict[str, str] = {
     "page.declined": "Noraidīts. Priekšskatījumā redzamās izmaiņas netiks veiktas.",
     "page.details": "Cita informācija",
     "page.document_now": "Dokuments pašlaik (atveriet, lai skatītu visus laukus un rindas)",
-    "page.done": "Gatavs. Rezultāts redzams zemāk.",
+    "page.done": "Rezultāts redzams zemāk.",
     "page.error": "Neizdevās pieņemt pieprasījumu.",
     "page.executing": "Priekšskatījumā redzamās izmaiņas tiek veiktas. Rezultātu skatiet tērzēšanā.",
     "page.expired": "Priekšskatījums vairs nav derīgs. Pirms apstiprināšanas izveidojiet jaunu priekšskatījumu.",
@@ -3688,6 +3692,37 @@ TEXTS: dict[str, str] = {
         "atļautais skaits ir {limit}"
     ),
     "preview.line": "Rinda ",
+    "link.build": "Lai šeit pievienotu failus, nepieciešama Excellent Books versija 8.5.56.1368 vai jaunāka. Piedāvājiet to pašu plānu bez failiem.",
+    "link.existing": "Šajā plānā nevar pievienot failus jaunam saņemto preču dokumentam vai grāmatojumam. Vispirms saglabājiet ierakstu. Pēc tam pievienojiet failus.",
+    "link.claim_saved": "Avansa norēķins jau pastāv. Neveidojiet to vēlreiz. Ja kāda faila trūkst, izveidojiet jaunu plānu un pievienojiet to šim avansa norēķinam.",
+    "link.right": "Lai pievienotu failus, nepieciešamas pilnas piekļuves tiesības reģistram {register}.",
+    "link.closed": "Pievienojiet failus ierakstam ar parametru attach. Reģistru Attach2Vc nevar mainīt tieši.",
+    "claim.lines": "Rindas",
+    "claim.and": "un",
+    "claim.pair": "konts {account} un PVN kods",
+    "claim.pair_given": "Konts un PVN kods norādīti sarakstē{names}.",
+    "claim.way_list": "Ceļazīme",
+    "claim.by_amount": "PVN kods {value} izvēlēts pēc čekā norādītās PVN summas.",
+    "claim.unchecked": "{line}. rinda. PVN summa netika pārbaudīta.",
+    "claim.settings_unread": "{line}. rinda. PVN iestatījumus neizdevās nolasīt.",
+    "claim.today": "Avansa norēķina noklusējuma datums ir šodiena ({day}).",
+    "claim.signed_in": "{field} {value} (pieteicies sistēmā).",
+    "claim.colleague": "{field} {value} (kolēģa vārdā, norādīts sarakstē).",
+    "claim.given": "{field} {value} (norādīts sarakstē).",
+    "claim.found": "{field} {value} kā avansa norēķinā {claim}.",
+    "claim.earlier": "{field} {value} kā avansa norēķinā {claim} (iepriekšējo norēķinu skaits ar šo vērtību ir {earlier}).",
+    "claim.books_vat": "PVN summa nav norādīta. Excellent Books to aprēķinās.",
+    "claim.no_date": "{line}. rindā nav čeka datuma. PVN piemēro pēc avansa norēķina datuma {day}.",
+    "claim.mismatch": "{line}. rinda. Čekā norādītā PVN summa neatbilst dotajam PVN kodam.",
+    "claim.currency": "Katrai valūtai veidojiet atsevišķu avansa norēķinu. Norādiet CurncyCode norēķina galvenē. Plāns nav izveidots.",
+    "claim.unread": "{line}. rinda. Neizdevās nolasīt iepriekšējos avansa norēķinus.",
+    "claim.empty": "{line}. rinda. Iepriekšējos avansa norēķinos nav šim čekam atbilstošas rindas.",
+    "claim.mixed": "{line}. rinda. Iepriekšējos norēķinos izmantoti dažādi konti.",
+    "claim.no_vat": "{line}. rinda. Šim kontam nav atrasts iepriekš lietots PVN kods.",
+    "claim.mixed_vat": "{line}. rinda. Šim kontam iepriekš lietoti dažādi PVN kodi.",
+    "claim.invalid_vat": "{line}. rinda. Iepriekšējais PVN kods šajā datumā nav derīgs.",
+    "claim.amount": "{line}. rinda. Iepriekšējais PVN kods neatbilst PVN summai čekā.",
+    "claim.ask": "Pirms jauna plāna izveides lūdziet lietotājam trūkstošos datus. Neminiet.",
     "preview.more": " un vēl {more}",
     "preview.no": "Nē",
     "preview.not_attempted": "Nav nosūtīts",
@@ -3839,6 +3874,9 @@ TEXTS: dict[str, str] = {
     "reason.general.1289": (
         "Maksājuma rinda bez rēķina ir priekšapmaksa. Norādiet attiecīgā pārdošanas pasūtījuma numuru "
         "(OrderNr) vai priekšapmaksas numuru (CUPNr) kopā ar PVN kodu (VATCode)."
+    ),
+    "reason.field.1547.DocNr": (
+        "Šis čeks jau ir avansa norēķinā: tā numurs ir reģistrēts Books. Pirms ievadāt čeku vēlreiz, atrodiet šo avansa norēķinu."
     ),
     "reason.general.1547": (
         "Books ziņo par dublikātu. Piemēram, šāds piegādātāja rēķina numurs jau ir reģistrēts. Pārbaudiet, "

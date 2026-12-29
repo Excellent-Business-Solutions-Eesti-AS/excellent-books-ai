@@ -2524,7 +2524,8 @@ async def show_documents(register: Annotated[str, Field(description=(
         links: true for a customer, supplier or item overview or when the person asks which documents belong
             together (order, delivery, invoice, credit note, receipt, payment).
         download: only when asked for a file. Give one number and "pdf" for IVVc, ORVc,
-            QTVc or VIVc, or an attached file name listed by files=true. Requires Books
+            QTVc or VIVc, or an attached file name listed by files=true (files on ExpVc, PUVc
+            and TRVc open only in Books). Requires Books
             8.5.56.1381 or newer. Maximum 25 MB. Give the person the path or link.
             Do not open the file. For IVVc PDFs, tell them Books marks the invoice as
             printed without asking for approval.
@@ -3076,8 +3077,9 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     Whole credit note: register="IVVc", from_record="IVVc:724" (confirmed invoice, no prior credit).
 
     With record_id, attach files alone (even on approved documents) or alongside field changes.
-    Use attach=[{"file_name": "invoice.pdf"}] for the person to choose a file on the approval page.
-    For files up to 100 KB, use attach=[{"file_name": "x.pdf", "base64": "..."}].
+    Use attach=[{"file_name": "invoice.pdf"}] for the person to choose a file on the approval page: photos, scans.
+    For files up to 5 MB, one large file per call, use attach=[{"file_name": "x.pdf", "base64": "..."}].
+    If you would have to write out more than about 100 KB yourself, use the approval page instead.
     On a local connector, use attach=[{"path": "C:/files/x.pdf"}] to read a local file.
 
     Create journal entries in TRVc with TransDate and lines of AccNumber with DebVal or CredVal.
@@ -3092,8 +3094,12 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     CUPNr, VATCode and RecVal. The preview warns when a payment is more than an invoice's open amount.
     A fee the bank kept is BankFeeVal on the line, with RecVal the full amount the customer paid.
 
-    A new expense claim (ExpVc, an employee's receipts) needs Person; lines AccNumber, Sum,
-    VATCode, Comment, and the receipt's ExpDate, VECode and DocNr.
+    A new expense claim (ExpVc, an employee's receipts): one line per receipt with Sum (including VAT),
+    VATSum (the VAT on the receipt), ExpDate, VECode or VEName, DocNr and Comment. Leave Person, AccNumber
+    and VATCode out unless the person named them: the connector fills them in from the MyStandard sign-in and
+    earlier claims, or answers what to ask. Never guess them. One claim per currency (CurncyCode in fields).
+    For an invoice made out to the company, ask who paid it: unpaid or paid by the company is a purchase
+    invoice (VIVc). Give attach for the original of each receipt.
 
     An activity (ActVc) needs ActType. A price (PLVc) is PLCode, ArtCode and ExVatPrice, with
     CustCode for one customer's own price; change one with record_id "<price list>/<item>", or
@@ -4404,10 +4410,12 @@ elif _AUTH_MODE == "stdio":
     _configure_stdio_tool_calls(mcp)
 
 guard_open_factory(mcp, _AUTH_MODE)          # every app the factory builds is guarded in open mode
+from . import auth as _auth_mod
+if hasattr(mcp.settings, "max_request_body_size"):         # the SDK's own cap, 4 MiB by default since 1.30
+    mcp.settings.max_request_body_size = _auth_mod.BodyLimit.MCP_LIMIT
 app = mcp.streamable_http_app() if _AUTH_MODE != "stdio" else None
 if app is not None:
-    from . import auth as _auth_mod
-    app.add_middleware(_auth_mod.BodyLimit)  # 51 MiB on /approve, 2 MiB elsewhere (Kaupo, 2026-12-21)
+    app.add_middleware(_auth_mod.BodyLimit)  # 51 MiB on /approve, 8 on /mcp, 2 elsewhere
 if _AUTH_MODE == "hosted":
     # One MCP session id per grant (Sol review of 59de990, MUST 1).
     from . import hosted as _hosted_mod

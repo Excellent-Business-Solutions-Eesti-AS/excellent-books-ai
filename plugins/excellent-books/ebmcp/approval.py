@@ -232,12 +232,27 @@ def plan_register(plan: Plan) -> Optional[str]:
 _CREATED_TARGET = "&register=doupload&id={created}&regname="
 
 
+def created_link_body(body: str, company: str, record_id: str | None) -> str | None:
+    """Unquote the marker at planning, then fill only that field after read-back."""
+    prefix = '{"data":{"Attach2Vc":[{"linkfrom":"/api/' + quote(company, safe="") + '/ExpVc/'
+    marker = "{created}"
+    expected = prefix + (quote(marker, safe="") if record_id is None else marker) + '"'
+    if not body.startswith(expected):
+        return None
+    target = marker if record_id is None else quote(record_id, safe="")
+    return prefix + target + '"' + body[len(expected):]
+
+
 def file_triple(session, slot, f, *, allow_login=True):
     """Only an unnumbered create has a None target. Keep the marker off the wire."""
     target = slot["record_id"]
     method, path, body = session.attach_triple(
         slot["register"], "{created}" if target is None else target, f, allow_login=allow_login)
-    if target is None:
+    if target is None and slot["register"] == "ExpVc":
+        body = created_link_body(body, session.company, None)
+        if body is None:
+            raise ApprovalError("The upload does not match the preview.")
+    elif target is None:
         encoded = _CREATED_TARGET.replace("{created}", quote("{created}", safe=""))
         if method != "POST" or path.count(encoded) != 1:
             raise ApprovalError("The upload does not match the preview.")
@@ -565,7 +580,14 @@ class PlanStore:
             preview["attachments"][i].update(file_name=f.stored_name, size=f.size, kb=f.kb)
         if attachments.duplicate_slots(preview["attachments"]):
             raise DuplicateAttachment()
-        size = sum(attachments.upload_size(f) for f in files.values())
+        if slots[0]["register"] in attachments.LINK_REGISTERS:
+            size = 0
+            for i, f in files.items():
+                empty = attachments.AttachedFile(f.name, b"")
+                wrapper = file_triple(session, slots[i], empty, allow_login=False)[2]
+                size += len(wrapper) + attachments.base64_size(f.size)
+        else:
+            size = sum(attachments.upload_size(f) for f in files.values())
         reservation.reserve(size)
         writes = list(plan.envelope.writes)
         start = len(writes) - len(slots)
@@ -806,8 +828,15 @@ class PlanStore:
             if not plan._created_id:
                 return False
             if slots[index]["record_id"] is None:
-                if (method != "POST" or path.count(_CREATED_TARGET) != 1
-                        or path.count("{created}") != 1 or (not peeking and created_id != plan._created_id)):
+                if method != "POST" or (not peeking and created_id != plan._created_id):
+                    return False
+                if slots[index]["register"] == "ExpVc":
+                    company = plan.envelope.company
+                    if not path.endswith("/api/" + quote(company, safe="") + "/Attach2Vc"):
+                        return False
+                    filled = created_link_body(body, company, plan._created_id)
+                    return filled is not None and triple == (method, path, filled)
+                if path.count(_CREATED_TARGET) != 1 or path.count("{created}") != 1:
                     return False
                 return triple == (method, path.replace("{created}", quote(plan._created_id, safe="")), body)
         return created_id is None and "{created}" not in path and triple == expected

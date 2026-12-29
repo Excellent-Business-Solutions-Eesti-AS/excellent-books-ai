@@ -108,6 +108,8 @@ FIELD_REFUSALS = {
     ("1010", "AccNumber"): ("A line is missing an account. Enter the account on that line, %s."
                             % FIELD_SOURCES["accnumber"]),
     ("1053", "PayDate"): "Books needs the payment date. Enter the date of the payment.",
+    ("1547", "DocNr"): ("This receipt is already on an expense claim: Books knows its number. Find that claim "
+                        "before you enter the receipt again."),
     ("1142", "ValidUntilDate"): ("Books did not accept the quotation's valid-until date. A "
                                  "quotation whose valid-until date was set through the API "
                                  "(it shows like 2027-01-31) takes no change through the API: "

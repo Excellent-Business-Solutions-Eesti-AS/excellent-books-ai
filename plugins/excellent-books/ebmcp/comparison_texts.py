@@ -2586,7 +2586,7 @@ TEXTS = {
     "cmp.late.supplier_payment": ("Supplier payment", "Tasumine"),
     "cmp.late.goods_receipt": ("Goods receipt", "Laosissetulek"),
     "cmp.late.delivery": ("Delivery", "Lähetus"),
-    "cmp.late.expense_claim": ("Expense claim", "Kuluaruanne"),
+    "cmp.late.expense_claim": ("Expense claim", "Kulutus"),
     "cmp.late.stock_write_off": ("Stock write-off", "Mahakandmine"),
     "cmp.late.customer_return": ("Goods returned by a customer", "Kliendi tagastatud kaup"),
     "cmp.late.supplier_return": ("Goods returned to a supplier", "Tarnijale tagastatud kaup"),

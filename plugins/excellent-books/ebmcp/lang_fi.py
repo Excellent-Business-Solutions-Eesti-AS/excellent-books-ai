@@ -3219,6 +3219,9 @@ TEXTS: dict[str, str] = {
         "kulutileille ja summa velaksi työntekijälle. Tätä ei voi perua tämän yhteyden kautta. "
         "Vain käyttäjä voi korjata asian suoraan Excellent Booksissa."
     ),
+    "message.expense_account_changed": (
+        "Rivi {line}. Kun tili vaihtuu, Excellent Books korvaa myös tekstin, ALV-koodin ja ALV-summan. Tässä muutoksessa annetut tiedot säilyvät."
+    ),
     "message.expense_vat_missing": (
         "Riviltä {line} puuttuu ALV-koodi. Excellent Books valitsee koodin itse. Sen mukainen "
         "verokanta voi poiketa kuitin verokannasta. Käyttäkää kuitissa ilmoitettua ALV-koodia."
@@ -3539,6 +3542,7 @@ TEXTS: dict[str, str] = {
         "uudelleen."
     ),
     "page.attachments_ended": "Excellent Books -istuntonne päättyi. Muodostakaa yhteys uudelleen.",
+    "page.attachments_pick": "Valitkaa jokaiselle nimelle tiedosto. Sen jälkeen voitte hyväksyä.",
     "page.attachments_limit": (
         "Yhteen muutokseen voi liittää enintään 10 tiedostoa, joiden yhteiskoko on enintään 50 Mt."
     ),
@@ -3572,7 +3576,7 @@ TEXTS: dict[str, str] = {
     "page.declined": "Hylätty. Esikatselussa näkyvää muutosta ei toteuteta.",
     "page.details": "Muut tiedot",
     "page.document_now": "Asiakirjan nykyinen sisältö (avatkaa nähdäksenne kaikki kentät ja rivit)",
-    "page.done": "Valmis. Tulos näkyy alla.",
+    "page.done": "Tulos näkyy alla.",
     "page.error": "Pyyntöä ei voitu käsitellä.",
     "page.executing": "Esikatselussa näkyvää muutosta toteutetaan. Tarkistakaa tulos keskustelusta.",
     "page.expired": "Esikatselu vanheni. Luokaa uusi esikatselu ennen hyväksymistä.",
@@ -3726,6 +3730,37 @@ TEXTS: dict[str, str] = {
         "{field} mahtuu enintään {limit} merkkiä"
     ),
     "preview.line": "Rivi ",
+    "link.build": "Tiedostojen liittäminen tähän vaatii Excellent Booksin version 8.5.56.1368 tai uudemman. Tarjoa samaa suunnitelmaa ilman tiedostoja.",
+    "link.existing": "Tässä suunnitelmassa uuteen tavaran vastaanottoasiakirjaan tai tositteeseen ei voi liittää tiedostoja. Tallenna ensin tietue. Liitä sitten tiedostot.",
+    "link.claim_saved": "Kululasku on jo olemassa. Älä luo sitä uudelleen. Jos tiedosto puuttuu, liitä se tähän kululaskuun uudella suunnitelmalla.",
+    "link.right": "Tiedostojen liittämiseen tarvitset täydet käyttöoikeudet rekisteriin {register}.",
+    "link.closed": "Liitä tiedostot tietueeseen parametrilla attach. Et voi muuttaa Attach2Vc-rekisteriä suoraan.",
+    "claim.lines": "Rivit",
+    "claim.and": "ja",
+    "claim.pair": "tili {account} ja ALV-koodi",
+    "claim.pair_given": "Tili ja ALV-koodi on annettu keskustelussa{names}.",
+    "claim.way_list": "Ajopäiväkirja",
+    "claim.by_amount": "ALV-koodi {value} on valittu kuitin ALV-summan perusteella.",
+    "claim.unchecked": "Rivi {line}. ALV-summaa ei tarkistettu.",
+    "claim.settings_unread": "Rivi {line}. ALV-asetuksia ei voitu lukea.",
+    "claim.today": "Kululaskun oletuspäivä on tänään ({day}).",
+    "claim.signed_in": "{field} {value} (kirjautunut sisään).",
+    "claim.colleague": "{field} {value} (kollegan puolesta, annettu keskustelussa).",
+    "claim.given": "{field} {value} (annettu keskustelussa).",
+    "claim.found": "{field} {value} kuten kululaskulla {claim}.",
+    "claim.earlier": "{field} {value} kuten kululaskulla {claim} ja {earlier} aiemmalla kululaskulla.",
+    "claim.books_vat": "ALV-summaa ei annettu. Excellent Books laskee sen.",
+    "claim.no_date": "Riviltä {line} puuttuu kuitin päiväys. ALV määräytyy kululaskun päiväyksen {day} mukaan.",
+    "claim.mismatch": "Rivi {line}. Kuitin ALV-summa ei vastaa annettua ALV-koodia.",
+    "claim.currency": "Tee jokaisesta valuutasta oma kululasku. Aseta CurncyCode kululaskun otsikkoon. Suunnitelmaa ei tehty.",
+    "claim.unread": "Rivi {line}. Aiempia kululaskuja ei voitu lukea.",
+    "claim.empty": "Rivi {line}. Aiemmissa kululaskuissa ei ole tätä kuittia vastaavaa riviä.",
+    "claim.mixed": "Rivi {line}. Aiemmilla kululaskuilla on käytetty eri tilejä.",
+    "claim.no_vat": "Rivi {line}. Tilille ei löytynyt aiempaa ALV-koodia.",
+    "claim.mixed_vat": "Rivi {line}. Tilillä on aiemmin käytetty eri ALV-koodeja.",
+    "claim.invalid_vat": "Rivi {line}. Aiempi ALV-koodi ei ole voimassa tänä päivänä.",
+    "claim.amount": "Rivi {line}. Aiempi ALV-koodi ei vastaa kuitin ALV-summaa.",
+    "claim.ask": "Kysy puuttuvat tiedot käyttäjältä ennen uutta suunnitelmaa. Älä arvaa.",
     "preview.more": " ja {more} muuta",
     "preview.no": "Ei",
     "preview.not_attempted": "Ei lähetetty",
@@ -3897,6 +3932,9 @@ TEXTS: dict[str, str] = {
     "reason.general.1289": (
         "Suoritusrivi ilman laskua on ennakkomaksu. Antakaa joko siihen liittyvän myyntitilauksen "
         "numero (OrderNr) tai ennakkomaksun numero (CUPNr) ja sen ALV-koodi (VATCode)."
+    ),
+    "reason.field.1547.DocNr": (
+        "Tämä kuitti on jo kululaskulla: sen numero on Booksissa. Etsikää kyseinen kululasku, ennen kuin syötätte kuitin uudelleen."
     ),
     "reason.general.1547": (
         "Booksin mukaan samat tiedot on jo tallennettu. Kyseessä voi olla esimerkiksi aiemmin "

@@ -482,6 +482,10 @@ def _write_refusal(conn, plan):
         return refusal
     plan_cfg = conn.session.cfg.for_company(plan.envelope.company)
     registers = {erp.rest_register(path, plan_cfg.api_base) for _, path, _ in plan.envelope.writes}
+    if "Attach2Vc" in registers:
+        # A page pick still has a pending body here. The plan already names its target.
+        registers.remove("Attach2Vc")
+        registers.add(approval.plan_register(plan))
     for register in sorted(registers - {None}):
         refusal = control.register_refusal(register, write=True)
         if refusal:

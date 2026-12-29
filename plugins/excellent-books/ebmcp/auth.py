@@ -142,10 +142,12 @@ class _BodyTooLarge(Exception):
 
 class BodyLimit:
     """ASGI cap on request bodies (Kaupo, 2026-12-21): 51 MiB on the approval page (files),
-    2 MiB everywhere else. Apache's LimitRequestBody did not stop a 52 MB body behind ProxyPass.
+    8 MiB on /mcp (a 5 MB file as base64), 2 MiB everywhere else.
+    Apache's LimitRequestBody did not stop a 52 MB body behind ProxyPass.
     A declared length over the cap is refused before the app runs; a body without one is counted."""
 
     LIMIT = 2 * 1024 * 1024
+    MCP_LIMIT = 8 * 1024 * 1024
     APPROVE_LIMIT = MAX_PLAN_BYTES + 1024 * 1024        # = approval_page.MULTIPART_LIMIT
 
     def __init__(self, app):
@@ -165,7 +167,8 @@ class BodyLimit:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        limit = self.APPROVE_LIMIT if path == "/approve" or path.startswith("/approve/") else self.LIMIT
+        limit = (self.APPROVE_LIMIT if path == "/approve" or path.startswith("/approve/")
+                 else self.MCP_LIMIT if path == "/mcp" else self.LIMIT)
         for name, value in scope.get("headers", ()):
             if name.lower() == b"content-length":
                 if not value.isdigit():

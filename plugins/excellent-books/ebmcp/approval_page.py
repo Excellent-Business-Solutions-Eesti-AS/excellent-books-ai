@@ -919,6 +919,7 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
         if picks:
             hints = json.loads(envelope.preview)["attachments"]
             remaining = attachments.MAX_PLAN_BYTES - sum(s["size"] or 0 for s in plan.payload["attach"])
+            parts.append(f'<p>{_text(copy["attachments_pick"])}</p>')
             parts.append(f'<p id="attachment-limit" role="alert" data-remaining="{remaining}" hidden>'
                          f'{_text(copy["attachments_limit"])}</p>')
             for i in picks:
@@ -1042,10 +1043,10 @@ def _field_table(fields, copy, register=None, language="en"):
     return f'<table class="fields"><tr>{head}</tr>{"".join(rows)}</table>'
 
 
-def _preview_pairs(data, register, language, *, copy=None, batch=None, blanks=False):
+def _preview_pairs(data, register, language, *, copy=None, batch=None, blanks=False, new_claim=False):
     """One row per value. `blanks`: the fields go to Books as they are, so an empty one is shown."""
     rows = []
-    for field, caption in preview_texts.labels(register, data, language):
+    for field, caption in preview_texts.labels(register, data, language, new_claim=new_claim):
         if field in ("matched_on", "vendor_matched_on"):    # for the AI, as in the chat preview
             continue
         item = data[field]
@@ -1080,7 +1081,7 @@ def _named_fields(data):
     return shown
 
 
-def _lines(lines, copy, register, language, item_names, prices, *, blanks=False):
+def _lines(lines, copy, register, language, item_names, prices, *, blanks=False, new_claim=False):
     parts = []
     for number, line in enumerate(lines, 1):
         if not isinstance(line, dict):
@@ -1093,7 +1094,7 @@ def _lines(lines, copy, register, language, item_names, prices, *, blanks=False)
         if "fields" in line:
             parts.append(_field_table(line["fields"], copy, register, language))
         flat = {k: v for k, v in line.items() if k not in ("line", "new_line", "fields", "line_now")}
-        parts.append(_preview_pairs(flat, register, language, blanks=blanks))
+        parts.append(_preview_pairs(flat, register, language, blanks=blanks, new_claim=new_claim))
         if name := item_names.get(str(line.get("line", number))):
             parts.append(_preview_pairs({"item_name": name}, register, language))
         if price := prices.get(str(line.get("line", number))):
@@ -1205,7 +1206,7 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
                      f'<td>{_value(record_type)}</td></tr></table>')
     for key, value in data.items():
         if (key in ("status", "contact_name", "payer_name", "item_name", "item_names", "expected_prices", "correlation")
-                or key in _WARNINGS or key in _NOTES
+                or key in _WARNINGS or key in _NOTES or key == "claim_sources"
                 or (key == "register" and has_register)):
             continue
         if key == "fields":
@@ -1213,7 +1214,8 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
         elif key == "lines" and isinstance(value, list) and value:
             parts.append(f'<h2>{_text(copy["lines"])}</h2>')
             parts.extend(_lines(value, copy, register, language, data.get("item_names", {}), data.get("expected_prices", {}),
-                                blanks=kind == "record_change"))
+                                blanks=kind == "record_change",
+                                new_claim=register == "ExpVc" and data.get("action") == "create"))
         elif key == "price_note":
             parts.append(f"<p>{_value(value)}</p>")
         elif key == "price_terms":              # what the price above is in
@@ -1232,7 +1234,8 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
             # A record change's top-level details (action, record_id) are the connector's own.
             parts.append(_with_connector_names(True, _preview_pairs, details, register, language))
     parts.extend(_warning_section(data, copy, register, language))
-    notes = [data[k] for k in _NOTES if data.get(k) and (pending or k != "note")]
+    notes = list(data.get("claim_sources", ())) if pending else []
+    notes += [data[k] for k in _NOTES if data.get(k) and (pending or k != "note")]
     if summary:
         notes.append(summary)
     if notes:
@@ -1355,8 +1358,8 @@ def _chat_preview_value(register, field, value, language):
     return _chat_value(_shown(register, field, value, language))
 
 
-def _chat_pairs(data, register, language):
-    for field, caption in preview_texts.labels(register, data, language):
+def _chat_pairs(data, register, language, *, new_claim=False):
+    for field, caption in preview_texts.labels(register, data, language, new_claim=new_claim):
         value = data[field]
         entries = value if field == "also_on" and isinstance(value, list) else (value,)
         for entry in entries:
@@ -1685,7 +1688,8 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
                        if key not in ("line", "new_line", "fields", "line_now")
                        and (envelope.kind != "goods_receipt"
                             or (key != "matched_on" and value not in (None, "")))}
-            parts.extend(_chat_pairs(details, register, language))
+            parts.extend(_chat_pairs(details, register, language,
+                                     new_claim=register == "ExpVc" and data.get("action") == "create"))
             if item_names and (name := data.get("item_names", {}).get(str(line.get("line", number)))):
                 parts.extend(_chat_pairs({"item_name": name}, register, language))
             if (price := data.get("expected_prices", {}).get(str(line.get("line", number)))):
@@ -1697,6 +1701,7 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
             parts.append(_chat_value(display["price_note"]))
     if not headed and _changes_existing_record(envelope):
         parts.append(copy["race_gap"])
+    parts.extend(_chat_value(source) for source in display.get("claim_sources", ()))
     if note := display.get("note"):
         parts.append(_chat_value(note))
     for warning in _person_warnings(display):

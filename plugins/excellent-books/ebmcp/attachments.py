@@ -3,6 +3,7 @@
 import base64
 from dataclasses import dataclass, field
 import hashlib
+import json
 from os.path import splitext
 import re
 from threading import Lock
@@ -17,11 +18,12 @@ UPLOAD_REGISTERS = frozenset({
     "IVVc", "VIVc", "QTVc", "ORVc", "SHVc", "RetVc", "ActVc", "CUVc", "INVc",
     "OPVc", "IPVc", "COVc", "SVOVc", "WSVc", "StockTakeVc",
 })
+LINK_REGISTERS = frozenset({"ExpVc", "PUVc", "TRVc"})
 
 MAX_FILES = 10
 MAX_PLAN_BYTES = 52_428_800
 MAX_HELD_BYTES = 104_857_600
-MAX_INLINE_BYTES = 102_400
+MAX_INLINE_BYTES = 5_242_880
 
 
 def books_name(name: str) -> str:
@@ -118,6 +120,32 @@ def write_triple(register: str, record_id: str, company: str, f: AttachedFile | 
     return "POST", path, f if isinstance(f, str) else upload_body(f, for_approval=True)
 
 
+def link_triple(register: str, record_id: str, company: str, f: AttachedFile | str, *,
+                root_path: str = "") -> tuple[str, str, str]:
+    """Keep the proxy root on the request only. The first field binds the file to its record."""
+    base = "/api/" + quote(company, safe="")
+    path = root_path + base + "/Attach2Vc"
+    if isinstance(f, str):
+        return "POST", path, f
+    target = f"{base}/{register}/{quote(record_id, safe='/')}"
+    fields = json.dumps({"linkfrom": target, "FileName": f.stored_name}, ensure_ascii=False,
+                        separators=(",", ":"))
+    # As for doupload, keep one character per UTF-8 byte in the approval.
+    prefix = '{"data":{"Attach2Vc":[' + fields[:-1] + ',"attachment":"'
+    encoded = base64.b64encode(f.data).decode("ascii")
+    return "POST", path, "".join((prefix.encode("utf-8").decode("latin-1"), encoded, '"}]}}'))
+
+
+def link_register(body: str | bytes) -> str | None:
+    """Read the fixed start of a link write without decoding the file for policy checks."""
+    pattern = r'\{"data":\{"Attach2Vc":\[\{"linkfrom":"/api/[^/]+/([^/]+)/'
+    match = re.match(pattern.encode() if isinstance(body, bytes) else pattern, body)
+    if not match:
+        return None
+    register = match[1].decode("latin-1") if isinstance(body, bytes) else match[1]
+    return register if register in LINK_REGISTERS else None
+
+
 _ROW = re.compile(r"<AttachVc(?:\s[^>]*)?>(.*?)</AttachVc>", re.DOTALL)
 
 
@@ -153,6 +181,34 @@ def parse_list(body: str) -> list[tuple[str, str, int]]:
     if len(rows) != len(root.findall(".//AttachVc")):
         raise ValueError("Incomplete attachment row")
     return rows
+
+
+def parse_links(body: str) -> list[tuple[str, str, int]]:
+    """Books writes Comment and Users as raw text, even when they contain XML characters."""
+    text = re.sub(r"<Users>.*?</Users>", "", body, flags=re.S)
+    text = re.sub(r"<Comment>(.*?)</Comment>", lambda m: "<Comment>" + escape(m[1]) + "</Comment>",
+                  text, flags=re.S)
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError as exc:
+        raise ValueError("Invalid link list XML") from exc
+    if (root.tag != "data" or not len(root) or root[0].tag != "res" or root[0].get("regname") != "LinkVc"
+            or root[0].get("errstr") or root.find(".//error") is not None):
+        raise ValueError("Expected a LinkVc list")
+    files = []
+    for row in root[1:]:
+        target = row.findtext("VcName", "").strip()
+        if row.tag != "LinkVc" or not target:
+            raise ValueError("Incomplete link row")
+        if target != "Attach2Vc":
+            continue
+        uuid = row.findtext("ID", "").strip()
+        name = row.findtext("Comment", "")
+        size = row.findtext("Size", "").strip()
+        if not uuid or not name.strip() or not re.fullmatch(r"[0-9]+", size):
+            raise ValueError("Missing or invalid attachment ID, Comment or Size")
+        files.append((uuid, name, int(size)))
+    return files
 
 
 @dataclass(frozen=True)

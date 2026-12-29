@@ -3192,6 +3192,9 @@ TEXTS: dict[str, str] = {
         "de respektive kostnadskontoene og beløpet føres som gjeld til den ansatte. Du kan ikke angre dette "
         "via tilkoblingen. Bare en person i Excellent Books kan rette det."
     ),
+    "message.expense_account_changed": (
+        "Linje {line}. Når kontoen endres, erstatter Excellent Books også teksten, MVA-koden og MVA-beløpet. Verdier som er oppgitt i denne endringen, beholdes."
+    ),
     "message.expense_vat_missing": (
         "Linje {line} mangler MVA-kode. Excellent Books velger selv en kode som kan gi en annen sats enn den "
         "på kvitteringen. Bruk MVA-koden fra kvitteringen."
@@ -3476,6 +3479,7 @@ TEXTS: dict[str, str] = {
         "To filer har samme navn og størrelse i kilobyte. Gi den ene filen et nytt navn."
     ),
     "page.attachments_ended": "Økten i Excellent Books er avsluttet. Koble til på nytt.",
+    "page.attachments_pick": "Velg en fil for hvert navn. Deretter kan du godkjenne.",
     "page.attachments_limit": (
         "Du kan legge ved opptil 10 filer per plan. Samlet størrelse må ikke overstige 50 MB."
     ),
@@ -3507,7 +3511,7 @@ TEXTS: dict[str, str] = {
     "page.declined": "Avvist. Endringen i forhåndsvisningen blir ikke gjennomført.",
     "page.details": "Andre opplysninger",
     "page.document_now": "Dokumentet slik det er nå (åpne for å se alle felt og linjer)",
-    "page.done": "Ferdig. Du ser resultatet nedenfor.",
+    "page.done": "Du ser resultatet nedenfor.",
     "page.error": "Forespørselen kunne ikke godtas.",
     "page.executing": "Endringen i forhåndsvisningen lagres nå. Se resultatet i chatten.",
     "page.expired": "Forhåndsvisningen har utløpt. Lag en ny forhåndsvisning før du godkjenner.",
@@ -3645,6 +3649,37 @@ TEXTS: dict[str, str] = {
         "{limit} tegn"
     ),
     "preview.line": "Linje ",
+    "link.build": "Du trenger Excellent Books 8.5.56.1368 eller nyere for å legge ved filer her. Tilby samme plan uten filer.",
+    "link.existing": "Du kan ikke legge ved filer på en ny innleveranse eller et nytt bilag i denne planen. Lagre posten først. Legg deretter ved filene.",
+    "link.claim_saved": "Utleggsrapporten finnes allerede. Ikke opprett den på nytt. Hvis en fil mangler, legger du den ved denne utleggsrapporten med en ny plan.",
+    "link.right": "Du trenger full tilgang til registeret {register} for å legge ved filer.",
+    "link.closed": "Legg ved filene på posten med parameteren attach. Du kan ikke endre Attach2Vc direkte.",
+    "claim.lines": "Linjer",
+    "claim.and": "og",
+    "claim.pair": "konto {account} og MVA-kode",
+    "claim.pair_given": "Konto og MVA-kode er oppgitt i chatten{names}.",
+    "claim.way_list": "Kjørebok",
+    "claim.by_amount": "MVA-kode {value} er valgt ut fra MVA-beløpet på kvitteringen.",
+    "claim.unchecked": "Linje {line}. MVA-beløpet ble ikke kontrollert.",
+    "claim.settings_unread": "Linje {line}. Kunne ikke lese MVA-innstillingene.",
+    "claim.today": "Dagens dato ({day}) brukes som standard for utleggsrapporten.",
+    "claim.signed_in": "{field} {value} (innlogget).",
+    "claim.colleague": "{field} {value} (for en kollega, oppgitt i chatten).",
+    "claim.given": "{field} {value} (oppgitt i chatten).",
+    "claim.found": "{field} {value} som i utleggsrapport {claim}.",
+    "claim.earlier": "{field} {value} som i utleggsrapport {claim} og {earlier} tidligere.",
+    "claim.books_vat": "MVA-beløpet er ikke oppgitt. Excellent Books beregner det.",
+    "claim.no_date": "Linje {line} mangler kvitteringsdato. Datoen for utleggsrapporten {day} gjelder for MVA.",
+    "claim.mismatch": "Linje {line}. MVA-beløpet på kvitteringen stemmer ikke med den oppgitte MVA-koden.",
+    "claim.currency": "Bruk én utleggsrapport per valuta. Angi CurncyCode på rapporten. Ingen plan ble opprettet.",
+    "claim.unread": "Linje {line}. Kunne ikke lese tidligere utleggsrapporter.",
+    "claim.empty": "Linje {line}. Ingen tidligere utlegg passer til denne kvitteringen.",
+    "claim.mixed": "Linje {line}. Tidligere utleggsrapporter brukte ulike kontoer.",
+    "claim.no_vat": "Linje {line}. Fant ingen tidligere MVA-kode for denne kontoen.",
+    "claim.mixed_vat": "Linje {line}. Denne kontoen har hatt ulike MVA-koder.",
+    "claim.invalid_vat": "Linje {line}. Den tidligere MVA-koden er ikke gyldig på denne datoen.",
+    "claim.amount": "Linje {line}. Den tidligere MVA-koden stemmer ikke med MVA-beløpet på kvitteringen.",
+    "claim.ask": "Spør personen om det som mangler før du lager en ny plan. Ikke gjett.",
     "preview.more": " og {more} til",
     "preview.no": "Nei",
     "preview.not_attempted": "Ikke sendt",
@@ -3799,6 +3834,9 @@ TEXTS: dict[str, str] = {
     "reason.general.1289": (
         "En betalingslinje uten faktura er en forhåndsbetaling. Angi salgsordren den gjelder (OrderNr), "
         "eller nummeret på forhåndsbetalingen (CUPNr) med tilhørende MVA-kode (VATCode)."
+    ),
+    "reason.field.1547.DocNr": (
+        "Denne kvitteringen er allerede på en utleggsrapport: nummeret finnes i Books. Finn den utleggsrapporten før du registrerer kvitteringen på nytt."
     ),
     "reason.general.1547": (
         "Ifølge Books er dette allerede registrert. En ny registrering ville gitt et duplikat. Det kan for "

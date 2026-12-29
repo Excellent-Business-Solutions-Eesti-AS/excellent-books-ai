@@ -453,7 +453,7 @@ def consent_required(mode: str, *, stale: bool = False) -> str:
 # Human Resources, activities, employees, and people's communications (mail,
 # chat, calls; the release review of 10-05, I2, from the demo's own listing).
 PEOPLE_REGISTERS = frozenset({
-    "ExcAEVc", "ARPayVc", "PRVc", "RetVc",
+    "ExcAEVc", "ARPayVc", "PRVc", "RetVc", "ExpVc",
     "CUVc", "ActVc",
     "EmplVc", "ContractVc", "CalcPayrollVc", "PaymPayrollVc", "WorkedHoursVc", "SummedHoursVc",
     "AbsenceVc", "PlanAbsenceVc", "VacBalanceVc", "VacReservVc", "VacDaysFBVc", "DPDVacBalanceVc",

@@ -3217,6 +3217,9 @@ TEXTS: dict[str, str] = {
         "bus priskirtos atitinkamoms sąnaudų sąskaitoms, o suma liks kaip skola darbuotojui. Per šią jungtį "
         "patvirtinimo atšaukti negalima. Pataisyti gali tik vartotojas programoje Excellent Books."
     ),
+    "message.expense_account_changed": (
+        "{line} eilutė. Pakeitus sąskaitą, Excellent Books pakeičia ir tekstą, PVM kodą bei PVM sumą. Šiame pakeitime nurodyti duomenys lieka."
+    ),
     "message.expense_vat_missing": (
         "Eilutėje {line} nėra PVM kodo. Excellent Books jį parinks automatiškai, todėl tarifas gali skirtis "
         "nuo nurodyto kvite. Naudokite kvite nurodytą PVM kodą."
@@ -3518,6 +3521,7 @@ TEXTS: dict[str, str] = {
         "Dviejų failų pavadinimai ir dydžiai kilobaitais sutampa. Pervadinkite vieną iš jų."
     ),
     "page.attachments_ended": "Jūsų Excellent Books seansas baigėsi. Prisijunkite iš naujo.",
+    "page.attachments_pick": "Prie kiekvieno pavadinimo pasirinkite failą. Tada galėsite patvirtinti.",
     "page.attachments_limit": (
         "Prie vieno plano galite pridėti ne daugiau kaip 10 failų, kurių bendras dydis neviršija 50 MB."
     ),
@@ -3549,7 +3553,7 @@ TEXTS: dict[str, str] = {
     "page.declined": "Atmesta. Peržiūroje parodytas pakeitimas nebus atliktas.",
     "page.details": "Kita informacija",
     "page.document_now": "Dabartinis dokumentas (atverkite, kad matytumėte visus laukus ir eilutes)",
-    "page.done": "Atlikta. Rezultatas pateiktas toliau.",
+    "page.done": "Rezultatas pateiktas toliau.",
     "page.error": "Nepavyko priimti užklausos.",
     "page.executing": "Atliekamas peržiūroje parodytas pakeitimas. Rezultatą rasite pokalbyje.",
     "page.expired": "Peržiūra nebegalioja. Prieš tvirtindami parenkite naują peržiūrą.",
@@ -3693,6 +3697,37 @@ TEXTS: dict[str, str] = {
         "leidžiama iki {limit}"
     ),
     "preview.line": "Eilutė ",
+    "link.build": "Norint čia pridėti failus, reikia „Excellent Books“ 8.5.56.1368 arba naujesnės versijos. Pasiūlykite tą patį planą be failų.",
+    "link.existing": "Šiame plane negalima pridėti failų prie naujo prekių gavimo dokumento ar naujos operacijos. Pirmiausia išsaugokite įrašą. Tada pridėkite failus.",
+    "link.claim_saved": "Avanso apyskaita jau yra. Nekurkite jos dar kartą. Jei trūksta failo, sudarykite naują planą ir pridėkite jį prie šios apyskaitos.",
+    "link.right": "Norint pridėti failus, reikia visų prieigos prie registro {register} teisių.",
+    "link.closed": "Pridėkite failus prie įrašo naudodami parametrą attach. Registro Attach2Vc tiesiogiai keisti negalima.",
+    "claim.lines": "Eilutės",
+    "claim.and": "ir",
+    "claim.pair": "sąskaita {account} ir PVM kodas",
+    "claim.pair_given": "Sąskaita ir PVM kodas nurodyti pokalbyje{names}.",
+    "claim.way_list": "Kelionės lapas",
+    "claim.by_amount": "PVM kodas {value} parinktas pagal kvite nurodytą PVM sumą.",
+    "claim.unchecked": "{line} eilutė. PVM suma nepatikrinta.",
+    "claim.settings_unread": "{line} eilutė. Nepavyko nuskaityti PVM nustatymų.",
+    "claim.today": "Numatytoji apyskaitos data yra šiandien ({day}).",
+    "claim.signed_in": "{field} {value} (prisijungęs naudotojas).",
+    "claim.colleague": "{field} {value} (kolegos vardu, nurodyta pokalbyje).",
+    "claim.given": "{field} {value} (nurodyta pokalbyje).",
+    "claim.found": "{field} {value} kaip avansinėje apyskaitoje Nr. {claim}.",
+    "claim.earlier": "{field} {value} kaip avansinėje apyskaitoje Nr. {claim} (ankstesnių tokių apyskaitų skaičius yra {earlier}).",
+    "claim.books_vat": "PVM suma nenurodyta. Excellent Books ją apskaičiuos.",
+    "claim.no_date": "{line} eilutėje nėra kvito datos. PVM taikoma avansinės apyskaitos data {day}.",
+    "claim.mismatch": "{line} eilutė. PVM suma kvite neatitinka nurodyto PVM kodo.",
+    "claim.currency": "Kiekvienai valiutai parenkite atskirą avansinę apyskaitą. Nurodykite CurncyCode apyskaitos antraštėje. Planas nesudarytas.",
+    "claim.unread": "{line} eilutė. Nepavyko perskaityti ankstesnių avansinių apyskaitų.",
+    "claim.empty": "{line} eilutė. Ankstesnėse apyskaitose nėra šį kvitą atitinkančios eilutės.",
+    "claim.mixed": "{line} eilutė. Ankstesnėse apyskaitose naudotos skirtingos sąskaitos.",
+    "claim.no_vat": "{line} eilutė. Šiai sąskaitai nerasta anksčiau naudoto PVM kodo.",
+    "claim.mixed_vat": "{line} eilutė. Šiai sąskaitai anksčiau naudoti skirtingi PVM kodai.",
+    "claim.invalid_vat": "{line} eilutė. Ankstesnis PVM kodas šią dieną negalioja.",
+    "claim.amount": "{line} eilutė. Ankstesnis PVM kodas neatitinka PVM sumos kvite.",
+    "claim.ask": "Prieš kurdami naują planą paprašykite naudotojo trūkstamų duomenų. Nespėliokite.",
     "preview.more": " ir dar {more}",
     "preview.no": "Ne",
     "preview.not_attempted": "Neišsiųsta",
@@ -3852,6 +3887,9 @@ TEXTS: dict[str, str] = {
     "reason.general.1289": (
         "Įplaukos eilutė be sąskaitos faktūros yra avansinis mokėjimas. Nurodykite atitinkamo pardavimo "
         "užsakymo numerį (OrderNr) arba avansinio mokėjimo numerį (CUPNr) kartu su PVM kodu (VATCode)."
+    ),
+    "reason.field.1547.DocNr": (
+        "Šis kvitas jau yra apyskaitoje: jo numeris užregistruotas Books. Prieš įvesdami kvitą dar kartą, suraskite tą apyskaitą."
     ),
     "reason.general.1547": (
         "Books praneša apie pasikartojantį įrašą, pavyzdžiui, anksčiau įvestą tiekėjo sąskaitos faktūros "

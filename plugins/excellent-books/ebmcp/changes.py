@@ -66,7 +66,7 @@ from time import monotonic
 from typing import NamedTuple, Optional
 from xml.etree import ElementTree
 
-from . import (approval, apps, attachments, audit, config, control, credentials, customer_lines, dates, erp, page_texts,
+from . import (approval, apps, attachments, audit, claim_plan, config, control, credentials, customer_lines, dates, erp, page_texts,
                preview_texts, privacy, purchase_lines, receipt_warnings, register_fields, remote_catalog, report_html, unfinished_write, write_outcome, year_check)
 from .attachments import AttachedFile
 from .money import pad as pad_money, total as money_total
@@ -502,7 +502,7 @@ _NO_WINDOW = ("{name} has no entry window in Excellent Books. Saving to it from 
 
 
 # Resolve attachment targets without requiring a field listing for attachment-only plans.
-_UPLOAD_NAMES = {name.casefold(): name for name in attachments.UPLOAD_REGISTERS}
+_FILE_NAMES = {name.casefold(): name for name in attachments.UPLOAD_REGISTERS | attachments.LINK_REGISTERS}
 
 # Keep the case-sensitive field-write rules intact and fold their access and secret checks here.
 _ATTACH_WRITE_PATTERNS = tuple(
@@ -532,15 +532,17 @@ def attach_refusal(register, *, language=None) -> str | None:
             or privacy.is_secret_register_name(folded)
             or privacy.is_secret_register_name(folded.removesuffix("vc"))):
         return f"{name} is a secret register. Choose another register."
-    if folded not in _UPLOAD_NAMES:
+    if folded not in _FILE_NAMES:
         return preview_texts.attachment_tool_message(preview_texts.message("attach_unsupported"), language)
     return None
 
 
-def closed_reason(register) -> Optional[str]:
+def closed_reason(register, *, language=None) -> Optional[str]:
     """Why `register` is never written here, or None. Pinned by a test."""
     name = str(register or "").strip()
     folded = name.casefold()
+    if folded == "attach2vc":
+        return page_texts.translated(language, "link.closed")
     if folded.endswith("block"):
         return _SETTINGS.format(name=name)
     reason = CLOSED.get(folded) or next(
@@ -657,14 +659,14 @@ def _register(register, *, attaching=False, writing_fields=True, language=None, 
     if not _NAME.match(name):
         raise ChangeError("%r is not a register name." % name)
     if attaching:
-        name = _UPLOAD_NAMES.get(name.casefold(), name)
+        name = _FILE_NAMES.get(name.casefold(), name)
         if reason := attach_refusal(name, language=language):
             raise ChangeError(reason)
         if not writing_fields:
             return name
     if privacy.is_explicitly_blocked(name):
         raise ChangeError(privacy.refusal(name)["why"])
-    reason = closed_reason(name)
+    reason = closed_reason(name, language=language)
     if reason and not (confirming and name.casefold() == "puvc"):
         raise ChangeError(reason)
     return name
@@ -1151,6 +1153,10 @@ def _expense_warnings(lines: list, current_lines: dict | None) -> list:
             warnings.append(message("expense_vat_missing", line=str(number)))
         if not str(row.get("accnumber") or "").strip():
             warnings.append(message("expense_account_missing", line=str(number)))
+        saved = (current_lines or {}).get(number)
+        if saved and line.get("AccNumber") and line["AccNumber"] != saved.get("AccNumber") and not {
+                "Comment", "VATCode", "VATSum"} <= line.keys():
+            warnings.append(message("expense_account_changed", line=str(number)))
     return warnings
 
 
@@ -2034,7 +2040,7 @@ def _check_contact_fields(header: dict, lines: list) -> Optional[str]:
 
 
 _PLAN_LIMIT = "The files in one plan can total at most 50 MB."
-_INLINE_LIMIT = "For files over 100 KB, use the approval page or a local path."
+_INLINE_LIMIT = "For files over 5 MB, use the approval page or a local path."
 _PATH_CHANGED = "The file changed since the preview. Nothing was sent. Plan the change again."
 PATH_UNAVAILABLE = "A local path is unavailable here. Choose the file on the approval page."
 _DEVICE = re.compile(r"con|conin\$|conout\$|prn|aux|nul|(?:com|lpt)[1-9¹²³]", re.I)
@@ -2221,7 +2227,7 @@ def plan(session, store: approval.PlanStore, register, fields=None, rows=None,
     if isinstance(drawn, dict):
         return drawn                            # stopped by the control file
     register = drawn.payload["register"]
-    if register == "PUVc":
+    if register == "PUVc" and drawn.writes:
         from . import receipts_to_confirm
         receipts_to_confirm.add_checks(session, drawn, receipts_to_confirm.reader(session))
     if PRICE_FIELDS.get(register) in dict(drawn.payload["header"]):
@@ -2253,11 +2259,21 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
             raise ChangeError(_reversal_text(language, "arguments", names=", ".join(conflicts)))
     if attach is not None and not isinstance(attach, list):
         raise ChangeError("Give attach as a list of files.")
+    file_register = _FILE_NAMES.get(str(register).strip().casefold())
+    if attach and file_register in attachments.LINK_REGISTERS:
+        if session.system_version is None and not session.cookie:
+            session.login()
+        if not erp.supports_link_files(session.system_version):
+            raise ChangeError(page_texts.translated(language, "link.build"))
+        if file_register != "ExpVc" and not str(record_id or "").strip():
+            raise ChangeError(page_texts.translated(language, "link.existing"))
     attach_only = bool(attach) and not fields and not rows
     confirms = bool(str(record_id or "").strip()) and not rows and not attach and isinstance(fields, dict) and [str(k).casefold() for k in fields] == ["okflag"]
     register = _register(register, attaching=bool(attach), writing_fields=not attach_only, language=language, confirming=confirms)
     _check_write_crash(session, register)
     record_id = _record_id(register, record_id)
+    if attach and register in attachments.LINK_REGISTERS:
+        _check_link_right(session, register, language)
     if record_id and register.casefold() == "pldefvc" and "/" not in record_id:
         record_id = _resolve_price_list(session, record_id) or record_id
     if fields is not None and not isinstance(fields, dict):
@@ -2299,6 +2315,13 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
         return Draft(preview, payload, (), fingerprint(current, current_lines, raw), False)
     if not header and not lines:
         raise ChangeError("There is nothing to write: give at least one field.")
+    new_claim = not record_id and register.casefold() == "expvc"
+    if new_claim:
+        person_source = claim_plan.person(session, header)
+        if not person_source:
+            _check_required(register, header, lines, record_id)  # Before even fetching the listing.
+        if any(k.casefold() == "curncycode" for line in lines for k in line):
+            raise ChangeError(page_texts.translated(language, "claim.currency"))
     contact_reg_nr = register.casefold() == "cuvc" and _check_contact_fields(header, lines)
     register, entry = _listing(session, register)
     # Again on Books' own spelling: the listing may resolve "excautotaskvc" to a name a
@@ -2320,6 +2343,9 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     _check_reserved(register, header, lines)
     _check_posting_ticks(register, header, lines)
     header, lines, entry = _check_names(session, entry, register, header, lines)
+    if record_id and register.casefold() == "expvc":
+        for line in lines:
+            claim_plan.order_fields(line)
     _check_payment_fields(register, header, lines)
     _check_lengths(register, header)
     # Before _dates, which copies the header into a quotation's variants: the whole-number rewrite
@@ -2338,6 +2364,12 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     if not record_id:
         if register.casefold() == "povc":
             supplier, terms = purchase_lines.supplier(session, header)
+        if new_claim:
+            claim = claim_plan.fill_claim(session, header, lines, language, person_source)
+            if "error" in claim:
+                return claim
+            _check_controls(header, lines)
+            header, lines, entry = _check_names(session, entry, register, header, lines)
         _check_required(register, header, lines, record_id)
     # Before _dates, which copies the header. Cards that are read below anyway give their letters there (as_on_card, _preview_rows).
     contact = CONTACT_SIDE.get(register.casefold(), (None,))[0] or not record_id and {
@@ -2472,8 +2504,14 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     if is_invoice:
         credit_header = dict(header, CurncyCode=default_currency) if default_currency else header
         warnings += credit_note_warnings(session, credit_header, lines, current, current_lines)
-    if register.casefold() == "expvc":
-        warnings += _expense_warnings(lines, current_lines if record_id else None)
+    if new_claim:
+        preview["claim_sources"] = claim["sources"]
+        if not approving and len(claim["warnings"]) == 1:
+            preview["warning"] = claim["warnings"][0]
+        else:
+            warnings += claim["warnings"]
+    elif register.casefold() == "expvc":
+        warnings += _expense_warnings(lines, current_lines)
     if register.casefold() == "plvc":
         warnings = list(warnings or []) + _price_warnings(
             session, current if record_id else header, preview=None if record_id else preview)
@@ -2863,6 +2901,11 @@ def _batch_title(register, drafts, confirming=False) -> dict:
 
 def _contact_code(payload) -> str:
     return next((v for k, v in payload["header"] if k.casefold() in ("vecode", "custcode")), "")
+
+
+def _check_link_right(session, register, language, *, fresh=False):
+    if session.register_right(register, fresh=fresh) != "full":
+        raise ChangeError(page_texts.translated(language, "link.right").format(register=register))
 
 
 def _check_attachment_access(session, register, target, language):
@@ -3305,6 +3348,8 @@ def _changed_since(planned: dict, current: dict, current_lines: dict) -> list:
 def _before_writing(session, planned: dict, envelope: approval.Envelope,
                     register: str, record_id: str, header: dict):
     """The checks just before the write; anything refused here wrote nothing."""
+    if planned.get("attach") and register in attachments.LINK_REGISTERS:
+        _check_link_right(session, register, planned["preview_language"], fresh=True)
     if planned.get("date_format") and _fresh_date_format(session) != planned["date_format"]:
         # The approved bytes carry dates written in that format; resent now, Books would read
         # them as other dates at HTTP 200 (review 2026-11-17 M2).
@@ -3393,7 +3438,10 @@ def _execute(session, approved: approval.Approved, still_allowed) -> dict:
     preview = json.loads(approved.envelope.preview)["attachments"]
     entries = []
     for slot, triple, shown in zip(slots, uploads, preview, strict=True):
-        f = attachments.StoredFile(shown["file_name"], shown["kb"])
+        kb = shown["kb"]
+        if slot["register"] in attachments.LINK_REGISTERS:      # Books rounds down here (pkorea 1381, 2026-12-29)
+            kb = (slot["size"] or shown["size"]) // 1024
+        f = attachments.StoredFile(shown["file_name"], kb)
         # Keep only a fingerprint of the duplicate check, never the name or file bytes.
         identity = (plan.payload["connection"], slot["register"].casefold(), slot["record_id"],
                     f.stored_name, f.kb)
@@ -3693,7 +3741,12 @@ def _apply_file(session, approved, slot, body, f, key, still_allowed):
         raise erp.attachment_sign_in_error(exc, sent=True) from exc
     except Exception:
         return write_outcome.UNVERIFIED, None
-    return attachments.judge(before, after, f), None
+    outcome = attachments.judge(before, after, f)
+    if register in attachments.LINK_REGISTERS and outcome == write_outcome.SAVED:
+        uuid = erp._field(response.text, "UUID")
+        if (uuid, f.stored_name, f.kb) not in after:
+            return write_outcome.UNVERIFIED, None
+    return outcome, None
 
 
 _CREATE_RESENT = ("The create request was sent twice. The first request may have created a record. "
@@ -3866,7 +3919,10 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
     if not record_id and (created_with_files or register.casefold() in OPTIONAL_KEY_PARTS):
         # Hosted mode filters reply_problems. Check Books' own messages in the raw reply,
         # never a record field. A duplicate can echo our code, name and other values.
-        if (re.search(r"""<error\b[^>]*\bcode=['"](1547|1545)['"]""", reply)
+        # On a claim it is the receipt number of a line: nothing is saved, and the sequence below proves it.
+        receipt = (register == "ExpVc" and "<ExpVc" not in reply
+                   and re.search(r"""<error\b[^>]*\bfield=['"]DocNr['"]""", reply))
+        if not receipt and (re.search(r"""<error\b[^>]*\bcode=['"](1547|1545)['"]""", reply)
                 or re.search(r"""<message\b[^>]*already registered""", reply, re.I)
                 or (created_with_files and reply.strip().casefold() == "already registered")):
             kind = {"plvc": "price", "pldefvc": "price list"}.get(register.casefold(), "record")

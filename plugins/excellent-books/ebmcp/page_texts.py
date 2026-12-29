@@ -28,6 +28,8 @@ QUOTATION_UPDATE_REFUSED_ET = (
 )
 
 REASONS_ET = {
+    "reason.general.1547": "Booksi teatel on see juba registreeritud, näiteks varem sisestatud tarnija arve number. Kontrollige, kas see on juba sisestatud.",
+    "reason.field.1547.DocNr": "See tšekk on juba kulutusel: selle number on Booksis olemas. Otsige see kulutus üles, enne kui tšeki uuesti sisestate.",
     "reason.field.1265.VECode": "Books keeldus, sest tarnija on suletud või ootel. Kontrollige tarnija kontaktikaarti Excellent Booksis.",
     "reason.field.1266.ArtCode": "Books keeldus, sest artikkel on suletud. Kontrollige artiklikaarti Excellent Booksis.",
     "reason.field.26200.TransDate": "Books ei luba seda kuupäeva kasutada, sest samal artiklil on hilisem laokanne. Valige hilisem kuupäev või kontrollige artikli ajalugu Excellent Booksis.",
@@ -195,6 +197,7 @@ TEXTS = {
         "ack_required": "Please acknowledge the warning before approving.",
         "attachments_busy": "Excellent Books is busy. Try again later.",
         "attachments_missing": "Choose a file for each attachment on the approval page.",
+        "attachments_pick": "Choose a file for each name below. Then you can approve.",
         "attachments_limit": "Attach at most 10 files and 50 MB in one plan.",
         "attachments_duplicate": "Two files have the same name and size in KB. Rename one of them.",
         "attachments_ended": "Your Excellent Books session ended. Please reconnect.",
@@ -230,7 +233,7 @@ TEXTS = {
         "expired": "The preview expired. Make a new preview before approving.",
         "declined": "Declined. This preview will not be applied.",
         "approved": "Approved. Saving the change...",
-        "done": "Done. The result is shown below.",
+        "done": "The result is shown below.",
         "executing": "This preview is being applied. Check the result in the chat.",
         "error": "The request could not be accepted.",
         "other_browser": ("This page opens only in the browser where it was first opened. "
@@ -335,6 +338,7 @@ TEXTS = {
         "ack_required": "Enne kinnitamist märkige, et mõistate hoiatust.",
         "attachments_busy": "Excellent Books on praegu hõivatud. Proovige hiljem uuesti.",
         "attachments_missing": "Valige kinnituslehel iga manuse jaoks fail.",
+        "attachments_pick": "Valige iga nime juurde fail. Seejärel saate kinnitada.",
         "attachments_limit": "Ühele muudatusele saate lisada kuni 10 faili kogumahuga kuni 50 MB.",
         "attachments_duplicate": "Kahel failil on sama nimi ja suurus kilobaitides. Muutke ühe faili nime.",
         "attachments_ended": "Teie Excellent Booksi seanss lõppes. Looge ühendus uuesti.",
@@ -370,7 +374,7 @@ TEXTS = {
         "expired": "Eelvaade aegus. Enne kinnitamist koostage uus eelvaade.",
         "declined": "Loobusite. Seda muudatust ei salvestata.",
         "approved": "Kinnitatud. Muudatust salvestatakse...",
-        "done": "Valmis. Tulemus on allpool.",
+        "done": "Tulemus on allpool.",
         "executing": "Muudatust salvestatakse. Tulemust näete vestluses.",
         "error": "Päringut ei saanud vastu võtta.",
         "other_browser": ("See leht avaneb ainult brauseris, kus see esimest korda avati. "
@@ -850,6 +854,81 @@ EXTRA = {**{key: (text, text) for key, text in REPORT_NOTES.items()},
     "preview.unverified": ('Not confirmed', 'Kinnitamata'),
     "preview.not_attempted": ('Not sent', 'Saatmata'),
     "preview.attachments": ('Attachments', 'Manused'),
+    "link.build": (
+        "Attaching files here requires Excellent Books 8.5.56.1368 or newer. Offer the same plan without files.",
+        "Siin saab faile lisada alates Excellent Booksi versioonist 8.5.56.1368. Pakkuge sama plaani ilma failideta."),
+    "link.existing": (
+        "Books cannot keep files on a new goods receipt or journal entry in this plan. Save it first. Then attach files to the existing record.",
+        "Selles plaanis ei saa uuele laosissetulekule ega kandele faile lisada. Salvestage kõigepealt kirje. Seejärel lisage failid."),
+    "link.claim_saved": (
+        "The expense claim exists. Do not create it again. To add a missing file, make a new plan for this claim.",
+        "Kulutus on olemas. Ärge looge seda uuesti. Puuduva faili lisamiseks koostage sellele kulutusele uus plaan."),
+    "link.right": (
+        "To attach files, you need full access to the {register} register.",
+        "Failide lisamiseks vajate registris {register} kõiki õigusi."),
+    "link.closed": (
+        "Attach files to the target record with attach. You cannot change Attach2Vc directly.",
+        "Lisage failid kirjele parameetriga attach. Registrit Attach2Vc ei saa otse muuta."),
+    "claim.lines": ("Lines", "Read"),
+    "claim.and": ("and", "ja"),
+    "claim.pair": ("account {account} and VAT code", "konto {account} ja käibemaksukood"),
+    "claim.pair_given": ("Account and VAT code given in the chat{names}.", "Konto ja käibemaksukood on märgitud vestluses{names}."),
+    "claim.way_list": ("Way list", "Sõiduleht"),
+    "claim.by_amount": ("VAT code {value} chosen by the VAT amount on the receipt.", "Käibemaksukood {value} on valitud tšeki käibemaksusumma järgi."),
+    "claim.unchecked": ("Line {line}. The VAT amount was not checked.", "Rida {line}. Käibemaksusumma jäi kontrollimata."),
+    "claim.settings_unread": ("Line {line}. VAT settings were not read.", "Rida {line}. Käibemaksuseadistusi ei saanud lugeda."),
+    "claim.today": ("The claim date defaults to today ({day}).", "Kulutuse kuupäevaks sai tänane kuupäev ({day})."),
+    "claim.signed_in": (
+        "{field} {value} (signed in).",
+        "{field} {value} (sisse logitud)."),
+    "claim.colleague": (
+        "{field} {value} (for a colleague, given in the chat).",
+        "{field} {value} (kolleegi eest, märgitud vestluses)."),
+    "claim.given": (
+        "{field} {value} (given in the chat).",
+        "{field} {value} (märgitud vestluses)."),
+    "claim.found": (
+        "{field} {value} as on claim {claim}.",
+        "{field} {value} nagu kulutusel {claim}."),
+    "claim.earlier": (
+        "{field} {value} as on claim {claim} (and {earlier} earlier).",
+        "{field} {value} nagu kulutusel {claim} ja veel {earlier} varasemal kulutusel."),
+    "claim.books_vat": (
+        "No VAT amount was given. Excellent Books calculates it.",
+        "Käibemaksusummat ei antud. Excellent Books arvutab selle."),
+    "claim.no_date": (
+        "Line {line} has no receipt date. The claim date {day} applies for VAT.",
+        "Real {line} puudub tšeki kuupäev. Käibemaksu puhul kehtib kulutuse kuupäev {day}."),
+    "claim.mismatch": (
+        "Line {line}. The VAT amount on the receipt does not match the given VAT code.",
+        "Rida {line}. Tšeki käibemaksusumma ei vasta antud käibemaksukoodile."),
+    "claim.currency": (
+        "Use one claim per currency. Set CurncyCode on the claim. Nothing was planned.",
+        "Koostage iga valuuta kohta eraldi kulutus. Märkige CurncyCode kulutuse päisesse. Plaani ei koostatud."),
+    "claim.unread": (
+        "Line {line}. Claim history was not read.",
+        "Rida {line}. Varasemaid kulutusi ei saanud lugeda."),
+    "claim.empty": (
+        "Line {line}. No history matches this receipt.",
+        "Rida {line}. Varasematel kulutustel pole sellele tšekile vastavat rida."),
+    "claim.mixed": (
+        "Line {line}. Earlier claims used different accounts.",
+        "Rida {line}. Varasematel kulutustel on eri kontod."),
+    "claim.no_vat": (
+        "Line {line}. No earlier VAT code matches this account.",
+        "Rida {line}. Selle konto kohta ei leitud varasemat käibemaksukoodi."),
+    "claim.mixed_vat": (
+        "Line {line}. Earlier claims used different VAT codes for this account.",
+        "Rida {line}. Sellel kontol on varem kasutatud eri käibemaksukoode."),
+    "claim.invalid_vat": (
+        "Line {line}. The earlier VAT code is not valid on this date.",
+        "Rida {line}. Varasem käibemaksukood ei kehti sellel kuupäeval."),
+    "claim.amount": (
+        "Line {line}. The earlier VAT code does not match the receipt's VAT amount.",
+        "Rida {line}. Varasem käibemaksukood ei vasta tšeki käibemaksusummale."),
+    "claim.ask": (
+        "Ask the person for the missing values before planning again. Do not guess.",
+        "Küsige puuduvad andmed inimeselt ja koostage seejärel uus plaan. Ärge oletage."),
     "preview.more": (' and {more} more', ' ja veel {more}'),
     "preview.choose": ('Choose the file on the approval page', 'Valige fail kinnituslehel'),
     "column.code": ('Code', 'Kood'),

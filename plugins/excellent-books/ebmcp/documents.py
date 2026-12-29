@@ -321,15 +321,20 @@ def _remaining(deadline):
 
 def _add_files(session, register: str, result: dict, deadline) -> None:
     """Names and sizes of the files on each shown document. An unread list is never "no files"."""
-    if register not in attachments.UPLOAD_REGISTERS:
+    if register not in attachments.UPLOAD_REGISTERS | attachments.LINK_REGISTERS:
         result["files_unavailable"] = (
             "Excellent Books does not list attached files of %s through this connection. Files "
             "may exist: look at the record's attachments in Excellent Books." % register)
         return
     unread = [doc["number"] for doc in result["documents"]]
     for doc in result["documents"]:
+        number = doc["number"]
+        if register == "TRVc":
+            if not doc["header"].get("IntYc"):
+                continue
+            number = f"{doc['header']['IntYc']}/{number}"
         try:
-            listed = session.attach_list(register, doc["number"], timeout=min(30.0, _remaining(deadline)))
+            listed = session.attach_list(register, number, timeout=min(30.0, _remaining(deadline)))
         except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain,
                 erp.MyStandardUnavailable, erp.RestApiNotAllowed):
             raise                              # the same answers every other read gives
@@ -358,6 +363,9 @@ def _download(session, register: str, numbers: list, download: str, file_link) -
     if pdf and register not in erp.PDF_REGISTERS:
         return {"error": "pdf_unavailable",
                 "why": "Books provides a PDF only for " + ", ".join(erp.PDF_REGISTERS) + "."}
+    if not pdf and register in attachments.LINK_REGISTERS:
+        return {"error": "files_unavailable",
+                "why": "Books does not send the files of this document here. Open the file in Excellent Books."}
     if not pdf and (register == "CUVc" or register not in attachments.UPLOAD_REGISTERS):
         return {"error": "files_unavailable", "why": "Books cannot list files for this document."}
     if isinstance(session, erp.Session) and session.system_version is None and not session.cookie:
