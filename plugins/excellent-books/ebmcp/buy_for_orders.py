@@ -1,9 +1,11 @@
 """What to buy for open sales orders. Only the exact shortage after all open purchases can start a new order."""
+import json
 import re
 from collections import Counter, defaultdict
 from functools import partial
+from itertools import islice
 
-from . import goods_way, reports, stock_answers, stock_lasts
+from . import card_notes, goods_way, reports, stock_answers, stock_lasts
 from .comparison_texts import decimal_sign, say
 from .ledger_check import _value
 from .year_check import _valid, time_limit
@@ -16,6 +18,47 @@ SPEC = {key: dict(type="date" if key == "until" else "string",
 
 def headings(language):
     return [say(language, key) for key in ("cmp.buy.needed", "cmp.way.supplier", "cmp.buy.quantity", "cmp.lasts.remark")]
+
+
+def add_notes(reader, language, rows, matches, answer):
+    """Keep supplier codes outside the table, even when two names coincide or select hides the column."""
+    shown = (pair for row, pair in zip(rows, reader.row_suppliers) if matches(row))
+    suppliers = {code: name for code, name in islice(shown, len(answer["rows"])) if code}
+    if not suppliers:
+        return
+    codes = list(suppliers)[:20]
+    with time_limit(reader, reader.remaining() - 15):
+        cards = card_notes.read(reader.session, "CUVc", codes, reader.deadline)
+    left = 15000
+    omitted = len(suppliers) > len(codes)
+    for code, card in cards.items():
+        for item in card.get("card_text", []) + card.get("notes", []):
+            text = item["text"]
+            shown_text = text[:min(500, left)]
+            omitted |= len(shown_text) < min(500, len(text))
+            if shown_text:
+                answer.setdefault("supplier_notes", []).append(dict(
+                    supplier=code, name=suppliers[code], text=shown_text,
+                    more=len(text) > len(shown_text) or bool(item.get("cut"))))
+                left -= len(shown_text)
+    failures = [card["notes_unavailable"] for card in cards.values() if "notes_unavailable" in card]
+    if failures or omitted:
+        key = "cmp.buy.denied" if card_notes.DENIED in failures else "cmp.buy.notes"
+        answer["notes"].append(say(language, key))
+
+
+def fit_notes(answer, language):
+    """Keep the original table and purchase plans. Drop the last previews first."""
+    notes = answer.get("supplier_notes")
+    if not notes or len(json.dumps(answer, ensure_ascii=False)) <= reports.RESULT_CHARS:
+        return
+    warning = say(language, "cmp.buy.notes")
+    if warning not in answer["notes"]:
+        answer["notes"].append(warning)
+    while notes and len(json.dumps(answer, ensure_ascii=False)) > reports.RESULT_CHARS:
+        notes.pop()
+    if not notes:
+        del answer["supplier_notes"]
 
 
 def check_spec(spec, language):
@@ -179,6 +222,7 @@ class Buying:
         if split and not reason and (not warehouse or warehouse == text("cmp.none")):
             reason = text("cmp.buy.warehouse")
         rows, ready = [], defaultdict(list)
+        reader.row_suppliers = []
         columns = headings(self.language)
         for row, item, place, day, need, remarks in self.lines:
             choice = choices.get((item, place))
@@ -206,6 +250,7 @@ class Buying:
                 else:
                     ready[supplier, place].append(dict(ArtCode=item, Quant=quantity))
             row.update(zip(columns, (day, name or supplier, quantity, "; ".join(remarks))))
+            reader.row_suppliers.append((supplier, name))
             rows.append(row)
         if not rows and (self.lines or self.customer or self.numbers):
             notes.append(text("cmp.no_rows"))

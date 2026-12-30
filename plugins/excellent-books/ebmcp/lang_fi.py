@@ -1,6 +1,9 @@
 """Person-facing Finnish text. Run py -m tools.language_catalogue for the source pairs."""
 
 TEXTS: dict[str, str] = {
+    "cmp.buy.notes": "Osaa toimittajien muistiinpanoista ei voitu lukea.",
+    "cmp.buy.denied": "Sinulla ei ole oikeutta lukea kaikkia toimittajien muistiinpanoja.",
+    "file.notes_preview": "Muistiinpanoista näkyvät ensimmäiset 500 merkkiä. Saat koko tekstin lukemalla yhden tietueen.",
     "cmp.buy.needed": "Tarvitaan viimeistään",
     "cmp.buy.quantity": "Tilausmäärä",
     "cmp.buy.orders": "Myyntitilausten numerot",

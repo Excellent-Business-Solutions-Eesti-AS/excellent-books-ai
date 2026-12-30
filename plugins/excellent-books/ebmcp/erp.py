@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from http.client import HTTPException, IncompleteRead
 from io import BytesIO
-from threading import Event
+from threading import Event, Lock
 from typing import Callable, Iterator, Optional
 from xml.etree import ElementTree
 
@@ -465,6 +465,7 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
 
 
 _ROOT = "_ebmcp_server_root"
+_REPORT_URL = re.compile(r"/WebExcellentAPI\.hal\?(?:[^#]*&)?action=report(?:&|$)")
 _COMPANY = "_ebmcp_company"
 _GUARD = "_ebmcp_control_guard"
 _NO_REDIRECT = "_ebmcp_no_redirect"
@@ -1320,7 +1321,9 @@ class Session:
             # liveness refusal in its pre-send check is before any byte left (judge SHOULD 3).
             setattr(req, _UNSENT_WRITE, protected and attempt == 1)
             # A file is bounded by its size, and Books marks an invoice printed before it answers.
-            if method == "GET" and not protected and not self._in_login and not download_register and (
+            # A hosted report's time is a total too: Claude ends the call at 240 s.
+            hosted_report = isinstance(self, HostedSession) and _REPORT_URL.search(url)
+            if (method == "GET" or hosted_report) and not protected and not self._in_login and not download_register and (
                     timeout is not None or desktop_read_remaining.get() is not None):
                 now = time.monotonic()
                 if deadline is None:
@@ -1687,6 +1690,25 @@ def _hosted_transport_error(exc: Exception) -> Exception:
     return error
 
 
+class ReportLoginRefused(ErpError):
+    """Books refused the login for reports, while the person's normal login stands. Nothing was sent."""
+
+
+class ReportRunning(TimeoutError):
+    """Another report of this Books server was still out. Nothing was sent."""
+
+
+_report_locks = {}
+_report_locks_guard = Lock()
+
+
+def _report_lock(origin):
+    with _report_locks_guard:
+        if origin not in _report_locks:
+            _report_locks[origin] = Lock()
+        return _report_locks[origin]
+
+
 class HostedSession(Session):
     """A hosted Books session with guarded requests and sanitized transport errors."""
 
@@ -1699,6 +1721,29 @@ class HostedSession(Session):
     def end(self) -> None:
         self.cookie = None
         self.kept_names.clear()
+
+    def run_report(self, window_class: str, repname: str, spec: dict,
+                   timeout: Optional[float] = None, *, lang: str = "", lock_wait=None) -> Response:
+        # ESTSTD-2070: even a field listing can mix cells with another report.
+        lock = _report_lock(self.cfg.origin)
+        seconds = desktop_read_timeout(timeout or self.timeout)
+        started = None
+        if not lock.acquire(blocking=False):
+            started = time.monotonic()
+            wait = seconds if lock_wait is None else min(seconds, lock_wait)
+            if not lock.acquire(timeout=wait):
+                raise ReportRunning("Another report is still running.")
+        try:
+            if started is not None:
+                seconds -= time.monotonic() - started
+                if seconds <= 0:
+                    raise TimeoutError("The report ran out of time waiting for Books.")
+            return super().run_report(window_class, repname, spec, timeout=seconds, lang=lang)
+        except (TimeoutError, urllib.error.URLError) as exc:
+            exc.report_timeout = seconds
+            raise
+        finally:
+            lock.release()
 
     def request(self, url: str, body: bytes | str | None = None, headers: Optional[dict] = None,
                 timeout: Optional[float] = None, method: Optional[str] = None,
@@ -1765,6 +1810,8 @@ class MyStandardSession(HostedSession):
         self._company_sessions = {cfg.company: self}
         self._person_checked = False
         self._person: str | None = None
+        self._hint_lock = Lock()
+        self.normal = self
 
     def suspend_writes(self) -> None:
         super().suspend_writes()
@@ -1850,6 +1897,10 @@ class MyStandardSession(HostedSession):
                     # unknown login. Let the callback check the other listed companies
                     # with the fresh bearer before deciding whether to end the grant.
                     raise SignInAgain("Sign in to Excellent Books again.")
+            if self.normal is not self and self.normal.cookie:
+                # The person keeps the sign-in. If it is over, their next read finds that out.
+                raise ReportLoginRefused("Excellent Books refused to open a session for reports. "
+                                         "Reading records still works. Try the report again in some minutes.")
             self.end()
             raise SignInAgain("Sign in to Excellent Books again.")
         except MyStandardUnavailable:
@@ -1993,6 +2044,21 @@ class MyStandardSession(HostedSession):
             session._writes_suspended = self._writes_suspended
             self._company_sessions[code] = session
         return self._company_sessions[code]
+
+    def for_reports(self) -> MyStandardSession:
+        """The same person's own Books login for reports. A report can run beside a read or a save (hosted.REPORT_GATE);
+        with one login, a renewal by one of them would change the cookie and the build under the other."""
+        key = "reports", self.cfg.company        # never a company code
+        if key not in self._company_sessions:
+            session = self.restored(self.cfg, self.tokens)
+            session._root = self._root
+            session._company_sessions = self._company_sessions
+            session._writes_suspended = self._writes_suspended
+            session.read_lately = self.read_lately          # what was run and read counts for one chat
+            session.kept_names = self.kept_names
+            session.normal = self
+            self._company_sessions[key] = session
+        return self._company_sessions[key]
 
 
 # -- reading REST list responses --------------------------------------------------------------
@@ -2173,7 +2239,7 @@ def unescape(text: str) -> str:
             .replace("&quot;", '"').replace("&apos;", "'").replace("&amp;", "&"))
 
 
-def list_records(body, register: str) -> list:
+def list_records(body, register: str, *, text_fields=()) -> list:
     """Every record as a flat dict of its own fields.
 
     Everything from `<rows` on is dropped: a register with matrix rows would otherwise flatten
@@ -2182,7 +2248,8 @@ def list_records(body, register: str) -> list:
     records = []
     for fragment in _elements(body, register):
         head = fragment.split("<rows", 1)[0]
-        records.append({k: unescape(v.strip()) for k, v in _LEAF.findall(head) if v.strip()})
+        records.append({k: (html.unescape if k in text_fields else unescape)(v.strip())
+                        for k, v in _LEAF.findall(head) if v.strip()})
     return records
 
 
@@ -2196,11 +2263,12 @@ def list_lines(body, register: str) -> list:
     return [row for lines in iter_record_lines(body, register) for row in lines]
 
 
-def iter_record_lines(body, register: str, *, header_only=()) -> Iterator[list[dict]]:
+def iter_record_lines(body, register: str, *, header_only=(), text_fields=()) -> Iterator[list[dict]]:
     """Yield each record's flattened rows together, in wire order."""
     for fragment in _elements(body, register):
         head, _, rest = fragment.partition("<rows")
-        header = {k: unescape(v.strip()) for k, v in _LEAF.findall(head) if v.strip()}
+        header = {k: (html.unescape if k in text_fields else unescape)(v.strip())
+                  for k, v in _LEAF.findall(head) if v.strip()}
         lines = re.findall(r"<row\b[^>]*>(.*?)</row>", rest, flags=re.S)
         rows = []
         for line in lines:

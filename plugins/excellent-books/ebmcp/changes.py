@@ -639,6 +639,8 @@ def _listing(session, register: str, *, retry=True):
     entry = register_fields.declared(session, register)
     if entry:
         return register, entry
+    if getattr(session, "listing_waits", False):
+        return register, None
     try:
         every = register_fields.customer_registers(session) or {}
     except erp.CompanyAccessError:
@@ -788,6 +790,10 @@ def _check_names(session, entry, register: str, header: dict, lines: list, *, re
                               "and goods receipts here. Make this change in the Excellent Books "
                               "connector on your computer (the Claude Desktop extension or "
                               "the Codex plugin)." % register)
+        if getattr(session, "listing_waits", False):
+            raise ChangeError("A report is running on this Excellent Books server, and the fields of %s are "
+                              "not read yet. Nothing was planned. Plan again when the report has finished, "
+                              "in some minutes." % register)
         raise ChangeError("This Excellent Books did not list the fields of %s, so the field "
                           "names cannot be checked, and Books ignores a name it does not know. "
                           "Nothing was planned. Make the change in Excellent Books itself."

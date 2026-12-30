@@ -110,6 +110,15 @@ SERVER_SECRET_REFUSAL = (
     "decision, not a permissions error, so retrying will not help. Look at it in Excellent "
     "Books itself.")
 
+# Paperclip notes of all companies lie together, often without the card they belong to. card_notes.py reads
+# them only by the links of a card (Kaupo, 2026-12-30).
+NOTE_REGISTERS = frozenset({"NotepadVc"})
+
+NOTE_REFUSAL = (
+    "Notes are read only through the card they are attached to. Use show_documents with links=true and the "
+    "number of the document, or the code of the contact (CUVc) or item (INVc). To search the notes tab of "
+    "all contacts, use find_records on CUVc with where={\"Math2\": \"contains:...\"}.")
+
 # Shared with the write gate. The API pattern is case-sensitive so APInstallVc stays open.
 SECRET_REGISTER_PATTERNS = (
     re.compile(r"token|passw|pwd|cert|key|oauth|secret|credential|2fa", re.I),
@@ -120,7 +129,8 @@ _CREDENTIAL_BLOCKED = {name.casefold() for name in USER_REGISTERS}
 _SECRET_BLOCKS = {name.casefold() for name in CREDENTIAL_BLOCKS}
 _TOKEN_BLOCKED = {name.casefold() for name in TOKEN_REGISTERS}
 _SERVER_BLOCKED = {name.casefold() for name in SERVER_SECRET_REGISTERS}
-_BLOCKED = _CREDENTIAL_BLOCKED | _SECRET_BLOCKS | _TOKEN_BLOCKED | _SERVER_BLOCKED
+_NOTES = {name.casefold() for name in NOTE_REGISTERS}
+_BLOCKED = _CREDENTIAL_BLOCKED | _SECRET_BLOCKS | _TOKEN_BLOCKED | _SERVER_BLOCKED | _NOTES
 
 
 def is_explicitly_blocked(register) -> bool:
@@ -140,7 +150,8 @@ def refusal(register) -> dict:
     name = _normalise(register)
     why = (CREDENTIAL_REFUSAL if name in _CREDENTIAL_BLOCKED
            else BLOCK_REFUSAL if name in _SECRET_BLOCKS
-           else SERVER_SECRET_REFUSAL if name in _SERVER_BLOCKED else TOKEN_REFUSAL)
+           else SERVER_SECRET_REFUSAL if name in _SERVER_BLOCKED
+           else NOTE_REFUSAL if name in _NOTES else TOKEN_REFUSAL)
     return {"error": "register_not_available",
             "register": str(register or ""),
             "why": why}

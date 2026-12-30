@@ -42,7 +42,7 @@ from typing import Optional
 
 import yaml
 
-from . import config, control, money, preview_texts, privacy, register_fields, remote_catalog, reports
+from . import card_notes, config, control, money, preview_texts, privacy, register_fields, remote_catalog, reports
 from .erp import (CompanyAccessError, HTTPException, IncompleteRead, MyStandardUnavailable, Response,
                   UUID_SORT_REFUSAL, _ROOT_DATA, _elements, data_attrs,
                   desktop_read_remaining, iter_record_lines, list_lines, list_records,
@@ -945,7 +945,8 @@ def _read_on(reader, register: str, params: dict, first, sort: str, span: str, c
     """
     def parts(body, previous=()):
         nonlocal max_lines, stop, why
-        heads = list_records(body, register)
+        texts = card_notes.fields_for(register)
+        heads = list_records(body, register, text_fields=texts)
         keys = [str(h.get(sort, "")) for h in heads]
         ids = _record_ids(body, register)
         if max_lines is not None:
@@ -956,7 +957,7 @@ def _read_on(reader, register: str, params: dict, first, sort: str, span: str, c
                     if max_lines < 0:
                         stop, why = key, "lines"
                         return keys, ids, []
-        recs = list(iter_record_lines(body, register, header_only=header_only)) if by_line \
+        recs = list(iter_record_lines(body, register, header_only=header_only, text_fields=texts)) if by_line \
             else heads
         return keys, ids, recs
 
@@ -1223,6 +1224,7 @@ def _field_cases(register, entry, listing, asked):
     tools use for the field (`vat_number` is VATNr)."""
     entry = entry or {}
     pool = register_fields.names(listing or {})
+    pool.update(card_notes.fields_for(register))
     for section in ("keys", "fields", "line_fields", "item_lines"):
         pool.update(entry.get(section) or {})
     pool.update(_rule_fields(entry.get("count_rule") or {}))
@@ -1264,6 +1266,19 @@ def _read_refusal(register, sort, fields, where=None, match=None, sums=None, gro
     if secret:
         return {"error": "secret_field", "register": str(register or ""), "fields": secret,
                 "why": privacy.SECRET_FIELD_REFUSAL % ", ".join(secret)}
+
+
+def preview_notes(register, rows):
+    """Shorten only the rows shown in chat, after filtering and any workbook export."""
+    if register and len(rows) > 1:
+        clipped = False
+        for field in card_notes.fields_for(register):
+            for row in rows:
+                if len(row.get(field, "")) > 500:
+                    row[field] = row[field][:500]
+                    clipped = True
+        if clipped:
+            return preview_texts.file_note("file.notes_preview", {}, "en")
 
 
 def find(session, register: str, sort: str, range: str = "", fields: Optional[list] = None,
@@ -1346,6 +1361,10 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # A missing customer listing leaves the read unchecked. Standard names can still fix case.
     started = _now()
     declared = register_fields.declared_for_read(session, register)
+    texts = card_notes.fields_for(register)
+    if declared is not None and texts:
+        # A local copy for this read only. The held listing also authorizes writes.
+        declared = dict(declared, header=list(dict.fromkeys([*(declared.get("header") or []), *texts])))
     listing = declared
     if listing is None and register_fields._standard_only(session):
         listing = register_fields.declared(session, register)
@@ -1373,6 +1392,12 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             return refused
         if two and group_parts[0] == group_parts[1]:
             return {"error": "bad_group_by", "why": _BAD_GROUP}
+    # Never ask Books whether a guess matches a password. Both filters see only masked text.
+    local_match = {f: v for f, v in (match or {}).items() if f in texts}
+    if local_match:
+        local_where = where
+        match = {f: v for f, v in match.items() if f not in texts}
+        where = {**local_match, **(where or {})}
     # Check and fetch the base fields. Only local grouping uses the derived columns.
     group_columns = tuple("".join(part) for part in group_parts)
     group_column = group_columns if two else group_columns[0]
@@ -1399,7 +1424,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # list: its sign, currency and name rules are what make them right (Sol check of fb753fd2:
     # IVVc Sum2 has no credit-note sign rule, ClientContact names a person). A packed matrix is
     # never added (no server filter on one, release review 10-05, M9).
-    readable = set(known)
+    readable = known.union(texts)
     if entry is not None:
         types = (listing or {}).get("types") or {}
         readable |= {f for f in (listing or {}).get("header") or []
@@ -1636,7 +1661,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                          "have returned %s empty." % (", ".join(shown) or "%d field(s)" % len(gone),
                                                       "it" if len(gone) == 1 else "them",
                                                       "it" if len(gone) == 1 else "them"))
-    if sort in order_fields or (entry and sort not in keys):
+    if sort in texts or sort in order_fields or (entry and sort not in keys):
         return {"error": "not_a_key", "keys": sorted(keys),
                 "why": ("%s is not a key %s is indexed on. Sorting on a field the register "
                         "carries but is not indexed on does not fail — it HANGS; %s did not "
@@ -1745,7 +1770,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                     (full_table and not privacy.is_secret_field(sort, register=register)) or
                     (where and not ranged and not privacy.is_secret_field(sort, register=register)))
     if (register in ("CUVc", "INVc") and where and listing_page and sort == "Code" not in where and _found is None
-            and not (exact or match or by_line or (fields and set(fields) <= {sort, *where}))):
+            and not (exact or match or local_match or by_line or (fields and set(fields) <= {sort, *where}))):
         # Finding a contact by name read eleven fields of all 7,299 contacts: 6.7 s. Find the codes
         # with the searched fields only (1.7 s), then read just those records.
         most = KEYS if register == "INVc" else FOUND
@@ -1964,11 +1989,11 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
         # the invoice currency and count rules still belong to the header.
         header_only = (header_fields | count_fields | currency_fields | vat_added | {serial, item_currency}
                        if by_item_line else declared_header if by_declared_line else ())
-        record_lines = list(iter_record_lines(response.body, register, header_only=header_only))
+        record_lines = list(iter_record_lines(response.body, register, header_only=header_only, text_fields=texts))
         over_cap = len(record_lines) > cap
     else:
         header_only = ()
-        rows = list_records(response.body, register)
+        rows = list_records(response.body, register, text_fields=texts)
         over_cap = (counted[0] if counted else len(rows)) > cap
     if keyed:
         _, empty, late, oversized = keyed
@@ -2002,7 +2027,22 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if crule and crule.get("base"):
         amounts.append(crule["base"])
     number_types = {**dict.fromkeys(amounts, "M4Val"), **types}
-    predicate = reports._prepare_where(where) if where else None
+    if local_match:
+        test_where = reports._prepare_where(local_where)
+
+        def predicate(row, zero_fields):
+            return test_where(row, zero_fields) and all(
+                str(row.get(f, "")).casefold() == str(value).casefold() for f, value in local_match.items())
+    else:
+        predicate = reports._prepare_where(where) if where else None
+
+    def mask_notes(batch):
+        if texts:
+            for row in batch:
+                for field in texts:
+                    if field in row:
+                        row[field] = card_notes.mask(row[field])
+
     if over_cap and reads_on:
         reader = _PageReads(source, started)
         matches = 0
@@ -2012,6 +2052,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             nonlocal matches, last_shown
             batch = [row for lines in fresh for row in lines] if by_line else fresh
             batch, _ = privacy.mask_private_keys(batch)
+            mask_notes(batch)
             zero_fields = _zero_fields(where, number_types, batch)
             if rule:
                 batch = apply_count_rule(batch, rule, callers)[0]
@@ -2094,6 +2135,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     # do (reports.run): a key stored one line per row loses its BEGIN and END rows to a filter or
     # a page, and server._finish could no longer tell a body line from data (Astra 2026-11-28, B4).
     rows, keys = privacy.mask_private_keys(rows)
+    mask_notes(rows)
     if keys:
         notes.append("%d private key%s withheld: a key is never report material."
                      % (keys, "s" if keys != 1 else ""))
@@ -2142,7 +2184,7 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
             file_note("empty", fields=", ".join(absent))
     if entry is None and rows:
         # A declared field can be blank on every record.
-        blank_columns = declared_lines | (declared_header & zero_fields)
+        blank_columns = declared_lines | (declared_header & zero_fields) | set(texts)
         absent = [f for f in where or {} if f in blank_columns and not any(f in r for r in rows)]
         for r in rows:
             for f in absent:
@@ -2310,6 +2352,8 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if paged and sums and asked_rows is None and not group_by and not full_table:
         shaped.update(rows=[], truncated=False)
     elif not group_by and not full_table:
+        if note := preview_notes(register, shaped["rows"]):
+            notes.append(note)
         shaped = reports.fit_budget(shaped, narrow="where, fields, sum or group_by")
     if shown and "continue_range" in shown:
         page = len(shown["rows"])

@@ -962,6 +962,8 @@ EXTRA = {**{key: (text, text) for key, text in REPORT_NOTES.items()},
         'Passwords, keys and payment card data are left out.',
         'Paroolid, võtmed ja maksekaardi andmed on välja jäetud.'),
     "file.empty": ('Not filled in on any record: {fields}.', 'Ühelgi kirjel ei ole täidetud: {fields}.'),
+    "file.notes_preview": ("Notes show the first 500 characters. Read one record for the full text.",
+                           "Näed märkmete esimest 500 märki. Kogu teksti lugemiseks küsi üht kirjet."),
     "file.missing": (
         '{register} has no field {names} here, so that column is missing from this answer. Do not '
         'read it as empty.',

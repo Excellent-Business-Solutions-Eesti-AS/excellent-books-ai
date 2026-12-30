@@ -899,6 +899,7 @@ class ServerGate:
 
 
 SERVER_GATE = ServerGate()
+REPORT_GATE = ServerGate()
 
 
 class Slot:
@@ -1031,7 +1032,7 @@ class BooksSessions:
         with self._lock:
             conn = self._connections.get(session.grant_id)
             if (conn is None or not session.alive or conn.ended()
-                    or conn.session_for(session.cfg.company) is not session):
+                    or conn.session_for(session.cfg.company) is not session.normal):
                 return _signed_out()
             return self.files.issue(conn.grant_id, conn.language, file)
 

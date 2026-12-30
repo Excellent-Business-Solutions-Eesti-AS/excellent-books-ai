@@ -167,7 +167,8 @@ def _entry(tool: str, facts: dict) -> dict:
         if not (type(value) is int or field == "books_seconds" and type(value) is float) or value < 0:
             facts.pop(field, None)
     entry = {field: facts[field] for field in FIELDS if _short_scalar(facts.get(field))}
-    if tool in ("show_documents", "run_report", "find_records", "file_download") and config.mode() == "hosted":
+    if (tool in ("show_documents", "download_file", "run_report", "find_records", "file_download")
+            and config.mode() == "hosted"):
         for field in ("file_count", "file_kb"):
             if type(facts.get(field)) is int and facts[field] >= 0:
                 entry[field] = facts[field]

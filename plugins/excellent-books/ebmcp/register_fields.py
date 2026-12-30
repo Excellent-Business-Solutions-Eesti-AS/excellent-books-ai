@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Optional
 from weakref import WeakKeyDictionary
 
-from . import config, control, erp_fields, privacy, remote_catalog
+from . import card_notes, config, control, erp_fields, privacy, remote_catalog
 
 REPORT_ID = "TC/export-import-format"
 RUN_NAME = "ExpImpRn"           # the listing's run name: a crash sticks by run name, not only by id
@@ -146,6 +146,10 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
                     if not privacy.is_secret_field(name, register=register) and matches(name, labels)}
 
         header = fields(entry.get("header", ()), entry.get("types") or {}, catalogue.get("fields") or {})
+        for field in card_notes.fields_for(register):
+            if field not in entry.get("header", ()):
+                label = "Notes tab (Märkmed)" if register == "CUVc" else "Notes text"
+                header.update(fields([field], {field: label + " (read only)"}, {field: label}))
         line_labels = {**(catalogue.get("line_fields") or {}), **item_lines}
         lines = fields(entry.get("lines", ()), entry.get("line_types") or {}, line_labels)
         if register == "ORVc":
@@ -423,7 +427,7 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
     `again`: this server answered the same report before, so a dropped connection writes no crash
     marker. The marker would take the held list from every customer on the build."""
     from . import report_html, reports
-    from .erp import looks_like_a_crash
+    from .erp import HostedSession, ReportRunning, looks_like_a_crash
     # The P6 fallback holds for this automatic report too (Task 22 gate round 2, Sol SHOULD).
     if reports.COMPANY_UNPROVEN and reports._company(session) != "1":
         return None
@@ -444,8 +448,9 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
             # Asked again right before each dispatch: a stop may have arrived meanwhile.
             if control.report_dispatch(doc) or reports.crash_refusal(doc, session) or time.time() > deadline:
                 return None
+            options = {"lock_wait": 5} if isinstance(session, HostedSession) else {}
             response = session.run_report(doc["window_class"], doc["repname"], dict(SPEC),
-                                          timeout=timeout)
+                                          timeout=timeout, **options)
             if getattr(response, "status", 200) != 200:
                 return None
             registers = parse(report_html.parse_report(response.body).rows) or None
@@ -453,7 +458,7 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
                 return registers
             previous = registers
         return None
-    except control.Stopped:
+    except (control.Stopped, ReportRunning):
         raise
     except Exception as exc:    # a timeout, an error envelope, a version change, a dropped line
         erp_fields._raise_a_stop(exc)   # the REST-API-off refusal too (Task 22 gate round 2)
@@ -471,10 +476,11 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
 
 def customer_registers(session, *, retry=False) -> Optional[dict]:
     """The {register: fields} for this session, or None when they cannot be read."""
-    from .erp import MyStandardSession
+    from .erp import MyStandardSession, ReportRunning
 
     if not (hasattr(session, "run_report") and hasattr(session, "sub_action")):
         return None
+    session.listing_waits = False
     memory = erp_fields._memory_for(session, _memory, _hosted_memory)
     local = memory is _memory
     server = str(getattr(getattr(session, "cfg", None), "api_base", "") or "")
@@ -520,7 +526,11 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
         except OSError:
             pass
     if registers is None:
-        registers = _fetch(session, server, erp_fields.RETRY_TIMEOUT if retry else FETCH_TIMEOUT)
+        try:
+            registers = _fetch(session, server, erp_fields.RETRY_TIMEOUT if retry else FETCH_TIMEOUT)
+        except ReportRunning:
+            session.listing_waits = True    # a long report is out: ask again at the next call
+            return None
         # A re-login inside the fetch can reveal a new build: the list is that build's.
         version = getattr(session, "system_version", None) or version
         key = (server, version)
@@ -565,7 +575,11 @@ def refresh(session, *, older_than=0) -> bool:
                 or key in _attempts and now - _attempts[key] < REFRESH_INTERVAL):
             return False
         _attempts[key] = now
-    registers = _fetch(session, server, again=True)
+    try:
+        registers = _fetch(session, server, again=True)
+    except ReportRunning:
+        _attempts.pop(key, None)
+        return False
     build = getattr(session, "system_version", None) or version
     if registers is _CRASHED:
         _attempts[key] = float("inf")      # keep the held list; not read again until a restart

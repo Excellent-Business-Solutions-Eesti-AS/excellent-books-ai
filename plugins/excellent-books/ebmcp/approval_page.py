@@ -754,7 +754,7 @@ def plan_action(plan, language):
     return preview_texts.value(None, "action", plan.envelope.operation, language, connector=True)
 
 
-_TOOL_NAME = re.compile(r"\b(?:find_records|describe_register|show_documents|find_report|run_report|"
+_TOOL_NAME = re.compile(r"\b(?:find_records|describe_register|show_documents|download_file|find_report|run_report|"
                         r"product_help|plan_goods_receipt|plan_items|plan_contacts|plan_record_change|"
                         r"apply_approved|sign_out|open_settings)\b")
 

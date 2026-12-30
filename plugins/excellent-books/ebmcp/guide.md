@@ -28,7 +28,7 @@ Before you sign in:
 3. Tick the personal data box (required). The writing tick appears only where Excellent has switched hosted writing on: your tick decides whether your connection can write. One switch covers every kind of write. A supplier payment is saved only as a draft: the AI cannot order it or send it to the bank.
 4. To read the personal data text again, or to change the writing or chat approval choice, first tell your AI: “Sign me out of Excellent Books.” Then disconnect the connector in your AI client and connect it again: the sign-in page asks again. A new sign-in makes a new connection, and the old one keeps its choices until it is signed out. If you already removed the connector, withdraw the access in MyStandard.
 
-The AI sees seven tools with hosted writing switched off and twelve with it switched on. Without your own writing tick, your connection cannot use the write tools. Some reports do not run on this connection, on some Books versions none do: the AI then says so and can try to answer from your registers instead.
+The AI sees eight tools with hosted writing switched off and thirteen with it switched on. Without your own writing tick, your connection cannot use the write tools. Some reports do not run on this connection, on some Books versions none do: the AI then says so and can try to answer from your registers instead.
 
 Use the Claude Desktop extension on your computer and the hosted connector on your phone. If both are available in Claude Desktop, switch off the one you are not using in that chat.
 
@@ -197,7 +197,7 @@ If a question must stay private, keep it out of product help and the Excellent K
 
 ### Writing to Excellent Books from Claude Desktop
 
-Ask Claude to open the Excellent Books settings. On the **Connect Excellent Books** page, open **More settings**, select **Allow saving changes**, and press **Save these choices**. Quit Claude Desktop and open it again to turn writing on. Switching it off takes effect as soon as you save the choice. When writing is off, the connector only reads.
+Ask Claude to open the Excellent Books settings. On the **Connect Excellent Books** page, open **More settings**, select **Allow saving changes**, and press **Save these choices**. Quit Claude Desktop and open it again to turn writing on. Switching it off takes effect as soon as you save the choice. When writing is off, the connector only reads. One exception: when it downloads a sales invoice as a PDF, Books marks the invoice as printed.
 
 When writing is on:
 
@@ -251,12 +251,15 @@ Examples:
 - Is the closing entry for 2025 done? How much of the profit still has to be moved to the previous years' profit?
 - Reverse transaction 2025.17 on 1 January.
 - Save sales invoice 728 as a PDF.
+- What do the notes on supplier 50 say about delivery times and the minimum order?
 - Give me all unpaid sales invoices in Excel.
 - Month-end check for December: list the sales invoices, purchase invoices, deliveries, goods receipts, receipts, payments and expense claims that are not confirmed. Then the orders that are delivered but not invoiced, and the goods received without a purchase invoice.
 
 The Excel file contains all matching rows or groups, even when the chat shows only the first three. If there are too many rows, the connector says so and makes no file: ask for a shorter period.
 
-Ask for one document as a PDF or one attached file by name. The file size limit is 25 MB. If you need a newer version of Books, the connector tells you. PDFs are available for sales invoices, sales orders, quotations and purchase invoices. **When Books creates a sales invoice PDF, it marks the invoice as printed without asking for approval.** The connector keeps the file contents out of the chat.
+Ask for one document as a PDF or one attached file by name. The file size limit is 25 MB. If you need a newer version of Books, the connector tells you. PDFs are available for sales invoices, sales orders, quotations and purchase invoices. **When Books creates a sales invoice PDF, it marks the invoice as printed.** Your AI app may ask for approval before downloading the file. The connector itself does not ask. The connector keeps the file contents out of the chat.
+
+Your AI also reads the notes tab of a contact, and the notes and file names under the paperclip of a contact, item or document. It cannot write notes.
 
 With the hosted connector, open the link in the chat and select **Download**. **Anyone with the link can download the file for up to 10 minutes.** Keep the link private. The server holds up to five files per connection in memory. Older links can expire sooner to make room. Signing out ends all your links for that connection.
 
@@ -300,7 +303,7 @@ Approving can do more than save a record. Approving (OK) a document does what ap
 ## What it does not do, whoever asks
 
 - It does not run reports that could change data or restart the server.
-- Passwords, API tokens and private keys are hidden where Excellent Books keeps them: the registers that hold them are refused, fields named like a password, token or key are dropped, and recognisable private-key text is masked in every answer. A password typed into an ordinary note, comment or message is not recognised and can be shown.
+- Passwords, API tokens and private keys are hidden where Excellent Books keeps them: the registers that hold them are refused, fields named like a password, token or key are dropped, and recognisable private-key text is masked in every answer. In notes, the value after a word such as password or PIN is hidden, but one can slip through. A password typed into a comment or message can be shown.
 - It does not read or change HR and payroll data.
 
 ## Personal data and the GDPR

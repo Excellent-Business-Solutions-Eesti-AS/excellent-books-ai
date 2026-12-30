@@ -7,7 +7,9 @@ of one record at a time comes once, and again after ten minutes without such a r
 """
 import json
 import re
+from contextlib import nullcontext
 from datetime import timedelta
+from functools import wraps
 
 from . import comparisons as cmp
 from . import control, customer_overview, item_overview, orders_to_invoice, payment_reminders, records, remote_catalog, what_to_pay
@@ -195,6 +197,16 @@ def _single_key(session, register, codes, now):
     return _tell(session.read_lately, now, line, key=("hint", register))
 
 
+def _one_hint(fn):
+    """A read and a report can finish together and both see the same untold hint."""
+    @wraps(fn)
+    def update(session, *args, **kwargs):
+        with getattr(getattr(session, "_root", session), "_hint_lock", nullcontext()):
+            return fn(session, *args, **kwargs)
+    return update
+
+
+@_one_hint
 def after_records(session, register, sort, span, match, where, group_by, sums, now, reads=1, *, rows=True):
     """After find_records. Four customers' AIs read orders and stock record by record, 14 calls a question."""
     seen = getattr(session, "read_lately", None)
@@ -246,6 +258,7 @@ def after_records(session, register, sort, span, match, where, group_by, sums, n
                  ("told", register))
 
 
+@_one_hint
 def after_report(session, rid, spec, rows, now):
     """After run_report, with or without rows"""
     seen = getattr(session, "read_lately", None)

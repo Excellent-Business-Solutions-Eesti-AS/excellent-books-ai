@@ -28,7 +28,7 @@ Enne sisselogimist:
 3. Märkige isikuandmete ruut (kohustuslik). Kui Excellent on lubanud salvestamise veebiühenduse kaudu, näete ka salvestamise ruutu. Märkige see ruut, kui soovite muudatusi salvestada. Üks lüliti hõlmab kõiki muudatusi. Tarnijale tehtav tasumine salvestatakse ainult mustandina: tehisintellekt ei saa märkida ruutu „Tellitud“ ega saata tasumist panka.
 4. Isikuandmete teksti uuesti lugemiseks või salvestamise või vestluses kinnitamise valiku muutmiseks kirjutage kõigepealt oma tehisintellektile: „Logi mind Excellent Booksist välja.“ Seejärel eemaldage ühendus oma tehisintellekti rakendusest ja looge see uuesti: sisselogimise leht küsib uuesti. Uus sisselogimine teeb uue ühenduse ning vana hoiab oma valikuid, kuni see välja logitakse. Kui olete ühenduse juba eemaldanud, tühistage ligipääs MyStandardis.
 
-Tehisintellekt näeb seitset tööriista, kui salvestamine veebiühenduse kaudu on välja lülitatud, ja kahtteist, kui see on sisse lülitatud. Kui Te ei märgi salvestamise ruutu, ei saa tehisintellekt salvestamise tööriistu kasutada. Mõned aruanded sellel ühendusel ei tööta, mõnel Booksi versioonil ei tööta ükski: siis ütleb tehisintellekt seda ja võib proovida vastata Teie registrite põhjal.
+Tehisintellekt näeb 8 tööriista, kui salvestamine veebiühenduse kaudu on välja lülitatud, ja 13, kui see on sisse lülitatud. Kui Te ei märgi salvestamise ruutu, ei saa tehisintellekt salvestamise tööriistu kasutada. Mõned aruanded sellel ühendusel ei tööta, mõnel Booksi versioonil ei tööta ükski: siis ütleb tehisintellekt seda ja võib proovida vastata Teie registrite põhjal.
 
 Kasutage arvutis Claude Desktopi laiendust ja telefonis majutatud ühendust. Kui Claude Desktopis on mõlemad saadaval, lülitage vestluses välja see, mida Te parajasti ei kasuta.
 
@@ -197,7 +197,7 @@ Kui küsimus ei tohi Excellentini jõuda, ärge kasutage tooteabi ega Excellent 
 
 ### Salvestamine Excellent Booksi Claude Desktopist
 
-Paluge Claude'il avada Excellent Booksi seaded. Avage lehel **Excellent Booksi ühendamine** **Muud seaded**, valige **Luba muudatuste salvestamine** ja vajutage **Salvesta need valikud**. Salvestamise sisselülitamiseks sulgege Claude Desktop ja avage see uuesti. Väljalülitamine hakkab kehtima kohe pärast valiku salvestamist. Kui salvestamine on väljas, ühendus ainult loeb.
+Paluge Claude'il avada Excellent Booksi seaded. Avage lehel **Excellent Booksi ühendamine** **Muud seaded**, valige **Luba muudatuste salvestamine** ja vajutage **Salvesta need valikud**. Salvestamise sisselülitamiseks sulgege Claude Desktop ja avage see uuesti. Väljalülitamine hakkab kehtima kohe pärast valiku salvestamist. Kui salvestamine on väljas, ühendus ainult loeb. Üks erand on müügiarve PDF: selle loomisel märgib Books arve trükituks.
 
 Kui salvestamine on sees:
 
@@ -251,12 +251,15 @@ Näiteid:
 - Kas 2025. aasta lõpetamise kanne on tehtud? Kui palju kasumist tuleb veel eelmiste perioodide kasumisse kanda?
 - Tee kandele 2025.17 tagasikanne kuupäevaga 1. jaanuar.
 - Salvesta müügiarve nr 728 PDF-failina.
+- Mida on tarnija 50 märkmetes kirjas tarneaegade ja miinimumtellimuse kohta?
 - Salvesta kõik tasumata müügiarved Exceli failina.
 - Kuu lõpu kontroll detsembri kohta: näita kinnitamata müügiarveid, ostuarveid, lähetusi, laosissetulekuid, laekumisi, tasumisi ja kuluaruandeid. Näita ka tellimusi, mis on lähetatud, aga arveldamata, ning kaupa, mis on saabunud ostuarveta.
 
 Exceli failis on kõik päringule vastavad read või rühmad, isegi kui vestluses näete ainult kolme esimest rida. Kui ridu on liiga palju, ütleb ühendus seda ja faili ei tee: küsige lühema perioodi kohta.
 
-Saate küsida korraga üht dokumenti PDF-failina või üht dokumendile lisatud faili nime järgi. Faili suurus võib olla kuni 25 MB. Kui vajate Booksi uuemat versiooni, annab ühendus sellest teada. PDF-failina saate küsida müügiarvet, müügitellimust, pakkumist ja ostuarvet. **Kui Books loob müügiarvest PDF-faili, märgib ta arve trükituks ilma Teilt kinnitust küsimata.** Faili sisu vestlusse ei saadeta.
+Saate küsida korraga üht dokumenti PDF-failina või üht dokumendile lisatud faili nime järgi. Faili suurus võib olla kuni 25 MB. Kui vajate Booksi uuemat versiooni, annab ühendus sellest teada. PDF-failina saate küsida müügiarvet, müügitellimust, pakkumist ja ostuarvet. **Kui Books loob müügiarvest PDF-faili, märgib ta arve trükituks.** Teie tehisintellekti rakendus võib enne faili allalaadimist Teilt kinnitust küsida. Ühendus ise kinnitust ei küsi. Faili sisu vestlusse ei saadeta.
+
+Tehisintellekt loeb ka kontakti vahelehte **Märkmed** ning kontakti, artikli või dokumendi kirjaklambri all olevaid märkmeid ja failinimesid. Märkmeid kirjutada ta ei saa.
 
 Kui kasutate majutatud ühendust, avage vestluses saadud link ja valige **Laadi alla**. **Igaüks, kellel on link, saab faili kuni 10 minuti jooksul alla laadida.** Ärge jagage linki teistega. Server hoiab mälus iga ühenduse kohta kuni viis faili. Uutele failidele ruumi tegemiseks võivad vanemad lingid aeguda varem. Kui logite välja, kaotavad kõik selle ühenduse lingid kehtivuse.
 
@@ -300,7 +303,7 @@ Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK)
 ## Mida see ei tee, kes iganes palub
 
 - See ei käivita aruandeid, mis võiksid andmeid muuta või serveri taaskäivitada.
-- Paroolid, API tõendid ja privaatvõtmed on peidetud seal, kus Excellent Books neid hoiab: neid hoidvad registrid on keelatud, parooli, tõendi või võtmega sarnaselt nimetatud väljad jäetakse välja ja tuntav privaatvõtme tekst maskeeritakse igas vastuses. Tavalisse märkusesse, kommentaari või sõnumisse sisestatud parooli ei tunta ära ja seda võidakse näidata.
+- Paroolid, API tõendid ja privaatvõtmed on peidetud seal, kus Excellent Books neid hoiab: neid hoidvad registrid on keelatud, parooli, tõendi või võtmega sarnaselt nimetatud väljad jäetakse välja ja tuntav privaatvõtme tekst maskeeritakse igas vastuses. Märkmetes peidetakse väärtus, mis järgneb sõnale nagu parool või PIN, kuid mõni võib jääda märkamata. Kommentaari või sõnumisse sisestatud parooli võidakse näidata.
 - See ei loe ega muuda personali- ja palgaandmeid.
 
 ## Isikuandmed ja isikuandmete kaitse üldmäärus

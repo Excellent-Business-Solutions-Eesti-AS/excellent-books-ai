@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from .erp_fields import PROBED_VERSION as SUPPORTED_BUILD
 
 TOOLS_READ = 6
+TOOLS_DOWNLOAD = 1
 TOOLS_WRITE = 5
 TOOLS_HOSTED_EXTRA = 1  # sign_out
 TOOLS_PLUGIN_EXTRA = 1  # open_settings
@@ -90,8 +91,8 @@ CUSTOMER_CONTACT = "A sales invoice goes only to a contact marked as a customer.
 SECRETS_SCOPE = (
     "Passwords, API tokens and private keys are hidden where Excellent Books keeps them: the "
     "registers that hold them are refused, fields named like a password, token or key are "
-    "dropped, and recognisable private-key text is masked in every answer. A password typed into "
-    "an ordinary note, comment or message is not recognised and can be shown."
+    "dropped, and recognisable private-key text is masked in every answer. In notes, the value after a "
+    "word such as password or PIN is hidden, but one can slip through. A password typed into a comment or message can be shown."
 )
 
 
@@ -100,7 +101,7 @@ def tool_count(mode: str, writes: bool) -> int:
     if mode != "plugin" and mode not in _TESTED_CLIENT_BY_MODE:
         raise ValueError(f"unknown connector mode: {mode!r}")
     extra = {"hosted": TOOLS_HOSTED_EXTRA, "plugin": TOOLS_PLUGIN_EXTRA}.get(mode, 0)
-    return TOOLS_READ + (TOOLS_WRITE if writes else 0) + extra
+    return TOOLS_READ + TOOLS_DOWNLOAD + (TOOLS_WRITE if writes else 0) + extra
 
 
 MYSTANDARD_SIGN_IN = "You sign in with MyStandard. Excellent never sees your Books password."

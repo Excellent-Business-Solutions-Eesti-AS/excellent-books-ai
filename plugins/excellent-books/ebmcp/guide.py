@@ -109,7 +109,7 @@ When writing is on:
 ## What it does not do, whoever asks
 
 - It does not run reports that could change data or restart the server.
-- Passwords, API tokens and private keys are hidden where Excellent Books keeps them: the registers that hold them are refused, fields named like a password, token or key are dropped, and recognisable private-key text is masked in every answer. A password typed into an ordinary note, comment or message is not recognised and can be shown.
+- Passwords, API tokens and private keys are hidden where Excellent Books keeps them: the registers that hold them are refused, fields named like a password, token or key are dropped, and recognisable private-key text is masked in every answer. In notes, the value after a word such as password or PIN is hidden, but one can slip through. A password typed into a comment or message can be shown.
 - It does not read or change HR and payroll data.
 
 ## Personal data and the GDPR

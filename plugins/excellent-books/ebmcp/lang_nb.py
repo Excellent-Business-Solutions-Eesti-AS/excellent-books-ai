@@ -5,6 +5,9 @@ HTML tags and links. Preserve significant spaces, line breaks and GDPR list stru
 """
 
 TEXTS: dict[str, str] = {
+    "cmp.buy.notes": "Noen leverandørnotater kunne ikke leses.",
+    "cmp.buy.denied": "Du har ikke tilgang til alle leverandørnotatene.",
+    "file.notes_preview": "De første 500 tegnene i hvert notat vises. Hent én post for å se hele teksten.",
     "cmp.buy.needed": "Trengs innen",
     "cmp.buy.quantity": "Bestillingsmengde",
     "cmp.buy.orders": "Salgsordrenumre",

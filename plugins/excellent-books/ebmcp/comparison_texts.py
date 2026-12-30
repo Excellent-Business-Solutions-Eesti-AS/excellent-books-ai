@@ -6,6 +6,8 @@ from . import page_texts
 
 
 TEXTS = {
+    "cmp.buy.notes": ("Some supplier notes could not be read.", "Osa tarnijate märkmeid jäi lugemata."),
+    "cmp.buy.denied": ("You lack access to some supplier notes.", "Sinu õigustega ei saa osa tarnijate märkmeid lugeda."),
     "cmp.buy.needed": ("Needed by", "Vaja hiljemalt"),
     "cmp.buy.quantity": ("Order quantity", "Tellimiskogus"),
     "cmp.buy.orders": ("Sales order numbers", "Müügitellimuste numbrid"),

@@ -38,7 +38,7 @@ from typing import Optional
 from urllib.parse import quote
 from xml.etree import ElementTree
 
-from . import attachments, config, control, erp, privacy, records
+from . import attachments, card_notes, config, control, erp, privacy, records
 from .erp import reply_problems
 from .erp import unescape as _unescape
 
@@ -154,21 +154,31 @@ GRAND_TOTALS = ("Sum4", "PayVal", "RecVal")
 
 # -- the tool ---------------------------------------------------------------------------------
 
-def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
-         date: str = "", files: bool = False, links: bool = False, download: str = "",
-         *, file_link=None) -> dict:
-    """Return document summaries and a page, or one contact or item overview with links."""
+def _register_refusal(register: str, *, check_hr: bool) -> dict | None:
     if privacy.is_blocked(register):                      # see ebmcp/privacy.py
         return privacy.refusal(register)
-    if (links or download) and privacy.is_hr(register):
+    if check_hr and privacy.is_hr(register):
         return privacy.hr_refusal(register)
     if not _IDENTIFIER.match(str(register or "")):
         return {"error": "bad_register",
                 "why": "%r is not a register name. Give a plain code such as IVVc or ORVc."
                        % register}
-    stopped = control.register_refusal(register)          # the signed control file's stop
-    if stopped:
-        return stopped
+    return control.register_refusal(register)
+
+
+def download(session, register: str, numbers: list, download: str, *, file_link=None) -> dict:
+    refusal = _register_refusal(register, check_hr=True)
+    if refusal:
+        return refusal
+    return _download(session, register, numbers, download, file_link)
+
+
+def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
+         date: str = "", files: bool = False, links: bool = False) -> dict:
+    """Return document summaries and a page, or one contact or item overview with links."""
+    refusal = _register_refusal(register, check_hr=links)
+    if refusal:
+        return refusal
     requested = [str(n) for n in (numbers or []) if str(n).strip()]
     key = KEYS.get(register, "SerNr")
     if len(requested) > MAX_DOCUMENTS:
@@ -183,12 +193,9 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
             advice = f"Ask for them {MAX_DOCUMENTS} at a time."
         return {"error": "too_many", "why": f"Give at most {MAX_DOCUMENTS} document numbers.",
                 "advice": advice}
-    if len(requested) > PREVIEW_LIMIT and (links or download):
+    if len(requested) > PREVIEW_LIMIT and links:
         return {"error": "too_many",
-                "why": f"For more than {PREVIEW_LIMIT} documents omit links=true and download. "
-                       "Use up to 3 numbers for links and one number for a download."}
-    if download:
-        return _download(session, register, numbers, download, file_link)
+                "why": f"For more than {PREVIEW_LIMIT} documents omit links=true."}
     if links and str(register).casefold() == "invc":
         return _overview(session, "INVc", numbers)
     if str(register).casefold() == "cuvc":
@@ -196,7 +203,8 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
             return _overview(session, "CUVc", numbers)
         # A contact has no document number (SerNr), so a lookup here is a 422 from the ERP.
         return {"error": "not_a_document",
-                "why": ("%s is the contact register, not a document. Read a contact with "
+                "why": ("%s is the contact register. For the overview, notes and files, "
+                        "use links=true with one code in numbers. Read individual fields with "
                         "find_records on CUVc, sort=\"Code\" and range=\"<code>:<code>\", "
                         "naming the fields you need." % register)}
 
@@ -242,7 +250,8 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
                     return resolved
                 wanted, plain = resolved
                 lookup_date = ""
-            matches = _fetch(session, register, key, plain, wanted, lookup_date, _remaining(deadline))
+            matches = _fetch(session, register, key, plain, wanted, lookup_date, _remaining(deadline),
+                             with_notes=links and register in card_notes.CARDS)
         except OSError as exc:
             if len(numbers) == 1 or not isinstance(getattr(exc, "reason", exc), TimeoutError):
                 raise
@@ -302,7 +311,21 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
             _add_files(session, register, result, deadline if not unread else 0)
         if links:
             result["links_about"] = _LINKS_ABOUT
-            _add_links(session, register, found, result["documents"], deadline if not unread else 0)
+            deadline = min(deadline, time.monotonic() + _LINK_SECONDS) if not unread else 0
+            summaries = result["documents"]
+            _add_links(session, register, found, summaries, deadline)
+            if register in card_notes.CARDS:
+                fetched = {d["header"][key]: d["card_reply"] for d in found if key in d["header"]}
+                cards = card_notes.read(session, register, fetched, deadline, fetched=fetched)
+                for doc in summaries:
+                    doc.update(cards.get(doc["number"], {"notes_unavailable": card_notes.UNREAD}))
+            # A REST attachment appears under <links>. Only attach_list supplies the file size.
+            if not files and (register in attachments.LINK_REGISTERS or register in card_notes.CARDS and any(
+                    d["card_reply"] is None or b"<links" in d["card_reply"].body for d in found)):
+                _add_files(session, register, result, deadline)
+                for doc in summaries:
+                    if not doc.get("files"):
+                        doc.pop("files", None)
         if missing:
             result["not_found"] = missing
     if unread:
@@ -366,7 +389,7 @@ def _download(session, register: str, numbers: list, download: str, file_link) -
     if not pdf and register in attachments.LINK_REGISTERS:
         return {"error": "files_unavailable",
                 "why": "Books does not send the files of this document here. Open the file in Excellent Books."}
-    if not pdf and (register == "CUVc" or register not in attachments.UPLOAD_REGISTERS):
+    if not pdf and register not in attachments.UPLOAD_REGISTERS:
         return {"error": "files_unavailable", "why": "Books cannot list files for this document."}
     if isinstance(session, erp.Session) and session.system_version is None and not session.cookie:
         session.login()
@@ -715,6 +738,14 @@ def _overview(session, master, numbers):
                 overview[section] = _overview_section(register, rows, date_field, today, cap, code)
             except (KeyError, ValueError, ArithmeticError):
                 pass  # An unreadable amount or serial invalidates only this section.
+    result.update(card_notes.read(session, master, [code], deadline)[code])
+    doc = {"number": code}
+    listed = {"documents": [doc]}
+    _add_files(session, master, listed, deadline)
+    if doc.get("files"):
+        result["files"] = doc["files"]
+    if "files_unavailable" in listed:
+        result["files_unavailable"] = listed["files_unavailable"]
     return result
 
 
@@ -934,7 +965,7 @@ def _printed_transaction(session, number: str, timeout, allowance=None):
 
 
 def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = None,
-           date: str = "", timeout=60.0):
+           date: str = "", timeout=60.0, *, with_notes=False):
     """Every record the key matches, or an error dict when the ERP refused the call.
 
     More than one record means the key does not identify one on its own, which is the caller's
@@ -950,7 +981,14 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
     else:
         params = ({"sort": range_key, "range": "%s:%s" % (date, date), "filter.%s" % key: number}
                   if range_key else {"sort": key, "range": number})
+        if with_notes:
+            params["get_links"] = 1
+            deadline = time.monotonic() + timeout
         response = session.rest_get("/%s" % register, timeout=timeout, **params, limit=FETCH_LIMIT)
+        if with_notes and response.status in (400, 422) and re.search(rb"\bget_links\b", response.body, re.I):
+            with_notes = False
+            params.pop("get_links")
+            response = session.rest_get("/%s" % register, timeout=_remaining(deadline), **params, limit=FETCH_LIMIT)
     status = getattr(response, "status", 200)
     if direct and status == 404:
         return []
@@ -977,7 +1015,8 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
                 number = re.search(r"""rownumber=['"](\d+)['"]""", attrs)
                 row["line"] = (int(number.group(1)) if number else place) + 1
                 rows.append(row)
-        docs.append({"header": header, "rows": rows, "line_refs": line_refs})
+        docs.append({"header": header, "rows": rows, "line_refs": line_refs,
+                     "card_reply": response if with_notes else None})
     if not docs and reply_problems(body, structured=True):
         return {"error": "erp_refused", "status": status,
                 "why": "Excellent Books returned an error reading %s." % register}

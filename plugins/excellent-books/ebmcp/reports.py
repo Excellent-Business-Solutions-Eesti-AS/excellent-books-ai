@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Optional
 from xml.etree import ElementTree
 
-from . import config, control, dates, erp_fields, privacy, register_fields, remote_catalog, supplier_prepayments
+from . import card_notes, config, control, dates, erp_fields, privacy, register_fields, remote_catalog, supplier_prepayments
 
 
 # A comparison with optional reports must distinguish a session stop from a report refusal.
@@ -674,7 +674,7 @@ WRITE_REACHING_FLAGS = {
     "CashupRn": {"flags[2]"},       # POS/cash-up and its twin: a helper that returns outside a maintenance
 }
 # A default that turns a common report into a timeout: the window opens the Transaction Journal
-# in Detailed, and one month on the 40 GB database took 88 s even in Overview (run_report: 60 s).
+# in Detailed, and one month on the 40 GB database took 88 s even in Overview.
 COSTLY_DEFAULTS = {
     "TransRn": {"ArtMode"},         # NL/transaction-journal
     "SMJRn": {"ArtMode"},           # NL/simulation-journal
@@ -1683,9 +1683,10 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                 seen["sending"] = False
             return {"error": "unreachable", "id": doc.get("id"), "why": str(exc)}
         if isinstance(exc, TimeoutError) or (period_batch or _hosted()) and erp_fields._is_timeout(exc):
+            timeout = getattr(exc, "report_timeout", timeout)
             retry_when = " after Books finishes" if period_batch else ""
             return {"error": "too_slow", "id": doc.get("id"),
-                    "why": ("The report did not finish in %g s. A shorter period rarely helps. "
+                    "why": ("The report did not finish in %.0f s. A shorter period rarely helps. "
                             "Narrow it with its own filters (an item, item group or customer in the run card's "
                             "other_fields) and run it once more%s. If it is already narrow, tell the person "
                             "to run it in Excellent Books." % (timeout, retry_when)),
@@ -1876,6 +1877,10 @@ def check_join(spec: dict) -> Optional[dict]:
     if secret:
         return {"error": "secret_field", "register": str(register), "fields": secret,
                 "why": privacy.SECRET_FIELD_REFUSAL % ", ".join(secret)}
+    # A report column has no source register. Books would compare a register filter before masking.
+    if (str(field).strip().casefold() in {f.casefold() for f in card_notes.fields_for(register)}
+            or str(column).strip().casefold() in {f.casefold() for fields in card_notes.FIELDS.values() for f in fields}):
+        return {"error": "bad_spec", "why": "A join cannot use notes. Search masked notes with find_records."}
     return control.register_refusal(register)        # a stopped register stops a join too
 
 

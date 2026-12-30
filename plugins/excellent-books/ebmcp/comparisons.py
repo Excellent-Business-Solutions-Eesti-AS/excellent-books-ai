@@ -1113,6 +1113,8 @@ def run(doc, session, spec, select, where, sums, group_by, max_rows, language, h
     if (where and answer.get("notes") and doc["id"] not in (CUSTOMERS, GROSS_PROFIT)
             and answer.get("row_count_before_where", 0) > answer.get("row_count_total", 0)):
         answer["notes"].insert(0 if answer["row_count_total"] else 1, say(language, "cmp.filtered"))     # "No rows" stays first
+    if doc["id"] == ORDERS:
+        buy_for_orders.fit_notes(answer, language)
     return answer
 
 
@@ -1121,7 +1123,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
     rid = doc["id"]
     monthly = rid in _MONTHLY_BY
     profit = _GrossProfit() if rid == GROSS_PROFIT else None
-    reader = _Reader(session, records._now(), seconds=SECONDS)
+    remaining = erp.desktop_read_remaining.get()
+    reader = _Reader(session, records._now(), seconds=remaining() if remaining else SECONDS)
     token = erp.desktop_read_remaining.set(reader.remaining)
     try:
         if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
@@ -1430,6 +1433,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             if orders["calls"] and (where or group_by or answer["truncated"]):
                 orders = dict(calls=[], why=say(language, "cmp.buy.partial"))
             answer["next"] = orders
+        if rid == ORDERS and not (full_table or group_by) and answer.get("rows"):
+            buy_for_orders.add_notes(reader, language, rows, matches, answer)
         if profit and report_offered:
             if note := _fifo_note(report_offered, session, spec, language):
                 notes.append(note)

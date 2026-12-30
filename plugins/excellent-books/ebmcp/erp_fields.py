@@ -238,7 +238,7 @@ def _use_cached(memory, key, session, read, retry, retry_after) -> bool:
         if value.retry_next:
             if value.current_turn():
                 return True
-            memory.pop(key)
+            memory.pop(key, None)               # a report and a read may both retire it
             return False
         return time.time() - when < retry_after
     now = time.time()
