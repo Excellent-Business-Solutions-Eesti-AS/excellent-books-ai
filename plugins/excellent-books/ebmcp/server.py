@@ -637,8 +637,8 @@ def _with_session(work, live=None, preflight=None, company=None,
             return _company_result(work(live), live.cfg)
     except control.Stopped as exc:
         return dict(exc.refusal)
-    except erp_mod.RestApiNotAllowed as exc:     # the user's REST API is off (Task 21)
-        return {"error": "rest_api_not_allowed", "why": str(exc)}
+    except erp_mod.RestApiNotAllowed as exc:     # the user's REST API is off (Task 21), or the server blocks us
+        return {"error": exc.code, "why": str(exc)}
     except (CompanyNeeded, CompanyUnknown) as exc:
         return _company_selection_error(exc)
     except erp_mod.CompanyAccessError as exc:
@@ -1174,6 +1174,8 @@ def _local_session(cfg, mode):
             live = _session
         if (live is None or connection_id != config_mod.connection_id(live.cfg)
                 or ((stdio or multiple) and not _same_config(cfg, live.cfg))):
+            if live is not None and connection_id == config_mod.connection_id(live.cfg):
+                live.report_retry.changed()
             if multiple:
                 _company_sessions.pop(cfg.company, None)
             else:
@@ -1182,11 +1184,18 @@ def _local_session(cfg, mode):
             live._writes_suspended = _local_write_suspensions.setdefault(
                 cfg.api_base, threading.Event())
             live.guard = control.guard
+            # A new company's plugin login also changes the shared sign-in.
+            if multiple:
+                for other in _company_sessions.values():
+                    if _same_config(cfg.for_company(other.cfg.company), other.cfg):
+                        live.report_retry = other.report_retry
+                        break
             # The plugin explains login errors before a tool starts its ERP work.
             if stdio:
                 try:
                     live.login()
-                except (control.Stopped, erp_mod.RestApiNotAllowed, erp_mod.CompanyAccessError):
+                except (control.Stopped, erp_mod.RestApiNotAllowed, erp_mod.CompanyAccessError,
+                        erp_mod.ConnectorBlocked):
                     raise
                 except Exception as exc:
                     raise RuntimeError(connection_problem(exc, mode)) from None
@@ -1347,7 +1356,7 @@ def _plan_owner_refusal(planned) -> Optional[dict]:
     except control.Stopped as exc:
         return dict(exc.refusal)
     except erp_mod.RestApiNotAllowed as exc:
-        return {"error": "rest_api_not_allowed", "why": "%s Nothing was written." % exc}
+        return {"error": exc.code, "why": "%s Nothing was written." % exc}
     except Exception:
         return {"error": "connection_unavailable", "why": "The connection or personal data "
                 "consent is no longer available. Check the connector settings."}
@@ -1477,7 +1486,7 @@ def _execution_check_live(envelope, planned, register, hosted_mode) -> Optional[
     except control.Stopped as exc:
         return dict(exc.refusal)
     except erp_mod.RestApiNotAllowed as exc:
-        return {"error": "rest_api_not_allowed", "why": "%s Nothing was written." % exc}
+        return {"error": exc.code, "why": "%s Nothing was written." % exc}
     except (RuntimeError, OSError, ValueError):     # also a pinned unreadable-settings failure
         return dict(_CONNECTION_UNAVAILABLE)
     if (unfinished_write.settings_connection(planned) != config_mod.connection_id(live.cfg)
@@ -1496,7 +1505,7 @@ def _execution_check_live(envelope, planned, register, hosted_mode) -> Optional[
         except control.Stopped as exc:
             return dict(exc.refusal)
         except erp_mod.RestApiNotAllowed as exc:     # its own words (Task 22 gate round 2)
-            return {"error": "rest_api_not_allowed", "why": "%s Nothing was written." % exc}
+            return {"error": exc.code, "why": "%s Nothing was written." % exc}
         except erp_mod.CompanyAccessError as exc:
             return _company_access(exc)
         except Exception:
@@ -1819,7 +1828,9 @@ def _report_run_reason(doc, live):
     except reports.SpecError as exc:
         return str(exc)
     refused = reports.dispatch_refusal(doc, live)
-    return refused["why"] if refused else ""
+    if refused:
+        return refused["why"]
+    return reports.REPORTS_CLOSED if erp_fields.reports_closed(live) else ""
 
 
 def _unknown_download(download):
@@ -4087,6 +4098,9 @@ def _counted(tool_fn):
         except asyncio.CancelledError:
             outcome = "cancelled"       # a client's cancel is not an error (review N4)
             raise
+        except erp_mod.ConnectorBlocked as exc:
+            outcome = "connector_blocked"
+            return {"error": outcome, "why": str(exc)}
         except Exception as exc:
             if not _hosted():
                 raise

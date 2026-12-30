@@ -18,8 +18,10 @@ import types
 from calendar import monthrange
 from collections import Counter
 from contextvars import ContextVar
-from datetime import date
+from dataclasses import replace
+from datetime import date, datetime, timezone
 from decimal import Decimal
+from functools import wraps
 from hashlib import sha256
 from pathlib import Path
 from typing import Optional
@@ -643,12 +645,18 @@ def off_its_build(doc: dict, session) -> Optional[str]:
     return None
 
 
+REPORTS_CLOSED = ("Reports are closed on this Books server. Reading records still works. "
+                  "Do not try other reports. Ask the server administrator to enable reports.")
+
+
 def unverified(doc: dict, given: dict, session) -> dict:
     """The refusal for fields `erp_fields.allowed` could not check, with which of the two
     reasons it was: a list that could not be read, or a Books-window entry off its build."""
     off_build = off_its_build(doc, session)
     if off_build:
         return {"error": "fields_unverified", "id": doc.get("id"), "why": off_build}
+    if erp_fields.reports_closed(session):
+        return {"error": "reports_closed", "id": doc.get("id"), "why": REPORTS_CLOSED}
     failure = erp_fields.listing_failure(session)
     if failure and failure.tells_now():
         failure.raise_error()       # an earlier call's failure: the text below says when it is tried again
@@ -1468,6 +1476,42 @@ def _report_currency_codes(report, records, matches):
     return sorted(codes - {""})
 
 
+def _retry_today():
+    return date.today().isoformat()
+
+
+def _retry_key(doc, session, spec, sent, language, lang, day):
+    from .erp import _report_body
+    # Resolve duplicate flag names in wire order. Blank dates can mean today.
+    body = _report_body(doc.get("window_class"), doc.get("repname"), sent, lang)
+    values = [_company(session), session.system_version, doc.get("id"), spec, sent, language, day, body]
+    return sha256(json.dumps(values, sort_keys=True).encode()).digest()
+
+
+def _keep_for_correction(slot, generation, key, report, read_at):
+    # Bound the actual UTF-8 bytes held, including headings, sections and totals.
+    data = bytearray()
+    for part in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(vars(report)):
+        data.extend(part.encode())
+        if len(data) > 5_000_000:
+            return
+    slot.keep(generation, key, read_at, data)
+
+
+def _track_generation(run):
+    @wraps(run)
+    def tracked(doc, session, *args, **kwargs):
+        from .erp import ReportRetry
+        slot = getattr(session, "report_retry", None)
+        token = ReportRetry.active.set((session, getattr(slot, "generation", None)))
+        try:
+            return run(doc, session, *args, **kwargs)
+        finally:
+            ReportRetry.active.reset(token)
+    return tracked
+
+
+@_track_generation
 def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
          where: Optional[dict] = None, sums: Optional[list] = None,
          group_by: Optional[str] = None, max_rows: int = 200,
@@ -1482,8 +1526,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     row budget. The gate, the crash memory and the error handling are the same."""
     from . import report_html
     from .erp import (VERSION_CHANGED, CompanyAccessError, ErpError, HTTPException,
-                      RestApiNotAllowed, SignInAgain, VersionChanged, books_unreachable, desktop_read_timeout,
-                      supports_1381, version_text)
+                      ConnectorBlocked, ReportsClosed, RestApiNotAllowed, SignInAgain, VersionChanged,
+                      books_unreachable, desktop_read_timeout, supports_1381, version_text)
 
     refusal = gate(doc, session)
     if refusal:
@@ -1520,7 +1564,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
             raise
         return dict(exc.refusal)
     except (OSError, ErpError, HTTPException) as exc:
-        if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError)):
+        if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError, ConnectorBlocked)):
             raise
         if probe_field is not None:
             error = "probe_build_mismatch" if isinstance(exc, VersionChanged) else "probe_date_lookup_failed"
@@ -1591,8 +1635,35 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
     if language and not lang:
         reader_notes.append("The requested language was not applied. It requires Books 8.5.56.1381 or newer.")
     options = {"lang": lang} if lang else {}
+    # The log has its own paging and reuse rules. Internal readers ask for raw rows.
+    retry = None
+    if not (log_reader or raw or period_batch or join or probe_field is not None or
+            (doc.get("id") or "").startswith("MCP/")):
+        retry = getattr(session, "report_retry", None)
+    reused = None
     try:
-        if log_reader:
+        if retry is not None:
+            day = _retry_today()
+            key = _retry_key(doc, session, spec, sent, language, lang, day)
+            _, generation = retry.active.get()
+            reused = retry.take(generation, key)
+        if reused:
+            # No socket this time. Apply the same live session and control checks.
+            session._before_send()
+            session._guard("POST", session.cfg.server_root + "/WebExcellentAPI.hal?action=report")
+            if stopped := dispatch_refusal(doc, session):
+                if seen is not None:
+                    seen["sending"] = False
+                _drop_log_read(session)
+                return stopped
+            if not retry.valid(generation, reused[0]):
+                reused = None
+        if reused:
+            _, read_at, data = reused
+            report = report_html.Report(**json.loads(data))
+            response = types.SimpleNamespace(seconds=0.0)
+            reader_notes.append(f"Reused rows read at {read_at}.")
+        elif log_reader:
             got = server_log.read(session, doc, sent, timeout, **options)
             bound = server_log.lower_bound((where or {}).get("Time"))
             first_kb = None
@@ -1609,9 +1680,11 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         elif supplier_prepayments.selected(doc, sent):
             report, seconds = supplier_prepayments.balances(doc, session, sent, timeout, language, options)
             response = types.SimpleNamespace(seconds=seconds)
+            read_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         else:
             response = session.run_report(doc["window_class"], doc["repname"], sent,
                                           timeout=timeout, **options)
+            read_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             if getattr(response, "status", 200) != 200:
                 if probe_field is not None:
                     if response.status in (401, 403):
@@ -1631,6 +1704,9 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                     rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?<report(?:\s[^>]*)?>.*</report>\s*",
                     response.body, re.DOTALL):
                 return {"error": "probe_unconfirmed"}
+    except ReportsClosed:
+        return {"error": "probe_unconfirmed" if probe_field else "reports_closed",
+                "id": doc.get("id"), "why": REPORTS_CLOSED}
     except report_html.ReportError as exc:
         if probe_field is not None and exc.errstr is not None:
             return _probe_books_refusal(response.body, probe_field) or {"error": "probe_unconfirmed"}
@@ -1674,7 +1750,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
             seen["sending"] = False
         return dict(exc.refusal)
     except (OSError, ErpError) as exc:
-        if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError)):
+        if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError, ConnectorBlocked)):
             raise
         if isinstance(exc, VersionChanged):     # the report was not resent on the new build
             if probe_field is not None:
@@ -1705,6 +1781,9 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         error = "transport_error" if probe_field is not None else "unreachable"
         return {"error": error, "id": doc.get("id"), "why": safe_reason(exc)[:200]}
 
+    if retry is not None:
+        _, generation = retry.active.get()
+    source_report = report
     records = report.records()
     if full_table and any(report.sections):     # an Excel row has no heading above it
         for row, section in zip(records, report.sections):
@@ -1732,7 +1811,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         except control.Stopped as exc:
             return dict(exc.refusal)
         except (OSError, ErpError) as exc:
-            if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError)):
+            if isinstance(exc, (RestApiNotAllowed, SignInAgain, CompanyAccessError, ConnectorBlocked)):
                 raise
             return {"error": "join_failed", "id": doc.get("id"),
                     "why": "the report ran, but the %s lookup behind the filter failed: %s"
@@ -1757,7 +1836,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
             from . import comparisons
             matches = comparisons._exact(records, where, code_fields=report.header[:1])
             if where or join:
-                report.footer = []
+                report = replace(report, footer=[])
             if report.header[3] in (sums or []) and len({r[report.header[2]] for r in records if matches(r)}) > 1:
                 from .comparison_texts import say
                 raise SpecError(say(supplier_prepayments.language_of(report, language), "cmp.wait.no_sum"))
@@ -1795,9 +1874,22 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         # The guard already names every valid column; raised through the MCP tool it would
         # reach the model as a stack trace instead.
         result = {"error": exc.code, "id": doc.get("id"), "why": str(exc)}
+        if reused:
+            result["read_at_utc"] = read_at
+            result["why"] += f" Reused rows read at {read_at}."
+        elif retry is not None and isinstance(exc, MissingColumnError) and response.seconds > 5:
+            try:
+                # First login may have learned the build. Keep the original day and applied language.
+                if now_on != session.system_version:
+                    key = _retry_key(doc, session, spec, sent, language, lang, day)
+                _keep_for_correction(retry, generation, key, source_report, read_at)
+            except Exception:
+                pass  # Saving the rows must never hide the list of valid columns.
         if period_batch and isinstance(exc, MissingColumnError):
             result["_missing_column"] = list(exc.column)
         return result
+    if reused:
+        shaped["read_at_utc"] = read_at
     if full_table:
         shaped["chat_notes"] = chat_notes
     shaped.update({
@@ -1919,6 +2011,7 @@ def _join(session, records: list, spec: dict, columns: list, *, require_complete
     every record, which makes the join silently do nothing.
     """
     from .erp import ErpError, list_records, reply_problems
+    from .records import NO_REGISTER_RIGHT  # local: records imports this module
     from .write_outcome import has_data_root
 
     column, register = spec.get("column"), spec.get("register")
@@ -1930,6 +2023,8 @@ def _join(session, records: list, spec: dict, columns: list, *, require_complete
     response = session.rest_get("/%s" % register,
                                 **{"filter.%s" % field: value, "fields": "Code",
                                    "limit": _JOIN_LIMIT})
+    if response.status in (401, 403):
+        raise ErpError(NO_REGISTER_RIGHT)
     if response.status != 200:
         raise ErpError("HTTP %s" % response.status)
     joined = list_records(response.body, register)

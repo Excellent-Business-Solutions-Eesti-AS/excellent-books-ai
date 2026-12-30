@@ -290,6 +290,9 @@ TEXTS = {
         "signin_mystandard_refused": ("Excellent Books did not accept this MyStandard sign-in. "
                                      "Your Books user needs your MyStandard e-mail as its login "
                                      "e-mail; ask your Books administrator."),
+        "signin_connector_blocked": ("Excellent Books did not respond to this connection request. "
+                                     "Check the server address. If it is correct, ask the server "
+                                     "administrator to allow connections from 80.79.120.239."),
         "signin_rest_api_refused": ("Your Books user is not allowed to use the REST API. Ask your "
                                     "Books administrator to switch on the Rest API action for "
                                     "your user, then sign in again."),
@@ -432,6 +435,9 @@ TEXTS = {
         "signin_mystandard_refused": ("Excellent Books ei lubanud MyStandardiga sisse logida. "
                                      "Teie Booksi kasutaja sisselogimise e-posti aadress peab olema "
                                      "sama mis MyStandardis. Pöörduge oma Booksi administraatori poole."),
+        "signin_connector_blocked": ("Excellent Books ei vastanud Teie ühendustaotlusele. "
+                                     "Kontrollige serveri aadressi. Kui aadress on õige, paluge "
+                                     "serveri halduril lubada ühendused aadressilt 80.79.120.239."),
         "signin_rest_api_refused": ("Teie Booksi kasutajal pole lubatud REST API-t kasutada. "
                                     "Paluge Booksi administraatoril lubada Teie kasutajale "
                                     "tegevus „Rest API“ ja logige seejärel uuesti sisse."),
@@ -500,6 +506,9 @@ _SETTINGS_TEMPLATES = {
         "credentials": "Excellent Books refused the user or password. Nothing was saved.",
         "unreachable": ("The Excellent Books server could not be reached. Check the server "
                         "address and try again. Nothing was saved."),
+        "connector_blocked": ("Excellent Books did not respond to this connection request. "
+                              "Check the server address. If it is correct, ask the server administrator "
+                              "to allow connections from this computer's address. Nothing was saved."),
         "company_missing": "Company {company} does not exist on that Books server. Nothing was saved.",
         "company_access": ("Could not reach company {company}. Use a global user with access to "
                            "every listed company. Nothing was saved."),
@@ -622,6 +631,9 @@ _SETTINGS_TEMPLATES = {
         "credentials": "Excellent Books ei aktsepteerinud kasutajat või parooli. Midagi ei salvestatud.",
         "unreachable": ("Excellent Booksi serveriga ei saadud ühendust. Kontrollige serveri "
                         "aadressi ja proovige uuesti. Midagi ei salvestatud."),
+        "connector_blocked": ("Excellent Books ei vastanud Teie ühendustaotlusele. "
+                              "Kontrollige serveri aadressi. Kui aadress on õige, paluge serveri "
+                              "halduril lubada ühendused selle arvuti aadressilt. Midagi ei salvestatud."),
         "company_missing": "Ettevõtet {company} selles Booksi serveris ei ole. Midagi ei salvestatud.",
         "company_access": ("Ettevõttele {company} puudub ligipääs. Kasutage globaalset kasutajat, "
                            "kellel on ligipääs kõigile loetletud ettevõtetele. Midagi ei salvestatud."),
@@ -869,6 +881,9 @@ EXTRA = {**{key: (text, text) for key, text in REPORT_NOTES.items()},
     "link.closed": (
         "Attach files to the target record with attach. You cannot change Attach2Vc directly.",
         "Lisage failid kirjele parameetriga attach. Registrit Attach2Vc ei saa otse muuta."),
+    "purchase_item.change": (
+        "You cannot change purchase items through this connector, so change them in Excellent Books.",
+        "Muutke ostuartikleid Excellent Booksis, sest selle ühenduse kaudu ei saa neid muuta."),
     "claim.lines": ("Lines", "Read"),
     "claim.and": ("and", "ja"),
     "claim.pair": ("account {account} and VAT code", "konto {account} ja käibemaksukood"),

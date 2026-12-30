@@ -3663,6 +3663,10 @@ TEXTS: dict[str, str] = {
         "adresei jāsakrīt ar MyStandard konta e-pasta adresi. Vērsieties pie sava Books administratora."
     ),
     "page.signin_mystandard_unavailable": "MyStandard neatbildēja. Mēģiniet vēlreiz pēc minūtes.",
+    "page.signin_connector_blocked": (
+        "Excellent Books neatbildēja uz savienojuma pieprasījumu. Pārbaudiet servera adresi. "
+        "Ja adrese ir pareiza, lūdziet servera administratoram atļaut savienojumus no adreses 80.79.120.239."
+    ),
     "page.signin_rest_api_refused": (
         "Jūsu Books lietotājam nav atļauts izmantot REST API. Lūdziet Books administratoram atļaut Jūsu "
         "lietotājam darbību “Rest API” un pēc tam pieslēdzieties vēlreiz."
@@ -3722,6 +3726,7 @@ TEXTS: dict[str, str] = {
     "link.claim_saved": "Avansa norēķins jau pastāv. Neveidojiet to vēlreiz. Ja kāda faila trūkst, izveidojiet jaunu plānu un pievienojiet to šim avansa norēķinam.",
     "link.right": "Lai pievienotu failus, nepieciešamas pilnas piekļuves tiesības reģistram {register}.",
     "link.closed": "Pievienojiet failus ierakstam ar parametru attach. Reģistru Attach2Vc nevar mainīt tieši.",
+    "purchase_item.change": "Mainiet reģistra “Pasūtījumu artikuli” ierakstus programmā Excellent Books, jo šajā savienojumā tos nevar mainīt.",
     "claim.lines": "Rindas",
     "claim.and": "un",
     "claim.pair": "konts {account} un PVN kods",

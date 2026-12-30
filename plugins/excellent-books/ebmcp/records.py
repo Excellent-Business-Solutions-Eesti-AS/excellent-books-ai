@@ -118,6 +118,8 @@ def _has_blank(*filters) -> bool:
 # A floor under the hang above. Long enough for the slowest measured good call (1.82 s
 # untrimmed over 5,611 records) with room to spare, short enough to be an answer.
 TIMEOUT = 60.0
+NO_REGISTER_RIGHT = ("The Books user may not read this register. Ask a Books administrator "
+                     "to check the user's access group and change it if needed.")
 
 # Used with fullmatch: "$" alone lets a trailing newline through (Sol review, 2026-12-04).
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{1,31}$")
@@ -469,7 +471,8 @@ def read_block(session, register: str, entry: dict, span: str = "",
                                 fields=",".join(wanted))
     if getattr(response, "status", 200) >= 400:
         return {"error": "erp_refused", "status": response.status,
-                "why": "the ERP answered %s for the %s setting." % (response.status, register)}
+                "why": NO_REGISTER_RIGHT if response.status in (401, 403)
+                else "the ERP answered %s for the %s setting." % (response.status, register)}
     modes = [{f: row[f] for f in wanted if row.get(f)}
              for row in list_lines(response.body, register) if row.get("Code")]
     modes, _hidden = privacy.strip_secret_fields(modes, register=register)
@@ -1931,6 +1934,10 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
                 "why": ("the ERP refused %r as a key for %s. `sort` must name a field the "
                         "register is indexed on, not any field it carries."
                         % (sort, register))}
+    # A failed login raises. Only the register's own answer reaches this point.
+    if getattr(response, "status", 200) in (401, 403):
+        return {"error": "erp_refused", "status": response.status,
+                "why": NO_REGISTER_RIGHT}
     if getattr(response, "status", 200) >= 400:
         return {"error": "erp_refused", "status": response.status,
                 "why": "the ERP answered %s for this register read." % response.status}

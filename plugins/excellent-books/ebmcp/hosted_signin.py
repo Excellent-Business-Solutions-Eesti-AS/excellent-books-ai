@@ -457,6 +457,8 @@ def _sign_in_companies(sessions, origin, companies, keeper, available, publish):
                         other.login(initial=True)
                     finally:
                         other.timeout = normal_timeout
+            except erp.ConnectorBlocked:
+                raise           # the whole server, not one company
             except erp.RestApiNotAllowed:
                 # Access groups are per company: name it like any company that did not open,
                 # and try the others (review of acf6dc34).
@@ -746,6 +748,8 @@ def add_routes(mcp_server, provider: auth.HostedProvider, sessions: hosted.Books
             cancelled.set()
             if finished and published is not None:
                 await run_in_threadpool(sessions.drop, published)
+            if isinstance(exc, erp.ConnectorBlocked):
+                return retry("signin_connector_blocked", 502)
             message = ("signin_mystandard_unavailable" if isinstance(exc, erp.MyStandardUnavailable)
                        else "signin_unreachable")
             return retry(message, 502)

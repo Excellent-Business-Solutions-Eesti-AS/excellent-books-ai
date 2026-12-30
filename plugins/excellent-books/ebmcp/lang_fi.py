@@ -3699,6 +3699,10 @@ TEXTS: dict[str, str] = {
     "page.signin_mystandard_unavailable": (
         "MyStandard ei vastannut. Yrittäkää minuutin kuluttua uudelleen."
     ),
+    "page.signin_connector_blocked": (
+        "Excellent Books ei vastannut yhteyspyyntöön. Tarkistakaa palvelimen osoite. "
+        "Jos osoite on oikein, pyytäkää palvelimen ylläpitäjää sallimaan yhteydet osoitteesta 80.79.120.239."
+    ),
     "page.signin_rest_api_refused": (
         "Books-käyttäjällänne ei ole oikeutta käyttää REST API -rajapintaa. Pyytäkää "
         "Books-ylläpitäjäänne sallimaan käyttäjällenne toiminto ”Rest API”. Kirjautukaa sitten "
@@ -3760,6 +3764,7 @@ TEXTS: dict[str, str] = {
     "link.claim_saved": "Kululasku on jo olemassa. Älä luo sitä uudelleen. Jos tiedosto puuttuu, liitä se tähän kululaskuun uudella suunnitelmalla.",
     "link.right": "Tiedostojen liittämiseen tarvitset täydet käyttöoikeudet rekisteriin {register}.",
     "link.closed": "Liitä tiedostot tietueeseen parametrilla attach. Et voi muuttaa Attach2Vc-rekisteriä suoraan.",
+    "purchase_item.change": "Muuta ostotuotteita Excellent Booksissa, sillä niitä ei voi muuttaa tämän yhteyden kautta.",
     "claim.lines": "Rivit",
     "claim.and": "ja",
     "claim.pair": "tili {account} ja ALV-koodi",

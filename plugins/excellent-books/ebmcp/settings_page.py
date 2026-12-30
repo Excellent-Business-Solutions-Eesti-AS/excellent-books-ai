@@ -271,6 +271,8 @@ def sign_in_test(cfg, deadline=None):
             status, body = _cookie_read(session, left())
         finally:
             session.cfg = cfg = None          # a failure's traceback keeps no password
+    except erp.ConnectorBlocked:
+        return "connector_blocked", None
     except erp.RestApiNotAllowed:
         return "rest_off", None
     except control.Stopped as exc:
@@ -955,6 +957,7 @@ def _save(page_id, authority, language, form, version, digest):
         return again("save_failed", 500)
     finally:
         values = None
+    erp.ReportRetry.plugin_changed()
     _note("connected", "none", build, connection=connection)
     return 200, render(page_id, authority, language, message="connected")
 
@@ -1003,6 +1006,7 @@ def _forget(page_id, authority, language, form, version, digest):
     except (config.ConfigError, OSError):
         _note("forget_failed", "forget_failed")
         return 500, render(page_id, authority, language, message="forget_failed")
+    erp.ReportRetry.plugin_changed()
     had = failed = False
     for decision in decisions:
         try:

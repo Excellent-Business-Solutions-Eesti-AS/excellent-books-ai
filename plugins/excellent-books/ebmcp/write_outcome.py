@@ -337,6 +337,8 @@ def before_write_why(exc: BaseException, default: str) -> str:
     own words (a cached session logged in again; Phase 0 gate item 4), else `default`."""
     seen = set()
     while exc is not None and id(exc) not in seen:
+        if isinstance(exc, erp.ConnectorBlocked):
+            return str(exc) + " This was not sent."
         if isinstance(exc, erp.RestApiNotAllowed):
             return REST_API_OFF
         seen.add(id(exc))

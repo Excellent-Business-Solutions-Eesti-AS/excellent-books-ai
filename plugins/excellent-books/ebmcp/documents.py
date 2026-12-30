@@ -38,7 +38,7 @@ from typing import Optional
 from urllib.parse import quote
 from xml.etree import ElementTree
 
-from . import attachments, card_notes, config, control, erp, privacy, records
+from . import attachments, card_notes, changes, config, control, erp, privacy, records, remote_catalog
 from .erp import reply_problems
 from .erp import unescape as _unescape
 
@@ -92,8 +92,8 @@ _LINKS_ABOUT = ("A link shows that documents are related, not that an invoice is
                 "through names the linked invoice that a payment or credit note belongs to. "
                 "links_other counts files, e-mails and other records that are not listed here.")
 
-# SerNr unless the register says otherwise.
-KEYS = {"TRVc": "Number"}
+# Keys outside the usual Code lookups in find_records. AccVc refuses sort=Code (422, measured 2026-12-30).
+KEYS = {"TRVc": "Number", "AccVc": "AccNumber", "LocationVc": "Code", "ActTypeVc": "Code"}
 
 # A key that restarts in every sub-system does not name a record on its own. TRVc's Number
 # series begins at 1 again for each register that posts into it, so "transaction 1000" is
@@ -109,6 +109,8 @@ SUB_SYSTEMS = {"IVVc": "201", "VIVc": "203", "PUVc": "205", "SHVc": "206"}
 # Whose document is it. First pair present wins.
 PARTIES = [("CustCode", "Addr0", "Klient"), ("VECode", "VEName", "Tarnija"),
            ("CUCode", "CUName", "Klient")]
+
+CARD_KEYS = ("Code", "AccNumber")
 
 # The Books window's own wording, for the fields worth showing above the grid.
 HEADER_LABELS = {
@@ -154,6 +156,19 @@ GRAND_TOTALS = ("Sum4", "PayVal", "RecVal")
 
 # -- the tool ---------------------------------------------------------------------------------
 
+def _document_key(register: str) -> str:
+    if register in KEYS:
+        return KEYS[register]
+    # Only use known indexes. A field in the listing need not be safe to sort by.
+    catalogue = remote_catalog.loaded()
+    entry = catalogue.registers.get(register, {}) if catalogue else {}
+    keys = entry.get("keys") or {}
+    if entry.get("kind") != "block" and "SerNr" not in keys:
+        if "Code" in keys or records._USUAL_KEYS.get(register) == "Code":
+            return "Code"
+    return "SerNr"
+
+
 def _register_refusal(register: str, *, check_hr: bool) -> dict | None:
     if privacy.is_blocked(register):                      # see ebmcp/privacy.py
         return privacy.refusal(register)
@@ -180,7 +195,7 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
     if refusal:
         return refusal
     requested = [str(n) for n in (numbers or []) if str(n).strip()]
-    key = KEYS.get(register, "SerNr")
+    key = _document_key(register)
     if len(requested) > MAX_DOCUMENTS:
         sort = RANGE_KEY.get(register, key)
         if register == "TRVc":
@@ -262,9 +277,13 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
             return matches
         if sub_key and wanted:
             matches = [d for d in matches if d["header"].get(sub_key) == wanted]
-        if sub_key or ":" not in plain:
-            expected = _number_key(plain)
-            exact = [d for d in matches if _number_key(d["header"].get(key, "")) == expected]
+        if sub_key or ":" not in plain or key in CARD_KEYS:
+            if key in CARD_KEYS:
+                expected = changes.own_letters((d["header"].get(key, "") for d in matches), plain)
+                exact = [d for d in matches if d["header"].get(key) == expected]
+            else:
+                expected = _number_key(plain)
+                exact = [d for d in matches if _number_key(d["header"].get(key, "")) == expected]
             if len(exact) != len(matches):
                 notes.append("For %s, left out %d returned document(s) with a different %s."
                              % (plain, len(matches) - len(exact), key))
@@ -273,6 +292,11 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
             missing.append(printed or plain)
         elif sub_key and len(matches) > 1:
             ambiguous[plain] = [d["header"].get(sub_key, "") for d in matches]
+        elif len(matches) > 1 and key in CARD_KEYS:
+            # For example a stock row for each warehouse: the first alone would be a wrong answer.
+            return {"error": "several_records",
+                    "why": f'{register} has {len(matches)} records with the code {plain}. Read them with '
+                           f'find_records("{register}", sort="{key}", range="{plain}:{plain}").'}
         else:
             if len(matches) > 1:
                 notes.append("%s matched %d documents. Only the first is shown."
@@ -306,7 +330,7 @@ def show(session, register: str, numbers: list, max_lines: int = MAX_LINES,
         result = {"register": register,
                   "documents": [_summary(register, key, d) for d in found]}
         if len(numbers) <= PREVIEW_LIMIT:
-            result["html"] = render(register, found)
+            result["html"] = render(register, found, key)
         if files:
             _add_files(session, register, result, deadline if not unread else 0)
         if links:
@@ -658,6 +682,7 @@ def _overview(session, master, numbers):
         return {"error": f"bad_{kind}_code", "why": f"Give one {noun} code in numbers."}
     deadline = time.monotonic() + _LINK_SECONDS
     today = date.today()
+    no_right = set()
 
     def read(register, key, fields, limit):
         nonlocal deadline
@@ -668,6 +693,8 @@ def _overview(session, master, numbers):
             span = f"{code}:{code}"
             reply = session.rest_get("/" + register, sort=key, range=span,
                                      fields=key + "," + fields, limit=limit, timeout=left)
+            if reply.status in (401, 403):
+                no_right.add(register)
             root = erp.link_data(reply, session.company)
             rows = root.findall(".//" + register)
             single_card = register == master and len(rows) == 1
@@ -710,7 +737,8 @@ def _overview(session, master, numbers):
     fields = "Name,Unittext,UPrice1" if master == "INVc" else "Name,CUType,VEType"
     cards = read(master, "Code", fields, FETCH_LIMIT)
     if cards is None:
-        return {"error": "erp_refused", "why": f"The {noun} could not be read."}
+        return {"error": "erp_refused", "why": records.NO_REGISTER_RIGHT if master in no_right
+                else f"The {noun} could not be read."}
     if not cards:
         return {"error": "not_found", "why": f"No {noun} with code {code}."}
 
@@ -733,6 +761,8 @@ def _overview(session, master, numbers):
         if not _link_allowed(register, sections):
             continue
         rows = read(register, key, fields, cap + 1)
+        if register in no_right:
+            overview[section]["why"] = records.NO_REGISTER_RIGHT
         if rows is not None:
             try:
                 overview[section] = _overview_section(register, rows, date_field, today, cap, code)
@@ -992,6 +1022,8 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
     status = getattr(response, "status", 200)
     if direct and status == 404:
         return []
+    if status in (401, 403):
+        return {"error": "erp_refused", "status": status, "why": records.NO_REGISTER_RIGHT}
     if status >= 400 or (direct and status != 200):
         return {"error": "erp_refused", "status": status,
                 "why": ("the ERP answered %s reading %s. That is the register refusing the "
@@ -1023,7 +1055,17 @@ def _fetch(session, register: str, key: str, number: str, sub: Optional[str] = N
     return docs
 
 
-def _party(header: dict) -> tuple:
+def _card_fields(register: str, header: dict) -> dict:
+    """A card's own fields. Its notes come with links=true, read by card_notes."""
+    skip = {"UUID", "ServerSequence", "SyncFlags", *card_notes.fields_for(register)}
+    (fields,), _hidden = privacy.strip_secret_fields(
+        [{k: card_notes.mask(v) for k, v in header.items() if k not in skip}], register=register)
+    return fields
+
+
+def _party(header: dict, key: str = "") -> tuple:
+    if key in CARD_KEYS:
+        return "", "", ""        # an address on a warehouse card is no customer
     for code_field, name_field, label in PARTIES:
         if header.get(code_field) or header.get(name_field):
             return header.get(code_field, ""), header.get(name_field, ""), label
@@ -1037,13 +1079,14 @@ def _is_credit_note(register: str, header: dict) -> bool:
 def _summary(register: str, key: str, doc: dict) -> dict:
     """What the model reads; the page is for the person."""
     header = doc["header"]
-    code, name, _label = _party(header)
+    code, name, _label = _party(header, key)
     total = next((_number(header[f]) for f in GRAND_TOTALS if header.get(f)), None)
     line_count = doc.get("line_count", len(doc["rows"]))
     summary = {"register": register, "number": header.get(key), "party_code": code, "party": name,
                "date": header.get("InvDate") or header.get("OrdDate") or header.get("TransDate"),
                "total": total, "line_count": line_count,
-               "header": {k: v for k, v in header.items()
+               "header": _card_fields(register, header) if key in CARD_KEYS else {
+                          k: v for k, v in header.items()
                           if k in HEADER_LABELS or k == key
                           or k in dict((f, l) for f, l in TOTALS)},
                "rows": doc["rows"]}
@@ -1151,18 +1194,20 @@ border-top:1px solid var(--rule)}
 """
 
 
-def render(register: str, docs: list) -> str:
+def render(register: str, docs: list, key: str | None = None) -> str:
+    key = key or _document_key(register)
     return "\n".join(["<style>%s</style>" % _CSS, '<div class="ebdoc-page">']
-                     + [_one(register, d) for d in docs] + ["</div>"])
+                     + [_one(register, d, key) for d in docs] + ["</div>"])
 
 
-def _one(register: str, doc: dict) -> str:
+def _one(register: str, doc: dict, key: str) -> str:
     header, rows = doc["header"], doc["rows"]
     line_count = doc.get("line_count", len(rows))
-    key = KEYS.get(register, "SerNr")
     kind_et, kind_en = (("Kreeditarve", "Credit note") if _is_credit_note(register, header)
                         else KINDS.get(register, (register, register)))
-    code, name, party_label = _party(header)
+    code, name, party_label = _party(header, key)
+    if key in CARD_KEYS:
+        name = card_notes.mask(header.get("Name") or header.get("Comment", ""))
 
     out = ['<article class="ebdoc">']
     out.append('<div class="ebdoc-bar"><span class="kind">%s</span>'

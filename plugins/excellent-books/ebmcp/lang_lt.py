@@ -3667,6 +3667,10 @@ TEXTS: dict[str, str] = {
         "pašto adresas turi sutapti su MyStandard paskyros adresu. Kreipkitės į savo Books administratorių."
     ),
     "page.signin_mystandard_unavailable": "MyStandard neatsakė. Po minutės bandykite dar kartą.",
+    "page.signin_connector_blocked": (
+        "Excellent Books neatsakė į prisijungimo užklausą. Patikrinkite serverio adresą. "
+        "Jei adresas teisingas, paprašykite serverio administratoriaus leisti prisijungti iš adreso 80.79.120.239."
+    ),
     "page.signin_rest_api_refused": (
         "Jūsų Books vartotojui neleidžiama naudoti REST API. Paprašykite Books administratoriaus įjungti Jūsų "
         "vartotojui veiksmą „Rest API“ ir prisijunkite dar kartą."
@@ -3727,6 +3731,7 @@ TEXTS: dict[str, str] = {
     "link.claim_saved": "Avanso apyskaita jau yra. Nekurkite jos dar kartą. Jei trūksta failo, sudarykite naują planą ir pridėkite jį prie šios apyskaitos.",
     "link.right": "Norint pridėti failus, reikia visų prieigos prie registro {register} teisių.",
     "link.closed": "Pridėkite failus prie įrašo naudodami parametrą attach. Registro Attach2Vc tiesiogiai keisti negalima.",
+    "purchase_item.change": "Registro „Perkamos prekės“ įrašus keiskite programoje „Excellent Books“, nes per šią jungtį jų keisti negalima.",
     "claim.lines": "Eilutės",
     "claim.and": "ir",
     "claim.pair": "sąskaita {account} ir PVM kodas",

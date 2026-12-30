@@ -3625,6 +3625,10 @@ TEXTS: dict[str, str] = {
         "e-postadresse for innlogging som du bruker i MyStandard. Kontakt Books-administratoren."
     ),
     "page.signin_mystandard_unavailable": "MyStandard svarte ikke. Prøv igjen om et minutt.",
+    "page.signin_connector_blocked": (
+        "Excellent Books svarte ikke på tilkoblingsforespørselen. Sjekk serveradressen. "
+        "Hvis adressen er riktig, be serveradministratoren om å tillate tilkoblinger fra 80.79.120.239."
+    ),
     "page.signin_rest_api_refused": (
         "Books-brukeren din har ikke tilgang til REST API. Be Books-administratoren tillate handlingen «Rest "
         "API» for brukeren din. Logg deretter inn på nytt."
@@ -3679,6 +3683,7 @@ TEXTS: dict[str, str] = {
     "link.claim_saved": "Utleggsrapporten finnes allerede. Ikke opprett den på nytt. Hvis en fil mangler, legger du den ved denne utleggsrapporten med en ny plan.",
     "link.right": "Du trenger full tilgang til registeret {register} for å legge ved filer.",
     "link.closed": "Legg ved filene på posten med parameteren attach. Du kan ikke endre Attach2Vc direkte.",
+    "purchase_item.change": "Endre innkjøpsartiklene i Excellent Books, siden du ikke kan endre dem via denne tilkoblingen.",
     "claim.lines": "Linjer",
     "claim.and": "og",
     "claim.pair": "konto {account} og MVA-kode",

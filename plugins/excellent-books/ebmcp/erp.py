@@ -28,8 +28,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from http.client import HTTPException, IncompleteRead
 from io import BytesIO
-from threading import Event, Lock
+from threading import Event, Lock, Timer
 from typing import Callable, Iterator, Optional
+from weakref import WeakSet
 from xml.etree import ElementTree
 
 from .config import Config, ConfigError, _API_COMPANY_PATH, _company_code, _decode_company_code
@@ -692,6 +693,7 @@ class Response:
     content_type: str = ""
     # The reply to a resend after re-authentication: the first send may have reached Books.
     resent: bool = False
+    endpoint_missing: bool = False
 
     @property
     def text(self) -> str:
@@ -751,6 +753,13 @@ def _wire_spec(spec: dict) -> dict:
     return wire
 
 
+def _report_body(window_class, repname, spec, lang):
+    body = {"reportwindow": window_class, "repname": repname, "spec": _wire_spec(spec)}
+    if lang:
+        body["lang"] = lang
+    return body
+
+
 VERSION_CHANGED = ("the ERP was upgraded from %s to %s while this connector was running. The "
                    "request was not resent: its fields were checked against the old build. "
                    "Plan it again (or run the report again).")
@@ -771,8 +780,42 @@ REST_API_NOT_ALLOWED = ("This Excellent Books user may not use the REST API. An 
                         "can allow it in the user's access group (action Rest API).")
 
 
+class ReportsClosed(ErpError):
+    """The report endpoint returned a 404 without a sign-in prompt."""
+
+
+def _unchallenged_404(exc):
+    return exc.code == 404 and exc.headers is not None and not any(
+        name.lower() == "www-authenticate" for name in exc.headers)
+
+
+def _books_not_found(body):
+    # Measured for a missing company (multi-company design, 2026-11-24, line 36).
+    return b"the resource was not found" in body.lower()
+
+
+def _blocked_login(body):
+    # Only the fixed CUVc login check. Keep opaque and Books replies on the old path.
+    text = body.strip().lower()
+    return not _books_not_found(text) and (
+        not text or text.startswith((b"<!doctype html", b"<html", b"404", b"not found")))
+
+
 class RestApiNotAllowed(ErpError):
     """The login was refused because the REST API is off for this user."""
+    code = "rest_api_not_allowed"
+
+
+class ConnectorBlocked(RestApiNotAllowed):
+    """The fixed CUVc login read got a web server 404 instead of a Books reply.
+    A kind of RestApiNotAllowed: every read that lets a refused login through lets this one through too."""
+    code = "connector_blocked"
+
+    def __init__(self):
+        address = "80.79.120.239" if _hosted_mode() else "this computer's address"
+        super().__init__("Excellent Books did not respond to this connection request. "
+                         "Check the server address. If it is correct, ask the server administrator "
+                         f"to allow connections from {address}.")
 
 
 class VersionChanged(ErpError):
@@ -791,13 +834,108 @@ def _inspect_unauthorized(exc: urllib.error.HTTPError, deadline=None) -> tuple[b
     return body, b"no access to company" in body.lower()
 
 
+def _retry_now():
+    return time.monotonic()
+
+
+class ReportRetry:
+    """One correction per sign-in. A company or a separate report login shares this slot."""
+
+    _all = WeakSet()
+    _lock = Lock()
+    active = ContextVar("report_run", default=(None, None))
+    seconds = 180
+
+    def __init__(self):
+        self.entry = None
+        self.generation = 0
+        self._timer = None
+        with self._lock:
+            self._all.add(self)
+
+    def _clear(self):
+        self.entry = None
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+
+    def end(self):
+        with self._lock:
+            self.generation = None
+            self._clear()
+
+    def _advance(self, login=None):
+        if self.generation is None:
+            return
+        owner, started = self.active.get()
+        self._clear()
+        # Follow only this call's own login, and never cross another change.
+        if login is not None and owner is login and started == self.generation:
+            self.active.set((login, started + 1))
+        self.generation += 1
+
+    def changed(self, login=None):
+        with self._lock:
+            self._advance(login)
+
+    @classmethod
+    def plugin_changed(cls):
+        # Forget or a new sign-in, including a reconnect with the same settings.
+        with cls._lock:
+            for slot in cls._all:
+                slot._advance()
+
+    @classmethod
+    def expire(cls):
+        with cls._lock:
+            now = _retry_now()
+            for slot in cls._all:
+                if slot.entry and slot.entry[0] <= now:
+                    slot._clear()
+
+    def keep(self, generation, key, read_at, data):
+        with self._lock:
+            if generation is None or generation != self.generation:
+                return  # the sign-in ended while Books was answering
+            self._clear()
+            # Slots can disappear without a clear, so count only the live entries.
+            held = [slot for slot in self._all if slot.entry]
+            excess = len(data) + sum(len(slot.entry[3]) for slot in held) - 50_000_000
+            if excess > 0:
+                for slot in sorted(held, key=lambda s: s.entry[0]):
+                    excess -= len(slot.entry[3])
+                    slot._clear()
+                    if excess <= 0:
+                        break
+            self.entry = (_retry_now() + self.seconds, key, read_at, data)
+            if not _hosted_mode():  # only hosted has a periodic sweep
+                self._timer = Timer(self.seconds, ReportRetry.expire)
+                self._timer.daemon = True
+                self._timer.start()
+
+    def take(self, generation, key):
+        with self._lock:
+            if generation == self.generation and self.entry:
+                expires, saved_key, read_at, data = self.entry
+                if expires <= _retry_now():
+                    self._clear()
+                elif saved_key == key:
+                    self._clear()
+                    return expires, read_at, data
+        return None
+
+    def valid(self, generation, expires):
+        with self._lock:
+            return generation == self.generation and _retry_now() < expires
+
+
 class Session:
     _write_reset = "restart the connector"
 
     def __init__(self, cfg: Config, timeout: float = 120.0):
         self.cfg = cfg
         self.timeout = timeout
-        self.cookie: Optional[str] = None
+        self._cookie: Optional[str] = None
         self.usercode: Optional[str] = None
         # False means nothing confirmed the code — the configured value is being used on trust.
         # A report refusal says so, because that is the moment it explains the symptom.
@@ -814,12 +952,23 @@ class Session:
         self._in_login = False          # True while login() resolves the user code
         self.read_lately = {}           # ready_lines: what was read and run in the last minutes
         self._rights: dict[str, str] | None = None      # register -> its strongest access
+        self.report_retry = ReportRetry()
         self.kept_names = kept_names.KeptNames()    # records.find: this sign-in's and company's own list
         # (method, url) -> None, raising NotSent: the connector's live check of its write switch,
         # connection and consent, right before every protected dispatch (Astra review of slice 2,
         # MUST 2). The server sets it; a session made elsewhere has none.
         self.write_check: Optional[Callable[[str, str], None]] = None
         self._writes_suspended = Event()
+
+    @property
+    def cookie(self):
+        return self._cookie
+
+    @cookie.setter
+    def cookie(self, value):
+        with self.report_retry._lock:
+            self.report_retry._advance(self)
+            self._cookie = value
 
     @property
     def company(self) -> str:
@@ -876,6 +1025,7 @@ class Session:
         """Right before every dispatch. A configured login has nothing to check here."""
 
     def _basic_login(self, *, follow_redirects: bool = True) -> None:
+        self.report_retry.changed(self)  # Even a failed first login affects the shared slot.
         if not login_user_ok(self.cfg.user):
             # RFC 7617: a Basic user-id has no colon. Books splits at the first one, so
             # "A:b" + "c" logs in as A with password "b:c" while every later lookup by the
@@ -900,6 +1050,11 @@ class Session:
                 error_body, company_denied = _inspect_unauthorized(exc)
                 if company_denied:
                     raise CompanyAccessError(self.cfg.company) from None
+            if _unchallenged_404(exc):
+                with exc:
+                    error_body = exc.read1(2048)       # a login has no total deadline: the start is enough
+                if _blocked_login(error_body):
+                    raise ConnectorBlocked() from None
             if exc.code == 405 and _API_OFF.fullmatch(_books_io(response=exc).decode("utf-8", "replace")):
                 raise RestApiNotAllowed(REST_API_NOT_ALLOWED) from None
             if withholds_books_wording():
@@ -1203,6 +1358,7 @@ class Session:
             if not matching_approval() or form is None or not approved.peek_next(*triple):
                 raise UnapprovedWrite("The approval does not cover this write. Nothing was sent.")
             self.kept_names.clear()         # a new item is found by its name right after this
+            self.report_retry.changed()     # and a report run after this shows it
             if budget:
                 budget.check_write()
             if upload and type(body) is str:
@@ -1219,7 +1375,7 @@ class Session:
                 raise
             except RestApiNotAllowed as exc:
                 if protected:      # nothing was sent: not_attempted, in its own words (round 2)
-                    raise NotSent(REST_API_NOT_ALLOWED + " Nothing was sent.") from exc
+                    raise NotSent(str(exc) + " Nothing was sent.") from exc
                 raise
             except Exception as exc:
                 if protected:
@@ -1394,9 +1550,14 @@ class Session:
                             error_body = _books_io(response=exc, deadline=deadline)
                     elif error_body is None:
                         error_body = _books_io(response=exc)
+                    if (self._in_login and url == self.cfg.api_base + "/CUVc?fields=Code&limit=1"
+                            and _unchallenged_404(exc) and _blocked_login(error_body)):
+                        raise ConnectorBlocked() from None
                     return Response(exc.code, error_body, time.time() - started,
                                     exc.headers.get("Content-Type", "") if exc.headers else "",
-                                    resent=attempt > 1)
+                                    resent=attempt > 1,
+                                    endpoint_missing=web and _unchallenged_404(exc)
+                                    and not _books_not_found(error_body))
             except (OSError, HTTPException) as exc:
                 if budget and isinstance(getattr(exc, "reason", exc), TimeoutError):
                     if protected:
@@ -1589,10 +1750,11 @@ class Session:
     def run_report(self, window_class: str, repname: str, spec: dict,
                    timeout: Optional[float] = None, *, lang: str = "") -> Response:
         """POST action=report. Only this method sends reports. The language belongs to the action."""
-        body = {"reportwindow": window_class, "repname": repname, "spec": _wire_spec(spec)}
-        if lang:
-            body["lang"] = lang
-        return self.web_api("report", body, timeout=timeout)
+        body = _report_body(window_class, repname, spec, lang)
+        response = self.web_api("report", body, timeout=timeout)
+        if getattr(response, "endpoint_missing", False) is True:
+            raise ReportsClosed()
+        return response
 
 
 def scrub_traceback(exc: BaseException) -> None:
@@ -1719,6 +1881,7 @@ class HostedSession(Session):
         return self.cookie is not None
 
     def end(self) -> None:
+        self.report_retry.end()
         self.cookie = None
         self.kept_names.clear()
 
@@ -1859,6 +2022,7 @@ class MyStandardSession(HostedSession):
         return not self.tokens.dead
 
     def end(self, *, evict: bool = False) -> None:
+        self.report_retry.end()
         self.tokens.end(evict=evict)
         for session in tuple(self._company_sessions.values()):
             session.cookie = None
@@ -1939,7 +2103,9 @@ class MyStandardSession(HostedSession):
                     with exc:
                         if exc.code == 403:
                             return False
-                        if exc.code == 405 and _API_OFF.fullmatch(_books_io(response=exc).decode("utf-8", "replace")):
+                        if _unchallenged_404(exc) and _blocked_login(exc.read1(2048)):
+                            error = ConnectorBlocked()
+                        elif exc.code == 405 and _API_OFF.fullmatch(_books_io(response=exc).decode("utf-8", "replace")):
                             error = RestApiNotAllowed(REST_API_NOT_ALLOWED)
                         else:
                             error = _hosted_transport_error(exc)
@@ -2040,6 +2206,7 @@ class MyStandardSession(HostedSession):
             session = self.restored(self.cfg.for_company(code), self.tokens)
             # BooksConnection can attach the grant after the company sessions have logged in.
             session._root = self._root
+            session.report_retry = self.report_retry
             session._company_sessions = self._company_sessions
             session._writes_suspended = self._writes_suspended
             self._company_sessions[code] = session
@@ -2055,6 +2222,7 @@ class MyStandardSession(HostedSession):
             session._company_sessions = self._company_sessions
             session._writes_suspended = self._writes_suspended
             session.read_lately = self.read_lately          # what was run and read counts for one chat
+            session.report_retry = self.report_retry
             session.kept_names = self.kept_names
             session.normal = self
             self._company_sessions[key] = session

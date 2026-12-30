@@ -1078,6 +1078,7 @@ class BooksSessions:
     def expire_plans(self) -> None:
         self.files.expire()
         kept_names.expire()
+        erp.ReportRetry.expire()
         with self._lock:
             stores = [conn.plans for conn in self._connections.values()]
         for store in stores:

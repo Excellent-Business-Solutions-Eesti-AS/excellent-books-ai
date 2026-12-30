@@ -61,6 +61,7 @@ import urllib.parse
 from collections import Counter
 from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
+from functools import cache
 from pathlib import Path
 from time import monotonic
 from typing import NamedTuple, Optional
@@ -1052,7 +1053,7 @@ def _merged_lines(lines: list, current_lines: dict | None) -> list:
     return list(merged.values())
 
 
-def bill_warnings(read, header, record_id=None):
+def bill_warnings(read, header, record_id=None, *, same_contact_only=False):
     """The same number of the supplier on another purchase invoice. read(register, fields, range) gives the rows or None.
     One at a time: a later read that fails does not take the first warnings away."""
     def identifiers(code):
@@ -1074,7 +1075,7 @@ def bill_warnings(read, header, record_id=None):
             continue
         if r.get("VECode", "").casefold() == code.casefold():
             yield message("bill_exists", invoice=r["SerNr"], number=nr)
-        elif r.get("VECode"):
+        elif not same_contact_only and r.get("VECode"):
             others[r["SerNr"]] = r["VECode"]
     ours = identifiers(code) if others else set()
     for invoice, other in others.items():
@@ -1104,6 +1105,17 @@ def _waiting_warnings(session, register, header, lines, record_id, current_lines
         if register == "VIVc":
             for warning in bill_warnings(read, header, record_id):
                 warnings.append(warning)
+        elif register == "ExpVc":
+            # A receipt split across accounts needs one warning. All lines share one second.
+            read_once = cache(read)
+            seen = set()
+            for row in _merged_lines(lines, current_lines):
+                code, nr = row.get("VECode", "").strip(), row.get("DocNr", "").strip()
+                pair = code.casefold(), nr.casefold()
+                if code and nr and pair not in seen:
+                    seen.add(pair)
+                    warnings.extend(bill_warnings(read_once, {"VECode": code, "InvoiceNr": nr},
+                                                  same_contact_only=True))
         else:
             buy = register == "OPVc"
             key, value, currency = ("VISerNr", "PInvVal", "PInvCurncy") if buy else ("InvoiceNr", "InvVal", "InvCurncy")
@@ -2277,6 +2289,8 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     confirms = bool(str(record_id or "").strip()) and not rows and not attach and isinstance(fields, dict) and [str(k).casefold() for k in fields] == ["okflag"]
     register = _register(register, attaching=bool(attach), writing_fields=not attach_only, language=language, confirming=confirms)
     _check_write_crash(session, register)
+    if register.casefold() == "pivc" and str(record_id or "").strip():
+        raise ChangeError(page_texts.translated(language, "purchase_item.change"))
     record_id = _record_id(register, record_id)
     if attach and register in attachments.LINK_REGISTERS:
         _check_link_right(session, register, language)
@@ -2380,8 +2394,11 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     # Before _dates, which copies the header. Cards that are read below anyway give their letters there (as_on_card, _preview_rows).
     contact = CONTACT_SIDE.get(register.casefold(), (None,))[0] or not record_id and {
         "orvc": "custcode", "qtvc": "custcode", "povc": "vecode", "vivc": "vecode"}.get(register.casefold())
-    _own_codes(session, [header, *lines], {contact, "artcode" if not record_id and register.casefold() in (
-        "ivvc", "orvc", "qtvc", "povc") else None})
+    skip = {contact, "artcode" if not record_id and register.casefold() in (
+        "ivvc", "orvc", "qtvc", "povc") else None}
+    if register == "PIVc" and ":" in header.get("ItemCode", ""):
+        skip.add("itemcode")
+    _own_codes(session, [header, *lines], skip)
     header, lines, shown, date_format, variants, date_checks = _dates(
         session, entry, register, header, lines, record_id)
     if register.casefold() == "trvc":
@@ -2570,7 +2587,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
         warnings[:0] = customer_lines.plan_lines(
             session, register, header, current, lines, card if is_invoice or not record_id else None,
             record_id=record_id, approving=approving, current_lines=current_lines, preview=preview)
-    if register in ("IPVc", "OPVc") or register == "VIVc" and not record_id:
+    if register in ("IPVc", "OPVc", "ExpVc") or register == "VIVc" and not record_id:
         warnings += _waiting_warnings(session, register, header, lines, record_id, current_lines)
     if register == "OPVc" and (names := _paid_bills(session, lines)):
         preview["item_names"] = names
@@ -3759,6 +3776,53 @@ _CREATE_RESENT = ("The create request was sent twice. The first request may have
                   "Check in Excellent Books.")
 
 
+_PURCHASE_ITEM_KEY = ("ItemCode", "Location", "VECode", "VEItemCode")
+
+
+def _purchase_items(session, header):
+    """Matching (address, fields) pairs, or None when the list cannot prove absence or uniqueness.
+
+    On Books 1381 even an existing purchase item's own address can answer 404.
+    Empty parts of that address matter, including the last one.
+    """
+    from . import records
+
+    item = header.get("ItemCode", "")
+    if not item or ":" in item:
+        return None  # An empty range reads everything and a colon asks for a span.
+    wanted = tuple(header.get(k, "").casefold() for k in _PURCHASE_ITEM_KEY)
+    try:
+        reply = session.rest_get("/PIVc", sort="ItemCode", range=item, limit=records.READ_CAP + 1, timeout=5)
+        if reply.status != 200:
+            return None
+        root = ElementTree.fromstring(reply.body)
+        if (root.tag != "data" or len(root) > records.READ_CAP
+                or root.get("register") != "PIVc" or root.get("sort") != "ItemCode"
+                or not records._same_span(item.casefold(), root.get("range", "").casefold())):
+            return None
+        matches = []
+        for row in root:
+            if (row.tag != "PIVc" or not row.findtext("ItemCode")
+                    or any(row.find(k) is None for k in _PURCHASE_ITEM_KEY)):
+                return None
+            fields = {f.tag: (f.text or "").strip() for f in row}
+            if tuple(fields.get(k, "").casefold() for k in _PURCHASE_ITEM_KEY) != wanted:
+                continue
+            prefix = f"/api/{session.cfg.company}/PIVc/"
+            url = row.get("url", "")
+            address = url.removeprefix(prefix)
+            parts = address.split("/")
+            if not url.startswith(prefix) or len(parts) != 4 or any(
+                    part.casefold() != value and urllib.parse.unquote(part).casefold() != value
+                    for part, value in zip(parts, wanted)):
+                return None
+            matches.append((address, fields))
+        return matches
+    except Exception:
+        # A failed check cannot cancel the approved POST or prove that it created a record.
+        return None
+
+
 def _execute_record(session, approved, plan, still_allowed, forms, replies=None) -> dict:
     planned, envelope = plan.payload, plan.envelope
     register, record_id = planned["register"], planned["record_id"]
@@ -3779,7 +3843,8 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
     # a later baseline (Sol review of 24071fa6, MUST 1).
     # A journal entry too (2026-12-04): Books numbers it, and before this every refusal but 1011
     # (a date outside the fiscal years, an unknown account or object) was unverified.
-    sequenced = (not record_id and not _code_key(variants[0])
+    purchase_item = not record_id and register.casefold() == "pivc"
+    sequenced = (not record_id and not purchase_item and not _code_key(variants[0])
                  and (register.casefold() == "trvc" or register.casefold() not in COMPOSITE_KEYS))
     sequence_before = None
     reply = ""
@@ -3790,6 +3855,8 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
         _check_write_crash(session, register)
         try:
             _before_writing(session, planned, envelope, register, record_id, header)
+            if purchase_item:
+                absent_before = _purchase_items(session, header) == []
         except ChangeError:
             raise
         except Exception as exc:
@@ -3922,7 +3989,9 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
     code_key = _code_key(header)
     made = None
     keyed_by_what_was_sent = False
-    if not record_id and (created_with_files or register.casefold() in OPTIONAL_KEY_PARTS):
+    if purchase_item:
+        after = _purchase_items(session, header)
+    if not record_id and (created_with_files or purchase_item or register.casefold() in OPTIONAL_KEY_PARTS):
         # Hosted mode filters reply_problems. Check Books' own messages in the raw reply,
         # never a record field. A duplicate can echo our code, name and other values.
         # On a claim it is the receipt number of a line: nothing is saved, and the sequence below proves it.
@@ -3930,7 +3999,7 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
                    and re.search(r"""<error\b[^>]*\bfield=['"]DocNr['"]""", reply))
         if not receipt and (re.search(r"""<error\b[^>]*\bcode=['"](1547|1545)['"]""", reply)
                 or re.search(r"""<message\b[^>]*already registered""", reply, re.I)
-                or (created_with_files and reply.strip().casefold() == "already registered")):
+                or ((created_with_files or purchase_item) and reply.strip().casefold() == "already registered")):
             kind = {"plvc": "price", "pldefvc": "price list"}.get(register.casefold(), "record")
             return _unverified(register, reply, "identity_not_confirmed", len(lines),
                                "Excellent Books answered that this %s is already registered: the "
@@ -3961,6 +4030,12 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
                     session, register, response, sequence_before)):
                 return _refused_nothing_saved(register, messages, len(lines), approved, keyless=True)
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
+    elif purchase_item:
+        # An error in the reply: the row may be a colleague's, saved between our two reads.
+        if not absent_before or not after or len(after) != 1 or resent or re.search(r"<error\b", reply):
+            return _unverified(register, reply, "identity_not_confirmed", len(lines), approved=approved)
+        record_id, stored = after[0]
+        stored_lines = {}
     elif not record_id and register.casefold() in OPTIONAL_KEY_PARTS:
         # The key is what was sent (its parts hold no "/"), never the reply's URL.
         record_id = _composite_id(register, header)
@@ -3986,13 +4061,14 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
                 return _refused_nothing_saved(register, messages, len(lines), approved, keyless=True)
             return _unverified(register, reply, "no_record_in_reply", len(lines), approved=approved)
 
-    try:
-        stored, stored_lines, _ = _read_whole(session, register, record_id,
-                                              created_with_files=created_with_files)
-    except Exception:
-        # Not knowing is not "not there": a failed read never says nothing was made.
-        result = _unverified(register, reply, "read_back_failed", len(lines), approved=approved)
-        return dict(result, number_in_reply=record_id) if made else result       # the person knows where to look
+    if not purchase_item:
+        try:
+            stored, stored_lines, _ = _read_whole(session, register, record_id,
+                                                  created_with_files=created_with_files)
+        except Exception:
+            # Not knowing is not "not there": a failed read never says nothing was made.
+            result = _unverified(register, reply, "read_back_failed", len(lines), approved=approved)
+            return dict(result, number_in_reply=record_id) if made else result       # the person knows where to look
     created = not planned["record_id"]
     if stored is None and created and not made and (
             keyed_by_what_was_sent or (code_key and record_id == header[code_key])):
@@ -4050,6 +4126,8 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
         return known_format[0]
 
     def field_saved(field, wanted, kept, side):
+        if purchase_item and side == "header" and field in _PURCHASE_ITEM_KEY:
+            return wanted.casefold() == (kept or "").casefold()
         if planned.get("reversal_of") and side == "lines":
             return _posting_value(field, wanted) == _posting_value(field, kept)
         if kept in (None, "") and field in zero_checks.get(side, ()) and _amount(wanted) == 0:
@@ -4087,6 +4165,8 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
                 wanted = "0" if k in _TR_NUMERIC else ""
                 if not field_saved(k, wanted, now[k], "lines"):
                     not_saved.append({"line": number, "field": k, "wanted": wanted, "stored": now[k]})
+    if purchase_item and not_saved:
+        return _unverified(register, reply, "identity_not_confirmed", len(lines), approved=approved)
     if created and register.casefold() == "plvc" and any("line" not in e for e in not_saved):
         # Sol review 2026-12-03 MUST 1: "Already registered" in a race echoes our price and keeps
         # theirs; a price not stored as approved may not be ours.

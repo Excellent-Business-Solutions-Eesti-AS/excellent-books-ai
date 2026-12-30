@@ -53,6 +53,7 @@ RETRY_AFTER = 300.0
 # this long behind it, once per RETRY_AFTER at most.
 RETRY_TIMEOUT = FETCH_TIMEOUT
 _TIMED_OUT = object()
+_REPORTS_CLOSED = object()
 
 _memory: dict = {}          # (server, version) -> (windows or None, when, background only)
 _hosted_memory = WeakKeyDictionary()  # per-session failures and lists without a known build
@@ -158,7 +159,7 @@ def _raise_a_stop(exc: Exception) -> None:
     # and so is a hosted session that ended: "sign in again", never a list that could not be read
     # (Task 42).
     if isinstance(exc, (control.Stopped, erp.RestApiNotAllowed, erp.SignInAgain,
-                        erp.CompanyAccessError)):
+                        erp.CompanyAccessError, erp.ConnectorBlocked)):
         raise exc
 
 
@@ -242,6 +243,8 @@ def _use_cached(memory, key, session, read, retry, retry_after) -> bool:
             return False
         return time.time() - when < retry_after
     now = time.time()
+    if value is _REPORTS_CLOSED:
+        return now - when < retry_after
     if not background_only:
         return value is not None or now - when < retry_after
     if retry:
@@ -262,6 +265,8 @@ def _use_cached(memory, key, session, read, retry, retry_after) -> bool:
 def _fetch(session, timeout):
     try:
         response = session.sub_action("getreportfilters", timeout=timeout)
+        if getattr(response, "endpoint_missing", False) is True:
+            return _REPORTS_CLOSED
         if getattr(response, "status", 200) != 200:
             return None
         return windows_from(response.json()) or None
@@ -309,7 +314,7 @@ def customer_windows(session, *, retry=False) -> Optional[dict]:
         # A re-login inside the fetch can reveal a new build: the list is that build's (N5).
         version = getattr(session, "system_version", None) or version
         key = (server, version)
-        if isinstance(windows, _ListingFailure):
+        if windows is _REPORTS_CLOSED or isinstance(windows, _ListingFailure):
             memory[key] = (windows, time.time(), False)
             return None
         if windows and windows is not _TIMED_OUT and version and local:
@@ -327,6 +332,14 @@ def customer_windows(session, *, retry=False) -> Optional[dict]:
     return windows
 
 
+def reports_closed(session):
+    """Explain a missing filter list without stopping a run that needs no fields."""
+    key = (str(getattr(getattr(session, "cfg", None), "api_base", "") or ""),
+           getattr(session, "system_version", None))
+    cached = _memory_for(session, _memory, _hosted_memory).get(key)
+    return bool(cached and cached[0] is _REPORTS_CLOSED)
+
+
 def held(session) -> Optional[dict]:
     """The list this process already holds for the session's server and version, without
     asking the ERP: what a caller that must not wait on the ERP may use (nor run outside the
@@ -336,7 +349,7 @@ def held(session) -> Optional[dict]:
     memory = _memory_for(session, _memory, _hosted_memory)
     if key in memory:
         value = memory[key][0]
-        return None if isinstance(value, _ListingFailure) else value
+        return None if value is _REPORTS_CLOSED or isinstance(value, _ListingFailure) else value
     if memory is not _memory:
         return _hosted_success.get(_shared_key(session, key[1]))
     return None

@@ -3623,6 +3623,10 @@ TEXTS: dict[str, str] = {
         "e-postadress för inloggning som du använder i MyStandard. Kontakta din Books-administratör."
     ),
     "page.signin_mystandard_unavailable": "MyStandard svarade inte. Försök igen om en minut.",
+    "page.signin_connector_blocked": (
+        "Excellent Books svarade inte på anslutningsförsöket. Kontrollera serveradressen. "
+        "Om adressen stämmer, be serveradministratören att tillåta anslutningar från 80.79.120.239."
+    ),
     "page.signin_rest_api_refused": (
         "Din Books-användare har inte behörighet att använda REST API. Be din Books-administratör tillåta "
         "åtgärden ”Rest API” för din användare. Logga sedan in igen."
@@ -3679,6 +3683,7 @@ TEXTS: dict[str, str] = {
     "link.claim_saved": "Utläggsrapporten finns redan. Skapa den inte igen. Om en fil saknas bifogar du den till den här utläggsrapporten med en ny plan.",
     "link.right": "Du behöver fullständig behörighet till registret {register} för att bifoga filer.",
     "link.closed": "Bifoga filerna till posten med parametern attach. Du kan inte ändra Attach2Vc direkt.",
+    "purchase_item.change": "Ändra inköpsartiklarna i Excellent Books eftersom du inte kan ändra dem via den här anslutningen.",
     "claim.lines": "Rader",
     "claim.and": "och",
     "claim.pair": "konto {account} och momskod",
