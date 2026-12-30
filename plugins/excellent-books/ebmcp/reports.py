@@ -1902,7 +1902,7 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         "empty": report.empty,
         "sections": list(dict.fromkeys(report.sections))[:20] if report.sections else [],
         "footer": report.footer,
-        "notes": ([joined_note] if joined_note else []) + reader_notes + _notes(doc, report, shaped, lang),
+        "notes": ([joined_note] if joined_note else []) + reader_notes + _notes(doc, report, shaped, lang, sent),
     })
     if report.layout in ("ledger", "statement") and not full_table and len(report.block_footers) > 20:
         shaped["notes"].append('Contact subtotals (block_footers) were left out. Download Excel for all of them, '
@@ -2083,8 +2083,19 @@ LABELS_NOTE = ("Headings are in the Books user's language. Pass language=\"en\" 
 LANGUAGE_NOTE = "Headings may be in English if this language is not installed on the Books server."
 
 
-def _notes(doc: dict, report, shaped: dict, lang: str = "") -> list:
+# Books gives every contact without a VAT number the total of all such contacts (demo, 2026-12-30):
+# the report, and the one that counts each contact's own amounts.
+_VAT_NUMBER_REPORTS = {"PL/vat-supplier-purchases": "PL/supplier-statistics",
+                       "SL/vat-customer-sales": "SL/customer-sales-statistics"}
+
+
+def _notes(doc: dict, report, shaped: dict, lang: str = "", sent: Optional[dict] = None) -> list:
     notes = []
+    right = _VAT_NUMBER_REPORTS.get(doc.get("id"))
+    if right and not report.empty and not (sent or {}).get("flags[5]"):      # Credit Notes Only counts right
+        from .comparison_texts import say
+        # Not in chat_notes: an Excel file must carry this warning too.
+        notes.append(say(_order_status_language(report.lang), "cmp.supplier.no_vat_number", right=right))
     if not lang:
         notes.append(LABELS_NOTE)
     elif lang != "ENG":

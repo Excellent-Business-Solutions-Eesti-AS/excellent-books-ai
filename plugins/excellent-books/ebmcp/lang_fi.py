@@ -1995,6 +1995,7 @@ TEXTS: dict[str, str] = {
     "cmp.supplier.unused": "Käyttämättömät ennakkomaksut perusvaluutassa",
     "cmp.topay.advance": "Toimittajalle maksetuista ennakoista on käyttämättä {amount}. Tarkista ne ennen maksua.",
     "cmp.topay.excluded": "Taulukosta puuttuvat hyväksymättömät ostolaskut, palkat ja verot.",
+    "cmp.supplier.no_vat_number": "ALV-numerottoman kontaktin rivillä on kaikkien ALV-numerottomien kontaktien yhteissumma, ei sen omaa summaa, ja loppusumma laskee tämän summan uudelleen jokaisen tällaisen kontaktin kohdalla. Älä käytä näitä rivejä äläkä loppusummaa. Kunkin kontaktin omat summat ovat raportissa {right}.",
     "cmp.supplier.prepayment_unknown": "En saanut selville toimittajille maksettujen ennakoiden avointa saldoa. Saldo voi poiketa nollasta.",
     "cmp.quote.spec.by": "Ryhmittely: none (ei ryhmittelyä, oletus), month (kuukausi), salesperson (myyjä) tai customer (asiakas)",
     "cmp.quote.quotation": "Tarjous",

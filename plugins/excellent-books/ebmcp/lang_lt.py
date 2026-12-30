@@ -2079,6 +2079,7 @@ TEXTS: dict[str, str] = {
     "cmp.supplier.unused": "Nepanaudoti avansai bazine valiuta",
     "cmp.topay.advance": "Šiam tiekėjui sumokėtų avansų likutis yra {amount}. Prieš mokėdami patikrinkite avansus.",
     "cmp.topay.excluded": "Į lentelę neįtrauktos nepatvirtintos pirkimo sąskaitos, atlyginimai ir mokesčiai.",
+    "cmp.supplier.no_vat_number": "Prie kontakto be PVM mokėtojo kodo rodoma visų tokių kontaktų bendra suma, o ne jo paties suma, ir galutinėje sumoje ji įskaičiuota po kartą už kiekvieną tokį kontaktą. Nenaudokite šių eilučių ir galutinės sumos. Kiekvieno kontakto sumos yra ataskaitoje {right}.",
     "cmp.supplier.prepayment_unknown": "Nepavyko nustatyti tiekėjams sumokėtų avansų likučio. Tai nereiškia, kad likutis lygus nuliui.",
     "cmp.quote.spec.by": "Grupuoti pagal: none (negrupuoti, numatytoji parinktis), month (mėnuo), salesperson (pardavėjas) arba customer (pirkėjas)",
     "cmp.quote.quotation": "Pasiūlymas",

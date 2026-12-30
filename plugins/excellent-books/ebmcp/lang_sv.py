@@ -1999,6 +1999,7 @@ TEXTS: dict[str, str] = {
     "cmp.supplier.unused": "Outnyttjade förskott i basvaluta",
     "cmp.topay.advance": "Outnyttjade förskott till leverantören uppgår till {amount}. Kontrollera dem före betalning.",
     "cmp.topay.excluded": "Tabellen omfattar inte ej godkända leverantörsfakturor, löner eller skatter.",
+    "cmp.supplier.no_vat_number": "En kontakt utan momsregistreringsnummer visas med summan för alla kontakter utan momsregistreringsnummer, inte sin egen, och slutsumman räknar beloppet en gång för var och en av dem. Använd inte dessa rader eller slutsumman. Varje kontakts egna belopp finns i {right}.",
     "cmp.supplier.prepayment_unknown": "Jag kunde inte fastställa hur mycket som återstår av förskotten till leverantörer. Det betyder inte att saldot är noll.",
     "cmp.quote.spec.by": "Gruppera efter none (ingen gruppering, standard), month (månad), salesperson (försäljare) eller customer (kund)",
     "cmp.quote.quotation": "Offert",

@@ -1999,6 +1999,7 @@ TEXTS: dict[str, str] = {
     "cmp.supplier.unused": "Ubenyttede forskudd i basisvaluta",
     "cmp.topay.advance": "Ubenyttede forskudd til denne leverandøren utgjør {amount}. Kontroller dem før betaling.",
     "cmp.topay.excluded": "Tabellen utelater leverandørfakturaer som ikke er godkjent, lønn og skatter.",
+    "cmp.supplier.no_vat_number": "En kontakt uten MVA-nummer vises med totalen for alle kontakter uten MVA-nummer, ikke sin egen, og sluttsummen teller dette beløpet én gang for hver av dem. Ikke bruk disse radene eller sluttsummen. Hver kontakts egne beløp finnes i {right}.",
     "cmp.supplier.prepayment_unknown": "Jeg kunne ikke fastslå hvor mye som gjenstår av forskudd til leverandører. Det betyr ikke at saldoen er null.",
     "cmp.quote.spec.by": "Grupper etter none (ingen gruppering, standard), month (måned), salesperson (selger) eller customer (kunde)",
     "cmp.quote.quotation": "Tilbud",

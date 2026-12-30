@@ -4477,6 +4477,9 @@ TEXTS = {
     "cmp.supplier.unused": ("Unused prepayments in base currency", "Kasutamata ettemaksed baasvaluutas"),
     "cmp.topay.advance": ("This supplier has unused prepayments of {amount}. Check them before paying.", "Sellele tarnijale tehtud ettemaksetest on kasutamata {amount}. Kontrolli neid enne tasumist."),
     "cmp.topay.excluded": ("The table excludes unconfirmed purchase invoices, salaries and taxes.", "Tabelis ei ole kinnitamata ostuarveid, palku ega makse."),
+    "cmp.supplier.no_vat_number": (
+        "A contact without a VAT number is shown with the total of all contacts without a VAT number, not its own, and the final total counts that amount once for each of them. Do not use these rows or the final total. Each contact's own amounts are in {right}.",
+        "KMKR numbrita kontakti real on kõigi KMKR numbrita kontaktide summa kokku, mitte tema enda oma, ja lõppsumma loeb selle iga sellise kontakti kohta uuesti. Ära kasuta neid ridu ega lõppsummat. Iga kontakti enda summad on aruandes {right}."),
     "cmp.supplier.prepayment_unknown": (
         "I could not establish the outstanding supplier prepayments. This does not mean the balance is zero.",
         "Ma ei saanud tarnijatele tehtud ettemaksete jääki kindlaks teha. See ei tähenda, et jääk on null."),

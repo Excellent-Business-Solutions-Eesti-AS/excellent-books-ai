@@ -2079,6 +2079,7 @@ TEXTS: dict[str, str] = {
     "cmp.supplier.unused": "Neizlietotie avansi pamatvalūtā",
     "cmp.topay.advance": "Šim piegādātājam ir neizlietoti avansi {amount} apmērā. Pārbaudiet tos pirms maksājuma.",
     "cmp.topay.excluded": "Tabulā nav neapstiprinātu ienākošo rēķinu, algu un nodokļu.",
+    "cmp.supplier.no_vat_number": "Kontaktam bez PVN reģistrācijas numura ir parādīta visu šādu kontaktu kopsumma, nevis tā paša summa, un gala summā tā ir ieskaitīta par katru šādu kontaktu atkārtoti. Neizmantojiet šīs rindas un gala summu. Katra kontakta paša summas ir atskaitē {right}.",
     "cmp.supplier.prepayment_unknown": "Neizdevās noteikt piegādātājiem samaksāto avansu neizmantoto atlikumu. Tas nenozīmē, ka atlikums ir nulle.",
     "cmp.quote.spec.by": "Grupēt pēc: none (bez grupēšanas, pēc noklusējuma), month (mēnesis), salesperson (pārdevējs) vai customer (klients)",
     "cmp.quote.quotation": "Piedāvājums",
