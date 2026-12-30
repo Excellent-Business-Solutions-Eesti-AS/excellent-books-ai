@@ -6,6 +6,33 @@ from . import page_texts
 
 
 TEXTS = {
+    "cmp.buy.needed": ("Needed by", "Vaja hiljemalt"),
+    "cmp.buy.quantity": ("Order quantity", "Tellimiskogus"),
+    "cmp.buy.orders": ("Sales order numbers", "Müügitellimuste numbrid"),
+    "cmp.buy.until": ("Planned delivery up to", "Planeeritud tarne kuni"),
+    "cmp.buy.numbers": (
+        "Enter one or more numbers separated by commas in {field}.",
+        "Sisesta väljale „{field}“ üks või mitu numbrit. Eralda numbrid komaga."),
+    "cmp.buy.variety": ("choose the variety before ordering", "vali enne tellimist teisend"),
+    "cmp.buy.missing": ("no default supplier", "vaikimisi tarnija puudub"),
+    "cmp.buy.places": ("needed in several warehouses: ask for one warehouse to order", "vaja mitmes laos: tellimiseks küsi ühe lao kaupa"),
+    "cmp.buy.unchecked": ("supplier not checked", "tarnija on kontrollimata"),
+    "cmp.buy.all": (
+        "Quantities include all open sales orders for the items shown.",
+        "Kogustes arvestasin näidatud artiklite kõiki avatud müügitellimusi."),
+    "cmp.buy.omitted": (
+        "Goods planned after {day} are left out (orders: {n}). If there is no planned date, I use the order date.",
+        "Pärast kuupäeva {day} planeeritud kaup jäi välja (tellimusi: {n}). Kui tarnekuupäev puudub, kasutan tellimuse kuupäeva."),
+    "cmp.buy.timeout": (
+        "Time ran out while checking suppliers. Supplier and order quantities are unavailable.",
+        "Tarnijate kontrollimiseks ei jätkunud aega. Tarnijad ja tellimiskogused jäid näitamata."),
+    "cmp.buy.cap": (
+        "The supplier is not checked for {n} of the items to buy. Make the ready purchase orders first, then ask again.",
+        "Ostmist vajavatest artiklitest jäi tarnija kontrollimata: {n}. Loo kõigepealt valmis ostutellimused ja küsi siis uuesti."),
+    "cmp.buy.warehouse": ("Choose one warehouse to prepare purchase orders.", "Ostutellimuste koostamiseks vali üks ladu."),
+    "cmp.buy.partial": (
+        "To prepare purchase orders, show the full table without filters or groups, or ask for one supplier.",
+        "Ostutellimuste koostamiseks kuva kogu tabel ilma filtrite ja rühmadeta või küsi ühte tarnijat."),
     "cmp.year_close.name": ("Year closing entry", "Aasta lõpetamise kanne"),
     "cmp.year_close.comment": ("Closing entry of the year {year}", "Aasta {year} lõpetamise kanne"),
     "cmp.year_close.question": ("Is the closing entry for the year done?", "Kas aasta lõpetamise kanne on tehtud?"),
@@ -2788,6 +2815,15 @@ TEXTS = {
     "cmp.ein.records.one": ("{count} record", "{count} kirje"),
     "cmp.ein.records.few": ("{count} records", "{count} kirjet"),
     "cmp.ein.records.many": ("{count} records", "{count} kirjet"),
+    "cmp.status.item_name": ("Item name", "Artikli nimetus"),
+    "cmp.status.deliveries": ("Deliveries", "Lähetused"),
+    "cmp.status.invoices": ("Invoices", "Arved"),
+    "cmp.status.omitted": (
+        "This table omits returned goods, prepayments, gross profit, productions, activities and approval steps. See the report in Books for these details.",
+        "Tabelist jäävad välja tagastatud kaubad, ettemaksud, müügikate, tootmised, tegevused ja kinnitamise etapid. Neid näed Booksi aruandes."),
+    "cmp.status.several": (
+        "Deliveries and invoices are left out, because Books does not print all of them when several orders run together. Ask for one order to see them.",
+        "Lähetused ja arved on välja jäetud, sest mitme tellimuse korraga küsimisel ei trüki Books neid kõiki. Küsi ühte tellimust, siis on need näha."),
     "cmp.order.title": ("Sales order status", "Müügitellimuse seis"),
     "cmp.order.question": ("Where is an order stuck? Which orders are late? What stage are open orders at?",
                            "Kus on tellimus kinni? Millised tellimused on hiljaks jäänud? Mis seisus on müügitellimused?"),
@@ -3297,6 +3333,8 @@ TEXTS = {
     "cmp.goods.choose": ("Choose {field} from {choices}.", "Välja „{field}“ valikud on {choices}."),
     "cmp.goods.unknown": ("Item not found. Use find_records in INVc to find the code by name.",
                           "Artiklit ei leitud. Otsi kood nime järgi registrist INVc tööriistaga find_records."),
+    "cmp.goods.one_history": ("For stock history, ask for one item.", "Laoliikumiste vaatamiseks küsi ühe artikli ajalugu."),
+    "cmp.goods.all_warehouses": ("The item table covers all warehouses.", "Artiklite tabel hõlmab kõiki ladusid."),
     "cmp.goods.stock": ("In stock", "Laos"),
     "cmp.goods.deliveries": ("On unconfirmed deliveries", "Kinnitamata lähetustel"),
     "cmp.goods.reserved": ("Reserved", "Reserveeritud"),

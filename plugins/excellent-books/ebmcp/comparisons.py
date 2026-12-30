@@ -15,7 +15,7 @@ from . import serial_numbers
 from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today, incoming_einvoices, invoice_change,
                late_entries, month_overview, order_status, quotations, stock_answers, stock_ledger, stock_settings, stock_twice,
                unconfirmed_payments)
-from . import goods_way, money_ahead, order_counters, stock_lasts, stocktaking
+from . import buy_for_orders, goods_way, money_ahead, order_counters, stock_lasts, stocktaking
 from . import orders_to_invoice
 from . import payment_habits
 from . import payment_reminders
@@ -134,7 +134,8 @@ ENTRIES = {
                          r"been invoiced\b|(why|can't|cannot|won't)\b.*\b(invoice|deliver)|miks\b.*\b(arve|lähetus)|past (their |the )?planned delivery date|"
                          r"kinni\b|seis|hilj|hiline|kus\b|etap|lähetatud|tarnimata|lähetamata|arve tehtud|lähetuse kuupäeva ületanud))",
                          {k: {"type": "boolean" if k == "late" else "string",
-                              "label": " / ".join(say(lang, "cmp.order.spec." + k) for lang in ("en", "et"))}
+                              "label": " / ".join(say(lang, "cmp.order.spec." + k) for lang in ("en", "et"))
+                              + (' · several orders: SO/order-status, f1="484:486"' if k == "order" else "")}
                           for k in ("order", "customer", "late")}),
     ITEM_STOCK: stock_answers.entry(_entry, ITEM_STOCK, item=True),
     UNCONFIRMED_STOCK: stock_answers.entry(_entry, UNCONFIRMED_STOCK, item=False),
@@ -197,6 +198,8 @@ ENTRIES = {
                    r"^(?=.*(\borders\b|\bsales order|tellimus))(?!(?!.*(\bsales order|müügitellimus)).*(\bpurchase order|ostutellimus))"
                    r".*(\bshort(ages?)?\b|\b(cannot|can't) (be )?(deliver|fulfil)|\bnot (deliverable|fulfil)|\bundeliverable|"
                    r"\b(purchase|stock) requirement|\bwhat (to|must we|should we|do we need to) (buy|purchase)|"
+                   r"\bpurchase orders? (?:must|should|do) (?:i|we) (?:need to )?(?:make|create|place) for (?:our |the )?(?:open )?sales orders?\b|"
+                   r"\bmüügitellimus\w*[^.?]*\bostutellimus\w* katmata\b|"
                    r"\borders? (against|vs|versus) stock|\b(insufficient|not enough|without enough) stock\b|(?=.*\bsales orders?\b)(?=.*\bpurchase orders?\b).*\bstock\b|"
                    r"\b(enough|sufficient|have (we |the |any )*|availab\w+|cover\w*)\b[^.?]*\bstock\b|"
                    r"\bstock\b[^.?]*\b(enough|sufficient|availab\w+|need(ed|s)?|required|cover\w*|to (buy|purchase))\b|"
@@ -207,7 +210,7 @@ ENTRIES = {
                     "per_warehouse": {"type": "boolean", "label": "By warehouse (default no) / "
                                       "Ladude kaupa (vaikimisi ei)"},
                     "warehouse": {"type": "string", "label": "One warehouse code (implies per_warehouse) / "
-                                  "Ühe lao kood (lülitab sisse valiku per_warehouse)"}}),
+                                  "Ühe lao kood (lülitab sisse valiku per_warehouse)"}, **buy_for_orders.SPEC}),
     PRICES: _entry(PRICES, "modIN", "Price list prices below cost", "Hinnakirja hinnad alla omahinna",
                    "Which price list prices are below the item's cost price?",
                    "Millised hinnakirja hinnad jäävad alla artikli omahinna?",
@@ -433,8 +436,8 @@ _CURRENCY = {"amount": "Sum4", "base": "BaseSum4", "converts": ["Sum1", "Sum3", 
 _SOURCES = {
     STOCK: {"INVc": "Code Name Unittext Terminated", "IVVc": _INVOICES + " InvType",
             "ItemStatusVc": _STATUS},
-    ORDERS: {"INVc": "Code Name ItemType", "ORVc": "SerNr OrdDate Closed OKFlag OSFlag CustCode Reserved PlanShip PlanShipDate",
-             "POVc": "SerNr Closed OKFlag OSFlag", "ItemStatusVc": _STATUS},
+    ORDERS: {"INVc": "Code Name ItemType Terminated", "ORVc": "SerNr OrdDate Closed OKFlag OSFlag CustCode Reserved PlanShip PlanShipDate",
+             "POVc": "SerNr Closed OKFlag OSFlag PlanShip PlanShipDate", "ItemStatusVc": _STATUS},
     PRICES: {"PLDefVc": "Code InclVAT CurncyCode StartDate EndDate", "INVc": "Code Name InPrice",
              "PLVc": "ArtCode PLCode ExVatPrice CustCode"},
     CUSTOMERS: {"CUVc": "Code Name CUType Closed DateCreated", "IVVc": _INVOICES + " CustCode",
@@ -517,6 +520,8 @@ def _sources(rid, spec):
                 header += " Location"
             if reg == "ORVc":
                 lines += " Shipd1 PlanShipRow PlanShipRowDate Location"
+            else:
+                lines += " Shipd1 PlanShipRow" + (" OrdNr" if "until" in spec else "")
         elif reg == "IVVc" and rid == STOCK:
             lines = "ArtCode Quant"
         yield reg, header.split(), lines.split()
@@ -583,6 +588,7 @@ def check_spec(doc, spec, language="en"):
     if doc["id"] == MONTH:
         month_overview.periods(spec, date.today(), language)
     if doc["id"] == ORDERS:
+        buy_for_orders.check_spec(spec, language)
         split = str(spec.get("per_warehouse", False)).strip().lower()
         if split not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
             raise reports.SpecError(say(language, "cmp.spec.per_warehouse"))
@@ -989,6 +995,8 @@ def _headings(rid, language, *, split=False, monthly=True, previous=False, month
             keys.insert(2, "warehouse")
             keys.insert(-2, "free")
     headings = [say(language, "cmp.column." + key) for key in keys]
+    if rid == ORDERS:
+        headings.extend(buy_for_orders.headings(language))
     if not monthly and rid != GROSS_PROFIT:
         headings[2:2] = months
     return headings
@@ -1045,6 +1053,8 @@ def excel_spec(rid, field, value, language):
         return say(language, "cmp.year.date"), value
     if rid == LEDGER:
         return ledger_check.excel_spec(field, value, language)
+    if rid == ORDERS and field in buy_for_orders.LABELS:
+        return say(language, buy_for_orders.LABELS[field]), value
     label = {"flags[1]": "activities"}.get(field, field)
     if field == "f1":
         label = {ORDERS: "item_code", PRICES: "price_list"}.get(rid, field)
@@ -1114,6 +1124,21 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
     reader = _Reader(session, records._now(), seconds=SECONDS)
     token = erp.desktop_read_remaining.set(reader.remaining)
     try:
+        if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+            answer = stock_answers.run(reader, rid, spec, language, hr_gate, select, where, sums, group_by,
+                                       max_rows, full_table)
+            if rid != ITEM_STOCK or answer.get("error") != "no_such_item" or "," not in spec["item"]:
+                return answer
+            # Only a confirmed miss can turn the code into a list. Keep the same read deadline.
+            codes = item_overview._asked(spec["item"].split(","))
+            if len(codes) < 2:
+                return answer
+            if spec.get("history") == "yes":
+                return dict(error="bad_spec", why=say(language, "cmp.goods.one_history"))
+            rid, spec = item_overview.ID, {"item": codes}
+            if stopped := refusal(ENTRIES[rid], spec, hr_gate):
+                return stopped
+            select, where, sums, group_by = resolve_columns(rid, spec, language, select, where, sums, group_by)
         if rid in _CLOSE or rid in _QUOTATIONS:
             if rid in _QUOTATIONS:
                 header = _headings(rid, language, split=spec)
@@ -1246,9 +1271,6 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 if ready := payment_reminders.ready(letters, {row[header[0]] for row in rows if shows(row)}, spec, reader.receipts_read):
                     answer["reminders"] = ready
             return reports.table_answer(answer, max_rows, full_table=full_table, language=language)
-        if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
-            return stock_answers.run(reader, rid, spec, language, hr_gate, select, where, sums, group_by,
-                                     max_rows, full_table)
         if rid == MONTH:
             return month_overview.run(reader, spec, select, where, sums, group_by, max_rows, language,
                                       hr_gate, full_table=full_table)
@@ -1351,7 +1373,7 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             headings, rows, notes = order_status.run(reader, data[reg], spec, language, hr_gate, date.today())
             code_fields = (headings[0],)
         elif rid == ORDERS:
-            headings, rows, notes = _orders(data, code, language, spec.get("warehouse", "").strip(),
+            headings, rows, notes = _orders(data, reader, spec, language,
                                             partial(year_check._read, reader, spec={}, language=language, hr_gate=hr_gate))
             if _per_warehouse(spec):
                 code_fields = (headings[0], headings[2])
@@ -1397,13 +1419,17 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
         if rows and not shaped["row_count_total"]:
             notes.insert(int("cutoff" in data) + (rid == PURCHASES),
                          say(language, "cmp.no_rows"))
-        if rid not in _WAITING and reader.remaining() <= 0:
+        if rid not in _WAITING and reader.remaining() <= 0 and not getattr(reader, "supplier_timeout", False):
             return _incomplete(reg, len(data.get(reg, [])), None, language, slow=True, pages=reader.pages,
                                advice=_in_time(rid, spec, language))
         shaped.update(id=rid, spec=spec, title=say(language, _TITLES[rid]),
                       header=headings, notes=notes, empty=not shaped["row_count_total"])
         answer = reports.table_answer(shaped, max_rows, full_table=full_table, language=language,
                                       group_amounts=group_amounts)
+        if rid == ORDERS and not full_table and (orders := getattr(reader, "purchase_orders", None)):
+            if orders["calls"] and (where or group_by or answer["truncated"]):
+                orders = dict(calls=[], why=say(language, "cmp.buy.partial"))
+            answer["next"] = orders
         if profit and report_offered:
             if note := _fifo_note(report_offered, session, spec, language):
                 notes.append(note)
@@ -1868,13 +1894,23 @@ def _purchase_notes(language, base, monthly, omitted, left_out, *, require_rate=
     return notes
 
 
-def _waiting_orders(read, orders, cards, stock):
+def _waiting_orders(read, orders, cards, stock, short):
     """{(item, warehouse): the orders that wait for it, in their turn}, by the sharing of deliver_today: the same orders
     wait in every answer. What this answer has read already is not read again."""
     orders = [rows for rows in orders if rows[0].get("Closed") != "1"]
     have = {"read_orders": [rows for rows in orders if rows[0].get("OSFlag") == "1"] or orders}
     have |= {name: rows for name, rows in (("items", cards), ("stock", stock)) if rows is not None}
-    found = deliver_today.shared(lambda name, *args, **more: have[name] if name in have else read(name, *args, **more), date.today())
+    wanted = {code.upper() for code in short}
+
+    def read_for_turn(name, *args, **more):
+        if name in have:
+            return have[name]
+        if name != "stock":
+            return read(name, *args, **more)
+        # All rows set the turn of an order. The stock is needed only for the goods that are short.
+        return read(name, *args, **more | dict(codes={c for c in more["codes"] if c.upper() in wanted}))
+
+    found = deliver_today.shared(read_for_turn, date.today())
     if not found or not found["orders"]:
         return {}
     varied = defaultdict(set)           # that sharing gives a variety no stock: its order waits
@@ -1886,18 +1922,34 @@ def _waiting_orders(read, orders, cards, stock):
     # An order of a customer on hold or closed gets nothing before the others: it comes last.
     for o in sorted(found["orders"], key=lambda o: bool(o["stop"])):
         for key in {r["key"] for r in o["goods"] if r["got"] < r["left"]} | varied[o["n"]]:
-            waiting[key][int(o["n"])] = waiting[key[0]][int(o["n"])] = None
+            if key[0] in wanted:
+                waiting[key][int(o["n"])] = waiting[key[0]][int(o["n"])] = None
     return waiting
 
 
-def _orders(data, code, language, warehouse, read_register):
+def _orders(data, reader, spec, language, read_register):
+    code, warehouse = _code(spec), spec.get("warehouse", "").strip()
+    buying = buy_for_orders.Buying(spec, language, date.today(), code)
     split = "MainStockBlock" in data
     headings = _headings(ORDERS, language, split=split)
     main = next((r["MainStock"] for r in data.get("MainStockBlock", []) if r.get("MainStock")), "")
+
+    def place(line):
+        return line.get("Location", main) if split else ""
+
+    data["ORVc"] = list(buying.orders(data["ORVc"], place))
     fallback = Counter()
     none = say(language, "cmp.none")
     items = _index(data["INVc"])
-    available = _quantities(data, split)
+    # Books can keep a code in capitals on documents and in the stock when the card has small letters.
+    spelled = {c.upper(): c for c in items}
+
+    def card(written):
+        return written if written in items else spelled.get(written.upper(), written)
+
+    available = Counter()
+    for key, quantity in _quantities(data, split).items():
+        available[(card(key[0]), key[1]) if split else card(key)] += quantity
     demand = defaultdict(Counter)
     unconfirmed, incoming, planned = Counter(), Counter(), Counter()
     excluded, orders = set(), set()
@@ -1907,19 +1959,23 @@ def _orders(data, code, language, warehouse, read_register):
             if order[0].get("Closed") == "1":
                 continue
             for line in order:
-                item = line.get("ArtCode")
-                if not item or (code and item != code):
+                item = card(line.get("ArtCode") or "")
+                if not item or (code and item != card(code)):
                     continue
                 qty = Decimal(line.get("Quant", 0)) - Decimal(line.get("Shipd2", 0))
                 if qty <= 0:
                     continue
+                if reg == "POVc" and not (qty := buying.bought(line, item, qty, place(line))):
+                    continue
                 if line.get("VARList"):
                     varieties = True
+                    buying.varied.add(item)
                 location = line.get("Location", main)
                 key = (item, location) if split else item
                 if split and reg == "POVc" and not line.get("Location"):
                     fallback[reg] += 1
                 if reg == "POVc":
+                    buying.incoming(key, line)
                     incoming[key] += qty
                     if line.get("OKFlag") != "1":
                         planned[key] += qty
@@ -1932,6 +1988,7 @@ def _orders(data, code, language, warehouse, read_register):
                 if split and not line.get("Location"):
                     fallback[reg] += 1
                 demand[key][int(number)] += qty
+                buying.places[item].add(line.get("Location", ""))
                 if line.get("OKFlag") != "1":
                     unconfirmed[key] += qty
     free = Counter()
@@ -1940,23 +1997,25 @@ def _orders(data, code, language, warehouse, read_register):
         for key, stock in available.items():
             own = demand[key].total() if key in demand else 0
             free[key[0]] += max(0, stock - own)
-    waiting, unread, reservations = {}, [], []
+    waiting, unread, once = {}, [], {}
 
     def read(name, register, fields, period=None, lines="", filters={}, codes=None):
-        if register == "StockReservVc" and reservations:        # who waits has read them already
-            return reservations[0]
+        if register in once:            # who waits has read it already
+            return once[register]
         found = read_register(register, fields, period=period, lines=lines, filters=filters, codes=codes)
         if found is None:
             unread.append(say(language, ("cmp.deliver." if name.startswith("read_") else "cmp.confirm.check_") + name))
-        if register == "StockReservVc":
-            reservations.append(found)
+        if register in ("StockReservVc", "MainStockBlock"):
+            once[register] = found
         return found
 
     # Who waits is asked only when several orders want goods that are short.
-    if any(len(amounts) > 1 and amounts.total() > (0 if split and not key[1] else available[key]) for key, amounts in demand.items()):
+    shortages = {key for key, amounts in demand.items() if amounts.total() > (0 if split and not key[1] else available[key])}
+    if any(len(demand[key]) > 1 for key in shortages):
         # With one item asked, only its card was read. A turn can depend on the other rows of an order.
-        waiting = _waiting_orders(read, data["ORVc"], None if code else data["INVc"], data["ItemStatusVc"] if split else None)
-    rows = []
+        short_codes = {key[0] for key in shortages} if split else shortages
+        waiting = _waiting_orders(read, data["ORVc"], None if code else data["INVc"], data["ItemStatusVc"] if split else None,
+                                  short_codes)
     covered = 0
     for key, amounts in demand.items():
         item, location = key if split else (key, None)
@@ -1975,16 +2034,17 @@ def _orders(data, code, language, warehouse, read_register):
         numbers = ", ".join(missed[:SHOWN])
         if len(missed) > SHOWN:
             numbers = plural(language, "cmp.orders.more", len(missed) - SHOWN, numbers=numbers)
+        need = max(0, short - incoming[key])
         cells = [item, items[item].get("Name", ""), float(total), float(unconfirmed[key]),
                  float(stock), float(short), float(incoming[key]), float(planned[key]),
-                 float(max(0, short - incoming[key])), numbers]
+                 float(need), numbers]
         if split:
             cells.insert(2, location or none)
             cells.insert(-2, float(free[item] - max(0, available[key] - total)))
-        rows.append(dict(zip(headings, cells)))
+        buying.add(dict(zip(headings, cells)), key, item, location, missed, need, planned[key])
     checked = (len({item for item, _ in demand}) if split else len(demand)) + len(excluded)
     notes = [plural(language, "cmp.orders.checked", checked, orders=plural(language, "cmp.orders.open", len(orders)))]
-    if not rows:
+    if not any(not warehouse or (key[1] or none) == warehouse for key in shortages):
         if warehouse:
             key = "cmp.orders.covered_both" if code else "cmp.orders.covered_warehouse"
         else:
@@ -2004,6 +2064,8 @@ def _orders(data, code, language, warehouse, read_register):
         notes.append(say(language, "cmp.orders.move") + " " + say(language, "cmp.orders.no_sum"))
     if varieties:
         notes.append(say(language, "cmp.orders.varieties"))
+    main_stock = once.get("MainStockBlock")
+    rows = buying.finish(reader, read_register, items, notes, unread, split, warehouse, main_stock)
     return headings, rows, notes
 
 

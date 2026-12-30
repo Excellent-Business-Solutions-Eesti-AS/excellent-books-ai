@@ -102,12 +102,12 @@ def runs_out(free, sold, over, arrivals, until):
     return None
 
 
-def to_order(need, normal, least, multiples):
+def to_order(need, normal, least, multiples, whole=True):
     """The quantity to order, as Books makes a purchase order: at least the normal quantity, in multiples of it only when the
-    company chose that, and at least the minimum."""
+    company chose that, and at least the minimum. An estimate is rounded up to whole pieces, an exact need is not."""
     if need <= 0:
         return 0
-    quantity = max(math.ceil(need), normal)
+    quantity = max(math.ceil(need) if whole else need, normal)
     if multiples and normal > 0:
         quantity = math.ceil(quantity / normal) * normal
     return max(quantity, least)
@@ -317,18 +317,19 @@ def run(reader, spec, language, hr_gate, today, history=None):
 
 def _calls(ready, warehouse, language):
     """One plan_record_change call with an order for each supplier, the one with the most items first. The person approves
-    them together. Quantities on unconfirmed purchase orders are taken off already."""
+    them together. A key is the supplier, or the supplier and the warehouse the goods come to. Quantities on unconfirmed purchase orders are taken off already."""
     from .changes import MAX_ROWS
 
     if not ready:
         return None
     found = sorted(ready.items(), key=lambda pair: (-len(pair[1]), pair[0]))
-    orders = [dict(fields={"VECode": code} | ({"Location": warehouse} if warehouse else {}), rows=rows[at:at + MAX_ROWS])
-              for code, rows in found for at in range(0, len(rows), MAX_ROWS)]
+    found = [(*(key if isinstance(key, tuple) else (key, warehouse)), rows) for key, rows in found]
+    orders = [dict(fields={"VECode": code} | ({"Location": place} if place else {}), rows=rows[at:at + MAX_ROWS])
+              for code, place, rows in found for at in range(0, len(rows), MAX_ROWS)]
     fit = next((n for n in range(1, _ORDERS) if sum(len(o["rows"]) for o in orders[:n + 1]) > _ORDER_ROWS), _ORDERS)
     first = orders[:fit]
     why = ("One plan_record_change call: " + (
-        "a purchase order for each supplier, unconfirmed. Make it only when the person wants the orders. One approval covers all of them. "
+        "a purchase order for each supplier" + (" and warehouse" if len({place for _, place, _ in found}) > 1 else "") + ", unconfirmed. Make it only when the person wants the orders. One approval covers all of them. "
         "For fewer orders leave out records." if len(first) > 1 else
         "a purchase order, unconfirmed. Make it only when the person wants the order.")
         + " Quantities on unconfirmed purchase orders are taken off already.")
@@ -418,24 +419,31 @@ def _choose(choices, found, warehouse):
             choices.setdefault(r.get("ItemCode", "").upper(), r)
 
 
-def _suppliers(read, choices, listed, warehouse, unread):
-    """Most companies have few purchase items: one read. In a big register only the first rows of the list get theirs: True."""
+def _supplier_rows(read, listed, unread):
+    """The default purchase items and the codes that were looked up. Most companies have few purchase items: one read. In a
+    big register the first items get theirs one by one, but not a code that cannot be written in a range."""
     from . import comparisons as cmp
 
-    fields = "ItemCode VECode " + _PURCHASE_ITEM
-    before, cut = len(unread), False
+    fields, before = "ItemCode VECode " + _PURCHASE_ITEM, len(unread)
     single = len(listed) == 1 and not cmp._ODD_CODE.search(listed[0])       # one item: straight to its own rows
     found = None if single else read("purchase_items", "PIVc", fields, filters=_DEFAULT, record_cap=records.READ_CAP)
-    if found is None:
-        del unread[before:]         # too many for one read, or it failed: then the next read fails too and is named
-        found, cut = [], len(listed) > _CHECKED
-        for code in listed[:_CHECKED]:
-            rows = [] if cmp._ODD_CODE.search(code) else read("purchase_items", "PIVc", fields, f"{code}:{code}", filters=_DEFAULT)
-            if rows is None:
-                break
-            found += rows
+    if found is not None:
+        return found, set(listed)
+    del unread[before:]             # too many for one read, or it failed: then the next read fails too and is named
+    found, checked = [], [code for code in listed[:_CHECKED] if not cmp._ODD_CODE.search(code)]
+    for code in checked:
+        rows = read("purchase_items", "PIVc", fields, f"{code}:{code}", filters=_DEFAULT)
+        if rows is None:
+            break
+        found += rows
+    return found, set(checked)
+
+
+def _suppliers(read, choices, listed, warehouse, unread):
+    """True: only the first rows of the list get their supplier."""
+    found, checked = _supplier_rows(read, listed, unread)
     _choose(choices, found, warehouse)
-    return cut
+    return len(listed) > _CHECKED and len(checked) < len(listed)
 
 
 def _arriving(text, language, parts, shown):

@@ -79,7 +79,6 @@ _TOOL_TITLES = {
 }
 
 _INSTRUCTIONS = """This connector works with data from Excellent Books. @@TOOLS@@
-
 RULES:
 - @@CREDENTIALS@@
 - @@WRITES@@
@@ -98,28 +97,24 @@ RULES:
 
 find_report first for: what needs me today; month results; why profit changed; object result; money ahead; what to pay; late payers, reminders; sales/purchases/gross profit by month; ledger/stock/assets vs account; year change, closing entry;
 month close, VAT check, late entries; postings: account, text, amount; e-invoices to enter; confirm purchase invoices; confirm goods receipts; prices: below cost, rises, new;
-orders: status, to invoice, deliver; incoming goods; item prices; item table; customer table; supplier table; stock: free, unsold,
-to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; stocktaking; can't confirm/change;
+orders: status, to invoice, deliver; incoming goods; what to buy for open sales orders=MCP/open-orders-against-stock;
+item prices; item table; customer table; supplier table; stock: free, unsold, to buy, runs out, drafts, left twice, settings; serials, expiry; quotations; stocktaking; can't confirm/change;
 contracts to invoice; card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
 Unknown field? describe_register.
 One call at a time to Books.
-- find_report(question): English keywords if non-English; never guess a report id. Use `run`.
-- run_report(id,spec): `language`, periods. Headings for where/sum/group_by.
-@@HOSTED_REPORTS@@- find_records(register, sort, range): balances, record details. where={key:[up to 100]}. Receivables ARVc, payables APVc. RVal is OUTSTANDING, never turnover. Price lists PLDefVc max_rows=200.
-- show_documents(register,numbers): 1-3, TRVc by printed no. (ARVE.286). links=true.
-  download="pdf" or attachment name. Relay `printed`.
-Excel: download="excel" in run_report/find_records; give link/path.
+find_report(question): non-English? English keywords. Use `run`, never guess a report id.
+run_report(id,spec): `language`, periods. where/sum/group_by: headings.
+@@HOSTED_REPORTS@@find_records(register, sort, range): balances, record details. where={key:[≤100]}. ARVc/APVc receivables/payables. RVal=OUTSTANDING, never turnover. Price lists PLDefVc max_rows=200.
+show_documents(register,numbers): 1-3, TRVc printed no. links=true. download="pdf"|attachment name. Relay `printed`.
+run_report/find_records download="excel": give link/path.
 """
 
 # The Claude guide names Anthropic and Claude Desktop: the plugin points to none (its own skill
 # carries the rules; Astra review of slice 2, MUST 7).
 _GUIDE_LINE = """ User guide:
   guide://excellent-books-mcp, https://booksmcp.excellent.ee/guide."""
-_HOSTED_REPORTS_LINE = (
-    "- not_runnable report (MyStandard sign-in): "
-    "say why, use find_records.\n"
-)
+_HOSTED_REPORTS_LINE = "not_runnable (MyStandard): say why, use find_records.\n"
 
 # The CREDENTIALS rule, per package (Task 51; spec 2026-11-16 section 6.1 row 10): a plugin
 # user has no settings file, terminal or install guide, and a hosted user signs in on our page.
@@ -1653,7 +1648,7 @@ async def find_report(question: Annotated[str, Field(description=(
     overview); how a month went for the owner; why the profit is bigger or smaller than before; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
     remind about unpaid invoices today (`reminders` holds the data for the texts); sales, purchases or gross profit by month, customer or item; whether a month can be closed and what is still open in it; why the sales or purchase ledger does not
     match its account, or the stock value the stock account; whether Books is ready for the new year; whether the closing entry for the year is done; stock not sold; orders short of stock
-    or what to buy; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
+    or what to buy for open sales orders by supplier; which items run out soon and how much to order, with the purchase orders ready to plan; whether the ordered quantities in Books and its
     Deficiency List are right; item prices (one item's purchase prices by supplier, base price and sales prices by price list and contact);
     prices below cost; which purchase prices went up and what it costs, and the new sales prices, ready to plan; customers
     not invoiced; which delivered orders are not invoiced, with the invoices ready to plan; a table of up to 25 customers with sales, open invoices and orders;
@@ -2107,6 +2102,11 @@ async def _table_read(read, download, columns, filters, *, register=None, doc=No
         if "error" in result:
             return result
         # Build and deliver in the worker, while the caller still owns this session.
+        if (doc or {}).get("id") == comparisons.ITEM_STOCK and result.get("id") == comparisons.item_overview.ID:
+            overview = comparisons.ENTRIES[result["id"]]
+            selected, where, _, by = comparisons.resolve_columns(
+                result["id"], result["spec"], language, columns, filters["Where"], None, filters["Group by"])
+            return _excel_download(live, result, selected, {"Where": where, "Group by": by}, overview, language)
         return _excel_download(live, result, columns, filters, doc, language)
 
     # Session selection can still add a company label or return a refusal outside work().
@@ -2156,7 +2156,8 @@ def _read_report_periods(read, doc, language, specs, note, group_by, sums, max_r
 
 @_desktop_read
 async def run_report(id: Annotated[str, Field(description=(
-                         "Report id from find_report, such as NL/trial-balance. Never guess it."))],
+                         "Report id from find_report, such as NL/trial-balance. Never guess it. "
+                         "For what to buy for open sales orders use MCP/open-orders-against-stock."))],
                      spec: Annotated[Optional[dict], Field(description=(
                          "The report's filter fields, such as a period. Fill them yourself from "
                          "find_report's run card or the report's listed fields; never ask the "
@@ -2243,8 +2244,13 @@ async def run_report(id: Annotated[str, Field(description=(
 
     if id in comparisons.ENTRIES:
         def read_answer(live, **table):
-            return _with_line(live, id, spec, download, comparisons.run(doc, live, spec, select, where, sum, group_by, max_rows, language, _hr_gate,
-                                                                        report_offered=_report_offered, **table))
+            result = comparisons.run(doc, live, spec, select, where, sum, group_by, max_rows, language, _hr_gate,
+                                     report_offered=_report_offered, **table)
+            if id == comparisons.ITEM_STOCK and result.get("id") == comparisons.item_overview.ID:
+                if spec.get("warehouse"):
+                    result["notes"].insert(0, comparisons.say(language, "cmp.goods.all_warehouses"))
+                return _with_line(live, result["id"], result["spec"], download, result)
+            return _with_line(live, id, spec, download, result)
 
         result = await _table_read(
             read_answer, download, select, {"Where": where, "Group by": group_by}, doc=doc, report_language=language,
@@ -2464,7 +2470,8 @@ async def find_records(register: Annotated[str, Field(description=(
         result = records.find(live, register, sort, range, columns, match, where, sum, max_rows, None, None,
                               group_by or None, **added, **table)
         if not download and "error" not in result and (
-                ready := ready_lines.after_records(live, register, sort, range, match, where, group_by, sum, monotonic(), result.get("reads", 1))):
+                ready := ready_lines.after_records(live, register, sort, range, match, where, group_by, sum, monotonic(),
+                                                  result.get("reads", 1), rows=bool(result.get("rows")))):
             result["ready_answer"] = ready
         return result
 

@@ -88,7 +88,7 @@ class Report:
     footer: list
     width: int
     sections: list = field(default_factory=list)   # one section path per data row ("" when none)
-    layout: str = "flat"                            # flat | sectioned | multiline | blocks | ledger | statement | empty
+    layout: str = "flat"                            # flat | sectioned | multiline | blocks | ledger | statement | order_status | empty
     empty: bool = False
     raw_row_count: int = 0
     block_footers: list = field(default_factory=list)
@@ -120,7 +120,10 @@ class Report:
             cells = list(row) + [""] * (len(keys) - len(row))
             rec = {}
             for at, (key, cell) in enumerate(zip(keys, cells)):
-                if self.layout in ("statement", "prepayments") and at < 2:
+                if self.layout == "order_status":
+                    # Only quantities are numbers. Even a list of document numbers can look like a decimal.
+                    value = to_number(cell) if 7 <= at < 14 and (numeric is None or key in numeric) else None
+                elif self.layout in ("statement", "prepayments") and at < 2:
                     value = None
                 elif (self.block_footers or self.layout == "ledger") and key in _BLOCK_COLUMNS:
                     value = None
@@ -163,7 +166,8 @@ def decode_checked(source) -> str:
     return text
 
 
-def parse_report(source, *, ledger: bool = False, statement: bool = False, keep_cells: bool = False) -> Report:
+def parse_report(source, *, ledger: bool = False, statement: bool = False,
+                 order_status: bool = False, keep_cells: bool = False) -> Report:
     text = decode_checked(source)
 
     lang_match = re.search(r"<lang>(.*?)</lang>", text, flags=re.S)
@@ -178,9 +182,12 @@ def parse_report(source, *, ledger: bool = False, statement: bool = False, keep_
     blocks = _parse_blocks(trs, raw_rows, lang)
     if blocks is not None:
         return blocks
-    if ledger or statement:
+    if ledger or statement or order_status:
         printed = [(_percent_widths(tr), row, tr) for tr, row in zip(trs, raw_rows) if any(row)]
-        reader = _parse_statement if statement else _parse_ledger
+        if order_status:
+            reader = _parse_order_status
+        else:
+            reader = _parse_statement if statement else _parse_ledger
         parsed = reader(printed, raw_rows, lang)
         if parsed is not None:
             return parsed
@@ -357,6 +364,78 @@ def _parse_blocks(trs: list, raw_rows: list, lang: str) -> Optional[Report]:
 
 
 _DATE_CELL = re.compile(r"\d{1,4}([./-])\d{1,2}\1\d{1,4}")
+
+
+def _parse_order_status(printed: list, raw_rows: list, lang: str) -> Optional[Report]:
+    """One row for each item row of an order. The document numbers come only with a single order: in a run of
+    several, Books leaves out documents of the later ones (336:341 lost the invoice of 337, 2026-12-29)."""
+    from .comparison_texts import say
+    from .reports import _order_status_language
+
+    starts = [i for i, (w, _, _) in enumerate(printed) if w == (18, 19, 31, 1, 31)]
+    if not starts or any(w != (50, 50) or len(row) != 2 for w, row, _ in printed[:starts[0]]):
+        return None
+    meta = [r for _, r, _ in printed[:starts[0]]]
+    labels = printed[starts[0]][1]
+    single = len(starts) == 1
+    order_row = (18, 19, 15, 24, 0, 24)
+    quantities = delivery_title = invoice_title = None
+    data = []
+    for start, end in zip(starts, starts[1:] + [len(printed)]):
+        if end - start < 2 or len(printed[start][1]) != 5:
+            return None
+        widths, order, _ = printed[start + 1]
+        if widths != order_row or len(order) != 6 or not order[0] or order[5]:
+            return None
+        items, deliveries, invoices = [], [], []
+        section, title = "address", None
+        for w, row, _ in printed[start + 2:end]:
+            if w == (47, 19, 9, 8, 8, 9) and section == "address":
+                quantities, section = row, "items"
+            elif w == (2, 16, 14, 14, 12, 8, 9, 8, 8, 9):
+                # The labels end where the quantities end: 47, 66, 75, 83, 91 and 100 %. The cell that ends at
+                # 58 % is the reserved quantity. Books prints it without a label: it showed 1 when one item of
+                # order 486 was reserved. It is negative when more was picked than ordered (order 461).
+                if section != "items" or len(row) != len(w) or row[0]:
+                    return None
+                items.append(row[1:])
+            elif w == order_row or (section in ("address", "items")
+                                    and sum(to_number(c) is not None for c in row) > 1):
+                return None             # the items in a layout that is not known
+            elif w == (100,):
+                # The title of the next part, or the comment of an invoice: more invoices can follow a comment.
+                title = row[0]
+                section = section if section == "invoices" else "other"
+                continue
+            elif single and w == (12, 15, 14, 21, 10, 10, 9, 9):
+                delivery_title, section = title, "deliveries"
+            elif single and w[:3] == (12, 13, 37):
+                invoice_title, section = title, "invoices"
+            elif section == "deliveries" and w == (12, 15, 14, 21, 38) and row[0]:
+                deliveries.append(row[0])
+            elif section == "invoices" and w[:5] == (10, 8, 27, 11, 16) and row[0]:
+                # Books' own words: the type, so that a credit note is seen, and at the end the mark of an unconfirmed one.
+                words = ", ".join(c for c in (row[1], *row[6:]) if c)
+                invoices.append(f"{row[0]} ({words})" if words else row[0])
+            elif section == "invoices" and title is not None and w != (4, 37, 37, 17, 5):
+                section = "other"       # not a comment, so the title of the next part
+            elif section in ("deliveries", "invoices") and row[0].isdigit() and any(map(_DATE_CELL.fullmatch, row)):
+                return None             # a document in a layout that is not known
+            title = None
+        documents = [", ".join(deliveries), ", ".join(invoices)] if single else []
+        data.extend(order[:5] + item + documents for item in items or [[""] * 9])
+
+    if not quantities:
+        return None
+    language = _order_status_language(lang)
+    header = [*labels[:3], say(language, "cmp.column.customer_name"), labels[3],
+              say(language, "cmp.column.item"), say(language, "cmp.status.item_name"),
+              quantities[0], say(language, "cmp.goods.reserved"), *quantities[1:]]
+    if single:
+        header += [delivery_title or say(language, "cmp.status.deliveries"),
+                   invoice_title or say(language, "cmp.status.invoices")]
+    return Report(meta[0][0] if meta else "", lang, meta, header, data, [], len(header),
+                  layout="order_status", raw_row_count=len(raw_rows))
 
 
 def _parse_statement(printed: list, raw_rows: list, lang: str) -> Optional[Report]:

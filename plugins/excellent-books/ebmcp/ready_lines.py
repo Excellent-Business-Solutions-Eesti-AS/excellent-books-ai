@@ -2,17 +2,19 @@
 
 Design: docs/superpowers/specs/2026-12-26-1.0.93-design.md, part B. Usage log of 2026-12-26: 471 direct reads against 7 searches for a
 report, so a ready answer is found only where the AI looks. A wrong line costs trust: none after a read with a filter that the ready
-answer cannot take, none for an answer that was run already, one line at most, each once in ten minutes.
+answer cannot take, none for an answer that was run already, one line at most, each once in ten minutes. The line after reads
+of one record at a time comes once, and again after ten minutes without such a read: a sign-in lasts for many chats.
 """
 import json
 import re
 from datetime import timedelta
 
 from . import comparisons as cmp
-from . import control, customer_overview, item_overview, orders_to_invoice, payment_reminders, records, what_to_pay
+from . import control, customer_overview, item_overview, orders_to_invoice, payment_reminders, records, remote_catalog, what_to_pay
 
 SECONDS = 600
 _IN_A_ROW = 3
+_PRIMARY = {"ORVc": "SerNr", "POVc": "SerNr", "ItemStatusVc": "Code"}
 _MARKS = {"Closed", "OKFlag", "OSFlag", "ShipFlag", "PUFlag", "InvFlag", "Invalid", "DoneFlag", "InvType", "Location", "DueDate", "PlanShip", "PlanShipDate"}
 _PAST = "a period that is over"            # the ready answers show the state of today
 _ITEM = item_overview.ID
@@ -102,8 +104,10 @@ def _in_a_row(seen, source, field, values, now, period=None):
     return list(codes) if len(codes) >= threshold else []
 
 
-def _line(seen, register, fields, now):
+def _line(seen, register, fields, now, hint=""):
     seen[register], seen["by", register] = now, fields
+    if hint:
+        return hint
     for pair, known, without, text in _PAIRS:
         if register not in pair or any(now - seen.get(reg, -SECONDS) >= SECONDS for reg in pair):
             continue
@@ -168,10 +172,37 @@ def posting_call(sort, span, where, *, match=None, group_by=None, example=False)
             'If reports are unavailable, read TRVc with find_records one month at a time.')
 
 
-def after_records(session, register, sort, span, match, where, group_by, sums, now, reads=1):
+def _single_key(session, register, codes, now):
+    # Hosted company sessions share a sign-in. Only the counts belong to the root.
+    seen = getattr(session, "_root", session).read_lately
+    key = ("single", register)
+    count, last = seen.get(key, (0, now))
+    count = 1 if now - last >= SECONDS else count + 1
+    seen[key] = count, now
+    if count != _IN_A_ROW:
+        return ""
+    if register == "ORVc":
+        doc = remote_catalog.report("SO/order-status")
+        if not doc or control.report_refusal(doc):
+            return ""
+        return ('For neighbouring orders, run_report SO/order-status with spec={"f1": "first:last"} gives quantities '
+                'and stock. It prints deliveries and invoices only for one order.')
+    if register == "POVc":
+        line = f"To see what to buy for open sales orders by supplier, run_report {cmp.ORDERS}."
+    else:
+        spec = " with spec=" + _spec(item=codes) if codes else " with item set to a list of codes"
+        line = f"For stock and free quantities of several items, run_report {_ITEM}{spec}."
+    return _tell(session.read_lately, now, line, key=("hint", register))
+
+
+def after_records(session, register, sort, span, match, where, group_by, sums, now, reads=1, *, rows=True):
     """After find_records. Four customers' AIs read orders and stock record by record, 14 calls a question."""
     seen = getattr(session, "read_lately", None)
     if seen is None:
+        return ""
+    single = (register in _PRIMARY and sort == _PRIMARY[register] and str(span or "").strip()
+              and ":" not in str(span) and not (match or where or group_by or sums))
+    if single and not rows:
         return ""
     fields = _filters(sort or "", span, match, where, group_by)
     field, values = next(iter(fields.items())) if len(fields) == 1 else ("", [])
@@ -181,7 +212,11 @@ def after_records(session, register, sort, span, match, where, group_by, sums, n
         fields = {k: list(map(hash, v)) if k in names else v for k, v in fields.items()}
         field = ""
     period = (sort, span) if span and sort and sort.endswith("Date") else None
+    if not single and field == _PRIMARY.get(register):
+        field = ""  # A filter or span must not feed the consecutive-code hint either.
     codes = _in_a_row(seen, register, "" if field in _MARKS or field == _PAST else field, values, now, period)
+    if single:
+        return _line(seen, register, fields, now, _single_key(session, register, codes, now))
     if (register, field) in (("PIVc", "ItemCode"), ("PLVc", "ArtCode")) and len(values) == 1 and not (group_by or sums):
         return _tell(seen, now, f"{cmp.item_prices.text('en', 'hint')}: run_report {cmp.item_prices.ID} with spec={_spec(item=values[0])}.")
     if register == "TRVc" and reads > 1 and (call := posting_call(sort, span, where, match=match, group_by=group_by)):

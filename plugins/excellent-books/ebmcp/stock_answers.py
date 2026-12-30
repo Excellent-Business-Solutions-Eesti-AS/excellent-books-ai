@@ -78,7 +78,7 @@ def entry(make, rid, item):
         label = " / ".join(_text(lang, key) for lang in ("en", "et"))
         spec[key] = dict(type="string", label=label + (" · " + ", ".join(_KINDS) if key == "kind" else ""))
     if item:
-        spec["item"]["required"] = True
+        spec["item"].update(required=True, label=spec["item"]["label"] + " · several items in one call: A,B,C")
     doc = make(rid, "modIN", _text("en", title), _text("et", title), _text("en", question),
                _text("et", question), _ITEM if item else _WAITING, spec)
     if item:
@@ -498,6 +498,9 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
                                                or comparisons._listing(reader.session, reg, names)):
                 if key or reg == "StockReservVc":
                     data, short = _filtered(reader, reg, names, key, today)
+                    if not data and reg == "INVc" and "," in key and ":" in key:
+                        # A colon can turn a filter into a span. Verify the miss before splitting the code.
+                        data = comparisons._cards(reader, reg, head, {key}, language)
                     if short:
                         window.append(text("long", months=HISTORY_MONTHS))
                 elif reg == "POVc":

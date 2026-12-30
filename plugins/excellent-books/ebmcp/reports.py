@@ -1307,6 +1307,11 @@ LANGUAGES = {"en": "ENG", "et": "EST", "ru": "RUS", "fi": "FIN",
              "lv": "LAT", "lt": "LIT", "no": "NOR", "sv": "SWE"}
 
 
+def _order_status_language(lang: str) -> str:
+    language = next((key for key, code in LANGUAGES.items() if code == lang), "en")
+    return "nb" if language == "no" else language
+
+
 def language_refusal(language: str) -> Optional[dict]:
     if language != "" and language not in LANGUAGES:
         return {"error": "bad_language", "why": "Choose a report language from " + ", ".join(LANGUAGES)}
@@ -1620,7 +1625,8 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
                 raise failed
             report = report_html.parse_report(response.body, keep_cells=raw and doc.get("id") == "NL/nominal-ledger",
                                               ledger=doc["repname"] in ("ARRn", "APRn"),
-                                              statement=doc["repname"] in ("APS2Rn", "ARS2Rn"))
+                                              statement=doc["repname"] in ("APS2Rn", "ARS2Rn"),
+                                              order_status=doc["repname"] == "ORInfoRn")
             if probe_field is not None and not re.fullmatch(
                     rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?<report(?:\s[^>]*)?>.*</report>\s*",
                     response.body, re.DOTALL):
@@ -2004,7 +2010,12 @@ def _notes(doc: dict, report, shaped: dict, lang: str = "") -> list:
         from .comparison_texts import say
         language = next((key for key, code in LANGUAGES.items() if code == lang), "en")
         guidance.append(say(language, "cmp.supplier.prepayment_unknown"))
-    if report.layout == "ledger":
+    if report.layout == "order_status":
+        from .comparison_texts import say
+        guidance.append(say(_order_status_language(report.lang), "cmp.status.omitted"))
+        if report.width < 16:           # several orders: no document columns
+            guidance.append(say(_order_status_language(report.lang), "cmp.status.several"))
+    elif report.layout == "ledger":
         guidance.append("Block code and Block name identify the contact. Payments and credit notes have rows "
                         "of their own, under their own numbers, right after their invoice. In History the "
                         "balance is a running one: only the last row before the next invoice counts, so do "
