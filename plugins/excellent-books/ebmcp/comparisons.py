@@ -31,6 +31,7 @@ from . import postings
 from . import customer_overview, item_overview, item_prices, supplier_overview
 from . import what_to_pay
 from . import year_close
+from . import receipt_invoices
 
 LATE = "MCP/late-entries"
 ACCRUALS = "MCP/accruals-due"
@@ -72,6 +73,7 @@ _CLOSE[supplier_overview.ID] = supplier_overview
 _CLOSE[what_to_pay.ID] = what_to_pay
 _CLOSE[stocktaking.ID] = stocktaking
 _CLOSE[year_close.ID] = year_close
+_CLOSE[receipt_invoices.ID] = receipt_invoices
 _QUOTATIONS = (quotations.FOLLOW, quotations.RESULTS)
 PAYMENTS = "MCP/invoices-on-unconfirmed-payments"
 EINVOICES = "MCP/e-invoices-not-entered"
@@ -312,6 +314,7 @@ _OWN_WORDS = sorted(((words, rid) for rid, several in {
     postings.ID: "postings: account, text, amount; TRVc postings: account, text, amount",
     INVOICE_CHANGE: "why an invoice cannot be changed or un-confirmed; can't confirm/change",
     EINVOICES: "e-invoices to enter",
+    receipt_invoices.ID: "received not invoiced",
     serial_numbers.EXPIRING: "serials, expiry; expiry",
     serial_numbers.ID: "serials",
     quotations.FOLLOW: "quotations",

@@ -23,7 +23,7 @@ GROUPS = {
               "serial": "serial-number", "expiring": "batches-expiring",
               "below_cost": "prices-below-cost"},
     "purchases": {"compare_suppliers": "supplier-overview", "arrive": "goods-on-the-way", "arrive_order": "goods-on-the-way",
-                  "bills": "purchase-invoices-to-confirm",
+                  "recinv": "receipts-against-invoices", "bills": "purchase-invoices-to-confirm",
                   "pay": "what-to-pay", "einvoices": "e-invoices-not-entered",
                   "payments": "invoices-on-unconfirmed-payments", "enough": "money-ahead",
                   "dearer": "purchase-price-rises",
@@ -106,6 +106,7 @@ TEXTS = {
     "ask.arrive": ("What is late from suppliers and what arrives this week?",
                    "Mis on tarnijatel hilinenud ja mis kaup saabub sel nädalal?"),
     "ask.arrive_order": ("When do the goods for sales order 363 arrive?", "Millal saabub müügitellimuse 363 kaup?"),
+    "ask.recinv": ("Which goods receipts have no purchase invoice?", "Millistel laosissetulekutel puudub ostuarve?"),
     "ask.bills": ("Which purchase invoices are not confirmed?", "Millised ostuarved on kinnitamata?"),
     "ask.pay": ("Which purchase invoices are due next week?", "Milliste ostuarvete tähtaeg on järgmisel nädalal?"),
     "ask.einvoices": (
