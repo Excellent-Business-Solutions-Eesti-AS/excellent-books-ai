@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import types
 from calendar import monthrange
 from collections import Counter
@@ -23,6 +24,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from functools import wraps
 from hashlib import sha256
+from math import ceil
 from pathlib import Path
 from typing import Optional
 from xml.etree import ElementTree
@@ -53,20 +55,29 @@ class MissingColumnError(SpecError):
                          % (option, name, ", ".join(columns)))
 
 
-# Reports that closed the ERP's connection, by origin, Books build and run name. A marker on
-# disk keeps the report blocked on that build after a connector restart.
+# Reports that closed the ERP's connection, by origin, Books build and run name, kept in memory
+# only when the marker on disk could not be written.
 CRASHED: set = set()
+# One dropped connection proves nothing: a Books restart at 06:00 blocked Outstanding Orders for
+# every server on that build for nine days (2026-12-22). The first drop pauses the report on that
+# Books server, a second one (or a drop on two servers) blocks it until the next Books build.
+CRASH_PAUSE_MINUTES = 15
 
 # Task 34 review SHOULD 3: a network drop looks the same, so say what lifts the block.
 CRASH_LIFT = ("The block ends when the Books server moves to a new build. If Books was not "
               "restarted (a VPN or network drop), Excellent support can lift it: they remove the marker "
               "in the connector's data folder (.cache/report-crashes, or .cache/register-fields for "
               "the register listing), then the connector is restarted.")
-CRASHED_WHY = ("running this report closed the ERP's connection earlier on this connector, "
+CRASHED_WHY = ("running this report closed the ERP's connection earlier, "
                "which is how a server restart looks from here, so it is blocked on this "
                "Books build. " + CRASH_LIFT)
-HOSTED_CRASHED_WHY = ("running this report closed a Books connection earlier, which can indicate "
-                     "a server restart. The connector has blocked it. It needs a developer.")
+HOSTED_CRASHED_WHY = ("running this report closed the connection to Books earlier, which can "
+                      "mean that the report stops the Books server. The connector has blocked it. The person can write to "
+                      "Excellent support (info@excellent.ee) with the name of the report; support can "
+                      "remove the block.")
+CRASH_PAUSED_WHY = ("the connection to Books closed while this report was running. Books may have been restarting at "
+                    "that moment. The report is paused on this Books server for %d more minutes; after "
+                    "that it can be run again. Do not look for a way around the pause.")
 
 
 # Boxes that turn a report from a read into an action. The report itself stays runnable with
@@ -257,37 +268,67 @@ def _hosted_crash_marker(doc: dict, session) -> Path | None:
         return None
     build = re.sub(r"[^A-Za-z0-9.]+", "-", version).strip("-") or "unknown"
     digest = sha256(name.encode("utf-8")).hexdigest()[:32]
-    return config.data_dir() / ".cache" / "report-crashes" / f"build-{build}-{digest}.crashed"
+    origin = str(getattr(getattr(session, "cfg", None), "origin", None) or "")
+    server = sha256(origin.casefold().encode("utf-8")).hexdigest()[:12]
+    return config.data_dir() / ".cache" / "report-crashes" / f"build-{build}-{digest}-{server}.crashed"
+
+
+def _drops(marker: Path) -> list:
+    """The times (epoch seconds) this report dropped the connection. A marker that cannot be read
+    counts as two drops: the block then holds. Calls that ran side by side, also in two programs,
+    end in the same restart: a time within the pause after a drop belongs to that drop."""
+    try:
+        times = sorted(int(line) for line in marker.read_text(encoding="ascii").split())
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return [0, 0]
+    drops = []
+    for at in times:
+        if not drops or at - drops[-1] >= CRASH_PAUSE_MINUTES * 60:
+            drops.append(at)
+    return drops or [0, 0]
 
 
 def _remember_hosted_crash(doc: dict, session) -> None:
-    crash_key = _crash_key(doc, session)
-    if crash_key is not None:
-        CRASHED.add(crash_key)
     if _is_listing(doc):
+        crash_key = _crash_key(doc, session)
+        if crash_key is not None:
+            CRASHED.add(crash_key)
         register_fields._remember_build_crash(getattr(session, "system_version", None))
         return
     marker = _hosted_crash_marker(doc, session)
-    if marker is not None:
-        try:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.touch()
-        except OSError:  # The origin's in-memory refusal still holds.
-            pass
+    try:
+        if marker is None:
+            raise OSError
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        with marker.open("a", encoding="ascii") as handle:
+            handle.write(f"{int(time.time())}\n")
+    except OSError:  # Not on disk: refused until this process ends.
+        crash_key = _crash_key(doc, session)
+        if crash_key is not None:
+            CRASHED.add(crash_key)
 
 
 def crash_refusal(doc: dict, session=None) -> Optional[dict]:
     crash_key = _crash_key(doc, session)
     blocked = crash_key is not None and crash_key in CRASHED
-    hosted = _hosted()
-    if not blocked and session is not None:
-        marker = _hosted_crash_marker(doc, session)
-        blocked = marker is not None and marker.exists()
-    if blocked:
-        return {"error": "not_runnable", "id": doc.get("id"),
-                "why": HOSTED_CRASHED_WHY if hosted else CRASHED_WHY,
-                "alternatives": doc.get("not_for") or []}
-    return None
+    marker = _hosted_crash_marker(doc, session) if session is not None and not blocked else None
+    wait = 0
+    if marker is not None and _is_listing(doc):
+        blocked = marker.exists()
+    elif marker is not None:
+        drops = _drops(marker)
+        servers = list(marker.parent.glob(marker.name.rsplit("-", 1)[0] + "-*.crashed"))
+        blocked = len(drops) > 1 or len(servers) > 1
+        if drops and not blocked:
+            wait = CRASH_PAUSE_MINUTES * 60 - (time.time() - drops[-1])
+    if not blocked and wait <= 0:
+        return None
+    why = (HOSTED_CRASHED_WHY if _hosted() else CRASHED_WHY) if blocked else (
+        CRASH_PAUSED_WHY % ceil(wait / 60))
+    return {"error": "not_runnable", "id": doc.get("id"), "why": why,
+            "alternatives": doc.get("not_for") or []}
 
 
 MYSTANDARD_REPORTS_OFF = (
@@ -1770,12 +1811,9 @@ def _run(doc: dict, session, spec: dict, select: Optional[list] = None,
         if _looks_like_a_crash(exc):
             if probe_field is None or _hosted():
                 _remember_hosted_crash(doc, session)
-            scope = "this Books server" if _hosted() else "this connector"
+            refused = crash_refusal(doc, session)
             return {"error": "crashed_the_server", "id": doc.get("id"),
-                    "why": ("running this report closed the ERP's connection, which is how a "
-                            f"server restart looks from here. It will not be run again on {scope} "
-                            "on this Books build. " + ("It needs a developer." if _hosted()
-                                                       else CRASH_LIFT))}
+                    "why": refused["why"] if refused else CRASH_PAUSED_WHY % CRASH_PAUSE_MINUTES}
         if _hosted() and books_unreachable(exc):
             raise
         error = "transport_error" if probe_field is not None else "unreachable"
