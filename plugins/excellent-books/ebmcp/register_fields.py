@@ -11,8 +11,8 @@ Kaupo, 2026-10-05: the ERP's own Export/Import Format report (`TC/export-import-
 Books version, more accurate than any copy. It is run once per Books version with the register
 code empty and Include Blocks ticked (measured on the demo: 2,372 registers and blocks, 41,936
 rows, 2.6 s), kept on disk like `erp_fields`, and `declared(session, register)` answers from it.
-Hosted MyStandard sessions with reports switched off use the signed standard listing for their
-exact Books build.
+If reports are off or this report is paused or blocked, MyStandard sessions can check writes
+against the signed standard listing for their exact Books build.
 
 **Absence proves nothing.** A register the listing lacks is read unchecked, exactly as before,
 never refused for being absent. **The listing has no keys**: `sort` is never checked against it.
@@ -27,7 +27,6 @@ import difflib
 import json
 import os
 import re
-import sys
 import threading
 import time
 from hashlib import sha256
@@ -53,7 +52,6 @@ RETRY_AFTER = 300.0         # a failed read is not repeated on every call, nor g
 PACKED = "M4PackedMatrix"   # a data type, never translated
 
 _memory: dict = {}          # (server, version) -> (registers or None, when, background only)
-_crashed: set = set()       # local (server, version) whose connection this report closed
 _hosted_memory = WeakKeyDictionary()  # per-session failures and lists without a known build
 _hosted_success = erp_fields._HostedListings()  # same entries as _memory
 _refresh_lock = threading.Lock()
@@ -61,7 +59,6 @@ _attempts: dict[tuple, float] = {}
 REFRESH_INTERVAL = 600
 READS = 4                   # of a listing that comes back damaged
 _STANDARD = object()        # session entry from the signed listing, never a customer report
-_CRASHED = object()         # a listing that reset the connection, scoped to its hosted session
 
 _TITLE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?: \(.*\))?$")
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -194,7 +191,6 @@ def describe(registers: dict, register: str = "", search: str = "", *, standard:
 def forget() -> None:
     """Drop what this process remembers (tests; a restarted connector starts this way)."""
     _memory.clear()
-    _crashed.clear()
     _hosted_memory.clear()
     _hosted_success.clear()
     _attempts.clear()
@@ -331,54 +327,10 @@ def _cache_file(server: str, version: str) -> Path:
     return folder / f"{prefix}-{slug}.json"
 
 
-def _crash_marker(server: str, version) -> Path:
-    """Survives a restart: the report that closed this server's connection is never sent again
-    by this install (release review 10-05, I3). Delete the file to allow it."""
-    # Keyed by Books version too (re-review 10-05, N2): an upgraded ERP gets one new try.
-    return _cache_file(server, str(version)).with_suffix(".crashed")
-
-
-def _has_crash_marker(server: str, version) -> bool:
-    marker = _crash_marker(server, version)
-    if marker.exists():
-        return True
-    # The old cache names also keyed a restart guard. Keep honoring those markers.
-    legacy = re.sub(r"[^A-Za-z0-9.]+", "-", f"{server.split('//', 1)[-1]}-{version}")
-    return marker.with_name(f"{legacy.strip('-')}.crashed").exists()
-
-
-def _build_marker(version) -> Path:
-    """Hosted mode's restart guard, kept on purpose by Claude over Task 43's per-grant memory: the
-    listing that reset one customer's Books is refused on that BUILD for every hosted caller, after
-    any restart or redeploy, until the file is deleted. It names no server, company or user
-    (Task 39 review S2: in memory only, a redeploy ran the crashing listing again). Hosted changes
-    can still check names against the signed standard listing for this exact build. Without
-    it, plan_record_change cannot check field names. Reads stay unchecked."""
-    folder = CACHE_DIR if CACHE_DIR is not None else config.data_dir() / ".cache" / "register-fields"
-    slug = re.sub(r"[^A-Za-z0-9.]+", "-", str(version)).strip("-") or "unknown"
-    return folder / ("build-%s.crashed" % slug)
-
-
-def _remember_build_crash(version) -> None:
-    try:
-        marker = _build_marker(version)
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        with marker.open("x", encoding="utf-8") as handle:
-            handle.write(time.strftime("%Y-%m-%d %H:%M"))
-    except OSError:
-        pass
-    else:
-        sys.stderr.write("ebmcp: hosted listing crash markers written: 1\n")
-
-
-def _remember_crash(server: str, version) -> None:
-    _crashed.add((server, version))
-    try:
-        marker = _crash_marker(server, version)
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
-    except OSError:         # a read-only install still remembers it until the process ends
-        pass
+def _paused(session) -> bool:
+    """Automatic and explicit runs share the report's pause and block."""
+    from . import reports
+    return reports.crash_refusal({"id": REPORT_ID, "repname": RUN_NAME}, session) is not None
 
 
 def _is_disk_cacheable(registers: object) -> bool:
@@ -419,13 +371,10 @@ def _damaged(registers) -> bool:
     return sum(not code.endswith(("Vc", "Block")) for code in registers) > 20
 
 
-def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
+def _fetch(session, server: str, timeout=FETCH_TIMEOUT):
     """The listing, through the same two calls run_report makes (Session.run_report, which wires
     the spec with erp._wire_spec, and report_html.parse_report) — not reports.run, whose gate
-    is for the model's requests. Sent only if this ERP's own window declares both fields.
-
-    `again`: this server answered the same report before, so a dropped connection writes no crash
-    marker. The marker would take the held list from every customer on the build."""
+    is for the model's requests. Sent only if this ERP's own window declares both fields."""
     from . import report_html, reports
     from .erp import HostedSession, ReportRunning, looks_like_a_crash
     # The P6 fallback holds for this automatic report too (Task 22 gate round 2, Sol SHOULD).
@@ -434,8 +383,7 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
     doc = _report_doc()
     if not doc:
         return None
-    # The model's refusals apply to this automatic run too: a do-not-run entry, or one that
-    # crashed the ERP earlier this session (release review 10-05, M1).
+    # The same report refusals apply to this automatic run.
     doc = dict(doc, id=REPORT_ID)
     if reports.gate(doc, session):
         return None
@@ -465,12 +413,9 @@ def _fetch(session, server: str, timeout=FETCH_TIMEOUT, *, again=False):
         if erp_fields._is_timeout(exc):
             return erp_fields._failure(exc)
         if looks_like_a_crash(exc):
-            if again:
-                return _CRASHED
             reports._remember_hosted_crash(doc, session)
             if config.mode() == "hosted":
                 return erp_fields._ListingFailure(exc, ConnectionError, blocked=True)
-            _remember_crash(server, getattr(session, "system_version", None))
         return erp_fields._failure(exc)
 
 
@@ -488,36 +433,30 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
         # Logs in to learn the version, with erp_fields' own memory of a failed login.
         erp_fields.customer_windows(session)
     # The permission check can log in again and learn a different build.
-    use_signed = not local and isinstance(session, MyStandardSession) and not session.reports_allowed()
+    mystandard = not local and isinstance(session, MyStandardSession)
+    use_signed = mystandard and not session.reports_allowed()
     version = getattr(session, "system_version", None)
     key = (server, version)
-    marked = _build_marker(version).exists()
-    if marked and not local and isinstance(session, MyStandardSession) and version:
-        # The call that lost the connection must still report the reset.
-        failure = listing_failure(session)
-        if failure and failure.blocked:
+    cached = memory.get(key)
+    if cached and isinstance(cached[0], erp_fields._ListingFailure) and cached[0].blocked:
+        # Only the call that lost the connection reports the reset. The marker controls retries.
+        if cached[0].current_turn():
             return None
-        use_signed = True
-    if use_signed:
+        memory.pop(key, None)
+    elif cached and cached[2] is _STANDARD:
+        memory.pop(key, None)
+    paused = _paused(session)
+    if use_signed or (paused and mystandard and version and held(session) is None):
         # Keep the signed standard fields in the session's memory for held(), separate from
         # the customer-specific report results shared with other hosted sessions.
         registers = remote_catalog.register_fields(version)
         memory[key] = (registers, time.time(), _STANDARD)
         return registers
-    # Reports were enabled again or the build marker was removed.
-    if not local and key in memory and memory[key][2] is _STANDARD:
-        del memory[key]
-    if local and (key in _crashed or _has_crash_marker(server, version)):
-        return None
-    if marked:
-        return None             # this build's listing reset a Books server once
-    if erp_fields._use_cached(memory, key, session, customer_registers, retry, RETRY_AFTER):
+    if not paused and erp_fields._use_cached(memory, key, session, customer_registers, retry, RETRY_AFTER):
         return held(session)
-    shared_key = erp_fields._shared_key(session, version) if not local else None
-    if shared_key is not None and key not in memory:
-        cached = _hosted_success.get(shared_key)
-        if cached is not None:
-            return cached[0]
+    registers = held(session)
+    if registers is not None:
+        return registers
     registers = _read_disk(_cache_file(server, version)) if local and version else None
     when = None
     if registers is not None:
@@ -526,6 +465,8 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
         except OSError:
             pass
     if registers is None:
+        if paused:
+            return None  # Do not let RETRY_AFTER extend the pause.
         try:
             registers = _fetch(session, server, erp_fields.RETRY_TIMEOUT if retry else FETCH_TIMEOUT)
         except ReportRunning:
@@ -534,8 +475,10 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
         # A re-login inside the fetch can reveal a new build: the list is that build's.
         version = getattr(session, "system_version", None) or version
         key = (server, version)
-        if registers is _CRASHED or isinstance(registers, erp_fields._ListingFailure):
+        if isinstance(registers, erp_fields._ListingFailure):
             memory[key] = (registers, time.time(), False)
+            return None
+        if registers is None and _paused(session):  # A drop or a new marker during discovery.
             return None
         if local and version and _is_disk_cacheable(registers):
             _write_disk(_cache_file(server, version), version, registers)
@@ -554,37 +497,30 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
 
 def refresh(session, *, older_than=0) -> bool:
     """Replace a held customer listing. Reserve the attempt before running the report."""
-    if held(session) is None or _standard_only(session):
+    if held(session) is None or _standard_only(session) or _paused(session):
         return False
     server = str(getattr(getattr(session, "cfg", None), "api_base", "") or "")
     version = getattr(session, "system_version", None)
     key = (server, version)
     memory = erp_fields._memory_for(session, _memory, _hosted_memory)
     local = memory is _memory
-    if local and (key in _crashed or _has_crash_marker(server, version)):
-        return False
-    if _build_marker(version).exists():
-        return False
     shared = not local and erp_fields._shared_key(session, version) is not None
     cache = _hosted_success if shared else memory
     with _refresh_lock:
         cached = cache.get(key)
         now = time.time()
-        if (not cached or not cached[0] or cached[0] is _CRASHED
+        if (not cached or not cached[0]
                 or now - cached[1] < REFRESH_INTERVAL or now - cached[1] <= older_than
                 or key in _attempts and now - _attempts[key] < REFRESH_INTERVAL):
             return False
         _attempts[key] = now
     try:
-        registers = _fetch(session, server, again=True)
+        registers = _fetch(session, server)
     except ReportRunning:
         _attempts.pop(key, None)
         return False
     build = getattr(session, "system_version", None) or version
-    if registers is _CRASHED:
-        _attempts[key] = float("inf")      # keep the held list; not read again until a restart
-        return False
-    if not _is_disk_cacheable(registers):
+    if not _is_disk_cacheable(registers):       # also after a dropped connection: the held list stays
         return False
     if local and build:
         _write_disk(_cache_file(server, build), build, registers)
@@ -604,7 +540,7 @@ def held(session) -> Optional[dict]:
     memory = erp_fields._memory_for(session, _memory, _hosted_memory)
     if key in memory:
         registers = memory[key][0]
-        return None if registers is _CRASHED or isinstance(registers, erp_fields._ListingFailure) else registers
+        return None if isinstance(registers, erp_fields._ListingFailure) else registers
     if memory is not _memory:
         cached = _hosted_success.get(erp_fields._shared_key(session, key[1]))
         return cached[0] if cached else None
@@ -616,8 +552,7 @@ def listing_failure(session):
 
 
 def _standard_only(session) -> bool:
-    """A hosted MyStandard session with reports off or a marked build uses standard
-    fields only. These lack fields the customer added."""
+    """Signed fields are for writes only, even after a pause ends and before the next fetch."""
     from .erp import MyStandardSession
 
     if config.mode() != "hosted" or not isinstance(session, MyStandardSession):
@@ -626,7 +561,10 @@ def _standard_only(session) -> bool:
         if not session.reports_allowed():
             return True
         version = getattr(session, "system_version", None)
-        return bool(version and _build_marker(version).exists() and held(session) is not None)
+        cached = _hosted_memory.get(session, {}).get(erp_fields._shared_key(session, version))
+        if cached:
+            return cached[2] is _STANDARD and cached[0] is not None
+        return bool(version and held(session) is None and _paused(session))
     except Exception:       # a failed re-login: treat as standard, so reads stay unchecked
         return True
 
@@ -637,6 +575,15 @@ def declared_for_read(session, register: str) -> Optional[dict]:
     # Discovery can find a newly published standard listing after an earlier miss.
     entry = declared(session, register)
     return None if _standard_only(session) else entry
+
+
+def may_be_newer(session, entry: dict, asked, filters=()) -> bool:
+    """True if `entry` lacks a requested name while the listing is paused or blocked. The held copy
+    cannot be refreshed then, so the customer may have added the field since. Never for a filter that
+    goes to Books: it ignores an unknown name there and returns every record."""
+    have = {name.casefold() for name in (*names(entry), *ORDER_CALCULATED)}
+    missing = {name for name in (*asked, *filters) if name and name.casefold() not in have}
+    return bool(missing) and not missing.intersection(filters) and _paused(session)
 
 
 def declared(session, register: str, fetch: bool = True) -> Optional[dict]:

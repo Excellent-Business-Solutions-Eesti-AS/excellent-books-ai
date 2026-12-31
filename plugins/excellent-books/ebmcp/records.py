@@ -1372,6 +1372,9 @@ def find(session, register: str, sort: str, range: str = "", fields: Optional[li
     if listing is None and register_fields._standard_only(session):
         listing = register_fields.declared(session, register)
     group_fields = [name for name, _, _ in group_parts if name]
+    if declared is not None and register_fields.may_be_newer(session, declared, [
+            sort, *group_fields, *(fields or []), *(where or {}), *(sums or [])], match or ()):
+        declared = None         # read unchecked, as with no listing
     changes, refused = _field_cases(register, entry, listing, [
         sort, *group_fields, *(fields or []), *(where or {}), *(match or {}), *(sums or [])])
     if refused:

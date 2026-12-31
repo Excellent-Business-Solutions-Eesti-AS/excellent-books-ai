@@ -66,8 +66,7 @@ CRASH_PAUSE_MINUTES = 15
 # Task 34 review SHOULD 3: a network drop looks the same, so say what lifts the block.
 CRASH_LIFT = ("The block ends when the Books server moves to a new build. If Books was not "
               "restarted (a VPN or network drop), Excellent support can lift it: they remove the marker "
-              "in the connector's data folder (.cache/report-crashes, or .cache/register-fields for "
-              "the register listing), then the connector is restarted.")
+              "in the connector's data folder (.cache/report-crashes), then the connector is restarted.")
 CRASHED_WHY = ("running this report closed the ERP's connection earlier, "
                "which is how a server restart looks from here, so it is blocked on this "
                "Books build. " + CRASH_LIFT)
@@ -262,8 +261,6 @@ def _crash_key(doc: dict, session):
 def _hosted_crash_marker(doc: dict, session) -> Path | None:
     name = _crash_name(doc)
     version = getattr(session, "system_version", None)
-    if _is_listing(doc):
-        return register_fields._build_marker(version)
     if not name or not version:
         return None
     build = re.sub(r"[^A-Za-z0-9.]+", "-", version).strip("-") or "unknown"
@@ -291,12 +288,6 @@ def _drops(marker: Path) -> list:
 
 
 def _remember_hosted_crash(doc: dict, session) -> None:
-    if _is_listing(doc):
-        crash_key = _crash_key(doc, session)
-        if crash_key is not None:
-            CRASHED.add(crash_key)
-        register_fields._remember_build_crash(getattr(session, "system_version", None))
-        return
     marker = _hosted_crash_marker(doc, session)
     try:
         if marker is None:
@@ -315,9 +306,7 @@ def crash_refusal(doc: dict, session=None) -> Optional[dict]:
     blocked = crash_key is not None and crash_key in CRASHED
     marker = _hosted_crash_marker(doc, session) if session is not None and not blocked else None
     wait = 0
-    if marker is not None and _is_listing(doc):
-        blocked = marker.exists()
-    elif marker is not None:
+    if marker is not None:
         drops = _drops(marker)
         servers = list(marker.parent.glob(marker.name.rsplit("-", 1)[0] + "-*.crashed"))
         blocked = len(drops) > 1 or len(servers) > 1

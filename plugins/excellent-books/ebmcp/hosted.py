@@ -898,7 +898,9 @@ class ServerGate:
             del self._origins[origin]
 
 
-SERVER_GATE = ServerGate()
+# Reads take about a second: 30 of one person fit in WAIT_TIMEOUT. Reports are slow: a longer queue
+# would only end in the same Busy a minute later.
+SERVER_GATE = ServerGate(max_waiting=120, max_waiting_per_grant=30)
 REPORT_GATE = ServerGate()
 
 
