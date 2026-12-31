@@ -1287,6 +1287,61 @@ def _credit_read(session, register, path, *, lines=False, missing_ok=False, **pa
     return rows, erp.data_attrs(response.body)
 
 
+def _return_delivery_rows(session, header: dict, lines: list, current=None, current_lines=None) -> list:
+    """Link new returns to delivery rows before approval. Only warn when confirming an existing return."""
+    from . import comparisons, records
+
+    delivery = header.get("SHNr", (current or {}).get("SHNr", ""))
+    if not delivery.strip(" 0") or (current is not None and header.get("OKFlag") != "1"):
+        return []
+
+    # records_with_lines drops empty tags but keeps SHRow "0". A caller's field always wins.
+    rows = dict(current_lines or {})
+    for line in lines:
+        n = line["line"]
+        rows[n] = {**rows[n], **line} if n in rows else line
+    missing = {n: row for n, row in rows.items() if row.get("ArtCode") and "SHRow" not in row}
+    if not missing:
+        return []
+
+    number = _invoice_number(delivery)
+    names = ["SerNr", "ArtCode"]
+    if any(row.get("SerialNr") for row in missing.values()):
+        names.append("SerialNr")
+    delivered = {}
+    try:
+        if (number and not records._read_refusal("SHVc", "SerNr", names)
+                and not comparisons._listing(session, "SHVc", names)):
+            found, echo = _credit_read(session, "SHVc", _record_path("SHVc", number),
+                                       lines=True, fields=",".join(names))
+            if (len(found) == 1 and _invoice_number(found[0][0].get("SerNr")) == number
+                    and echo.get("register", "SHVc") == "SHVc"
+                    and echo.get("range", "").strip() in ("", number, f"{number}:{number}")):
+                delivered = found[0][1]
+    except (control.Stopped, erp.CompanyAccessError, erp.SignInAgain, erp.RestApiNotAllowed):
+        raise
+    except Exception:
+        pass  # An unreadable delivery leaves the same warning as no matching item.
+
+    entry = register_fields.declared(session, "RetVc", fetch=False) or {}
+    fill = current is None and "SHRow" in (entry.get("lines") or ())
+    warnings = []
+    for n, row in missing.items():
+        item = row["ArtCode"].casefold()
+        candidates = [i for i, source in delivered.items() if source.get("ArtCode", "").casefold() == item]
+        if serial := row.get("SerialNr"):
+            matches = [i for i in candidates if delivered[i].get("SerialNr") == serial]
+            if len(matches) == 1:
+                candidates = matches
+        # The parser numbers lines from 1. Books takes the original zero-based rownumber.
+        if fill and len(candidates) == 1:
+            row["SHRow"] = str(candidates[0] - 1)
+        else:
+            warnings.append(message("return_delivery_row", rows=n, delivery=delivery,
+                                    candidates=", ".join(str(i - 1) for i in candidates)))
+    return warnings
+
+
 def _credit_open_amount(session, number, invoice_currency, credit_currency):
     span = "%s:%s" % (number, number)
     rows, echo = _credit_read(session, "ARVc", "/ARVc", sort="InvoiceNr", range=span,
@@ -2467,6 +2522,11 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
         if register.casefold() == "puvc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(CONFIRMED_RECEIPT_REFUSED % record_id)
         _check_required(register, header, lines, record_id, current_lines)
+
+    return_warnings = []
+    if register == "RetVc":
+        return_warnings = _return_delivery_rows(session, header, lines, current, current_lines)
+    if record_id:
         before = {k: current.get(k, "") for k in header}
         preview["record_id"] = record_id
         preview["document_now"] = {
@@ -2520,6 +2580,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     as_on_card(card)
     warnings = payment_warnings(session, register, lines, current if record_id else None,
                                 current_lines if record_id else None)
+    warnings += return_warnings
     if not record_id and register.casefold() == "opvc":
         warnings.append(message("payment_draft"))
     if not record_id and register.casefold() == "cuvc" and not planned_fields & {"cutype", "vetype"}:

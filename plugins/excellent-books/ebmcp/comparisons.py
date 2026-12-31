@@ -11,7 +11,7 @@ from itertools import islice
 from . import (control, dates, erp, ledger_check, page_texts, privacy, records, register_fields, remote_catalog,
                reports, year_check)
 from .comparison_texts import amount_text, plural, say
-from . import serial_numbers
+from . import item_movements, serial_numbers
 from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today, incoming_einvoices, invoice_change,
                late_entries, month_overview, order_status, quotations, stock_answers, stock_ledger, stock_settings, stock_twice,
                unconfirmed_payments)
@@ -307,6 +307,8 @@ _OWN_WORDS = sorted(((words, rid) for rid, several in {
     customer_overview.ID: "customer table; table of up to 25 customers",
     item_overview.ID: "item in full; everything about one item; item table; table of up to 25 items",
     item_prices.ID: "item prices",
+    ITEM_STOCK: "item history, why stock is wrong",
+    "IN/item-history": "item history report; report called item history",
     postings.ID: "postings: account, text, amount; TRVc postings: account, text, amount",
     INVOICE_CHANGE: "why an invoice cannot be changed or un-confirmed; can't confirm/change",
     EINVOICES: "e-invoices to enter",
@@ -341,9 +343,32 @@ def own_words(question, keywords):
 
 def item_history(question, keywords):
     text = (question or keywords or "").casefold()
-    return (re.search(r"\b(item history|stock history (?:of|for) item|artikli (?:\S+ )?(?:lao)?ajalugu)\b", text)
-            or (re.search(r"\b(?:stock movements?|laoliikumis\w*|laokannete)\b", text)
-                and re.search(r"\b(?:item|article|product|artikli|toote)\b", text)))
+    if re.search(r"\b(?:item history report|report (?:called )?item history)\b", text):
+        return False
+    if re.search(r"\b(?:item history|stock history (?:of|for) items?|artikli(?:te)? (?:(?!\w*(?:hin[dn]|müü))\S+ ){0,6}(?:lao)?ajalugu|"
+                 r"tuotehistoria|artikula vēsture|prekės istorija|artikkelhistorikk|artikelhistorik)\b", text):
+        return True
+    elsewhere = re.search(stock_answers._ELSEWHERE, text)
+    if not elsewhere and re.search(rf"\b(?:{stock_answers._HAPPENED})\b", text):
+        return True
+    item = re.search(r"\b(?:(?:item|article|product)s?|artikli(?:te)?|toote|toodete|tuotteen|tuotteiden|artikul[au]|prek(?:ės|ių)|artikkel(?:en)?|artiklene|artikel(?:n)?|artiklarna)\b", text)
+    if item and not re.search(stock_answers._MONEY, text) and re.search(r"\b(?:movements (?:of|for)|liikumis\w*)\b", text):
+        return True
+    if item and re.search(r"\b(?:stock movements?|laoliikumis\w*|laokan(?:nete|deid|ded)|varastotapahtum\w*|krājumu kustīb\w*|"
+                          r"atsargų judėjim\w*|lagerbevegels\w*|lagerrörels\w*)\b", text):
+        return True
+    # A stock value or account difference is a ledger question.
+    if re.search(r"\b(?:stock (?:value|account|valuation)|laoväärtus|laokonto)\b", text):
+        return False
+    stock = re.search(r"\b(?:stock|laoseis|varastosaldo|atlikums|likutis|(?:lager)?beholdningen|lagersaldot)\b", text)
+    if not stock:
+        return False
+    if re.search(r"\b(?:documents?|dokument\w*|asiakirj\w*|tositte\w*|bilag\w*|underlag\w*)\b", text) and re.search(
+            r"\b(?:differs? from|different from|does(?:n't| not) match|erine\w*|ei klapi|eroaa|poikkeaa|atšķiras|nesakrīt|"
+            r"skiriasi|nesutampa|avviker|stemmer ikke|skiljer|stämmer inte)\b", text):
+        return True
+    return (text.strip(" .?!") in ("why stock is wrong", "why is the stock wrong")
+            or bool(item and re.search(r"\b(?:wrong|incorrect|vale|väärä|nepareizs|neteisingas|feil|fel)\b", text)))
 
 
 def matches(rid, question, keywords):
@@ -355,7 +380,7 @@ def matches(rid, question, keywords):
         return False            # the AI's keywords name one topic, the person asked for all of them
     if rid != month_close.ID and question and month_close.matches(question, ""):
         return False            # the same: the check before closing a month names the VAT, the ledgers and the late entries
-    if rid != item_overview.ID and question and item_overview.matches(question, ""):
+    if rid != item_overview.ID and question and item_overview.matches(question, "") and not item_history(question, keywords):
         return False            # the same: everything about one item names its stock, orders and prices
     if rid != customer_overview.ID and question and customer_overview.matches(question, ""):
         return False
@@ -366,7 +391,7 @@ def matches(rid, question, keywords):
         return False
     if rid in (purchase_rises.ID, GROSS_PROFIT, PRICES) and new_sales_prices.matches(question, keywords):
         return False            # "new prices with a margin of 30 %" asks for prices
-    if rid == stocktaking.ID and item_history(question, keywords):
+    if rid in (stocktaking.ID, item_overview.ID) and item_history(question, keywords):
         return False
     if rid in _CLOSE:
         return _CLOSE[rid].matches(question, keywords)
@@ -470,9 +495,7 @@ def _sources(rid, spec):
     if rid == ORDER_STATUS:
         yield order_status.source(spec)
         return
-    if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
-        return  # Check each register at its read so the others can still answer.
-    if rid == YEAR or rid in _CLOSE or rid in _QUOTATIONS:
+    if rid in (YEAR, ITEM_STOCK, UNCONFIRMED_STOCK) or rid in _CLOSE or rid in _QUOTATIONS:
         return  # Each read is optional. Name unavailable registers in the answer.
     if rid == LEDGER:
         yield from ledger_check.sources(spec)
@@ -549,13 +572,13 @@ def _listing(session, reg, fields, *, unchecked=None):
             return refused
 
 
-def period_help(doc):
-    """Direct the caller to the date choices this answer actually declares."""
+def period_help(doc, given):
+    """Direct the caller to the date choices available for this request."""
     spec = doc["spec"]
     dates = {"sStartDate", "sEndDate", "month", "months", "from", "to", "until", "date", "since",
              "filed", "year", "previous_year", "against", "days", "weeks", "period", "old"}
     fields = [name for name, field in spec.items() if name in dates or field.get("type") == "date"]
-    if not fields:
+    if not fields or (doc["id"] == ITEM_STOCK and given.get("history") != "yes"):
         return "This answer has no period selection. Leave periods out."
     choices = ", ".join("spec." + name for name in fields)
     if "by" in spec:
@@ -1012,14 +1035,16 @@ def resolve_columns(rid, spec, language, select, where, sums, group_by):
         return select, where, sums, group_by
     split = "order" in spec if rid == ORDER_STATUS else rid == ORDERS and _per_warehouse(spec)
     options = dict(split=split, monthly=_month_rows(rid, spec), previous=rid in _MONTHLY_BY and _previous(spec))
-    if rid in _CLOSE or rid in _QUOTATIONS:
+    if rid in _CLOSE or rid in _QUOTATIONS or rid == ITEM_STOCK:
         options["split"] = spec
-    if rid == ITEM_STOCK:
-        options["split"] = spec.get("history") == "yes"
     if rid == PAYMENTS:
         options["split"] = spec.get("side") == "suppliers"
     printed = _headings(rid, language, **options)
     english = _headings(rid, "en", **options)
+    if rid == ITEM_STOCK and spec.get("history") == "yes" and item_movements.several(spec):
+        # A literal code containing commas can still win after the column names are resolved.
+        printed += item_movements.headings(language, {})
+        english += item_movements.headings("en", {})
     aliases = {en: local for en, local in zip(english, printed) if en not in printed}
     if rid == stocktaking.ID:
         aliases["Books quantity"] = printed[4]
@@ -1047,6 +1072,8 @@ def excel_spec(rid, field, value, language):
         return say(language, _WAITING[rid].PREFIX + "spec." + field), value
     if rid == ORDER_STATUS:
         return say(language, "cmp.order.spec." + field), reports._typed(value, "boolean") if field == "late" else value
+    if rid == ITEM_STOCK and field in _PERIOD:
+        return say(language, "cmp.moves." + field), value
     if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
         return stock_answers.excel_spec(field, value, language)
     if rid == YEAR:
@@ -1127,7 +1154,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
     reader = _Reader(session, records._now(), seconds=remaining() if remaining else SECONDS)
     token = erp.desktop_read_remaining.set(reader.remaining)
     try:
-        if rid in (ITEM_STOCK, UNCONFIRMED_STOCK):
+        history = rid == ITEM_STOCK and spec.get("history") == "yes"
+        if rid in (ITEM_STOCK, UNCONFIRMED_STOCK) and not history:
             answer = stock_answers.run(reader, rid, spec, language, hr_gate, select, where, sums, group_by,
                                        max_rows, full_table)
             if rid != ITEM_STOCK or answer.get("error") != "no_such_item" or "," not in spec["item"]:
@@ -1136,22 +1164,24 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             codes = item_overview._asked(spec["item"].split(","))
             if len(codes) < 2:
                 return answer
-            if spec.get("history") == "yes":
-                return dict(error="bad_spec", why=say(language, "cmp.goods.one_history"))
             rid, spec = item_overview.ID, {"item": codes}
             if stopped := refusal(ENTRIES[rid], spec, hr_gate):
                 return stopped
             select, where, sums, group_by = resolve_columns(rid, spec, language, select, where, sums, group_by)
-        if rid in _CLOSE or rid in _QUOTATIONS:
+        if history or rid in _CLOSE or rid in _QUOTATIONS:
             if rid in _QUOTATIONS:
                 header = _headings(rid, language, split=spec)
                 if rid == quotations.RESULTS and "decision" not in spec and header[3] in (sums or []):
                     raise reports.SpecError(say(language, "cmp.gp.no_sum"))
                 title, values, notes = quotations.run(reader, rid, spec, language, hr_gate, date.today())
             else:
-                module = _CLOSE[rid]
+                module = item_movements if history else _CLOSE[rid]
                 options = {"filtered": True} if rid == postings.ID and where else {}
                 header = module.headings(language, spec, **options)
+                if history:
+                    if sums and any(say(language, key) in sums for key in ("cmp.moves.after", "cmp.moves.cost")):
+                        raise reports.SpecError(say(language, "cmp.moves.no_sum"))
+                    options.update(full_table=full_table, filtered=where or bool(sums or group_by))
                 if rid == stocktaking.ID and sums:
                     raise reports.SpecError(stocktaking.text(language, "no_sum"))
                 if rid == item_prices.ID and sums:
@@ -1168,6 +1198,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 if isinstance(result, dict):
                     return result
                 title, values, notes = result
+                if history and getattr(reader, "single_item", None):
+                    header = module.headings(language, {})
                 if rid == item_overview.ID and getattr(reader, "single_item", None):
                     single = {"item": [reader.single_item]}
                     header = module.headings(language, single)
@@ -1179,6 +1211,12 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 if failure:
                     return failure
             match = _exact(rows, where, code_fields=(header[1],)) if rid == CARD_GAPS else None
+            if history:
+                many = item_movements.several(spec) and not getattr(reader, "single_item", None)
+                if not many and (sums or group_by):
+                    opening = say(language, "cmp.moves.opening")
+                    rows = [r for r in rows if r[header[1]] != opening]
+                match = _exact(rows, where, code_fields=header[:1] if many else header[2:4])
             if rid == stocktaking.ID:
                 match = _exact(rows, where, code_fields=header[:3])
             if rid == quotations.RESULTS and "decision" in spec:
@@ -1217,6 +1255,17 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID, item_prices.ID,
                        stocktaking.ID, year_close.ID, *_QUOTATIONS) and reader.unread:
                 answer.update(not_read=reader.unread, partial=True)
+            if history:
+                if reader.unread:
+                    answer["not_read"] = reader.unread
+                if item_movements.incomplete(reader, header, where, group_by):
+                    answer.update(partial=True, empty=False)
+                if many and answer["rows"] and not full_table:
+                    code = next(row[header[0]] for row in rows if match(row))
+                    if code in reader.open_items:
+                        answer["next"] = dict(tool="run_report", calls=[dict(id=rid, spec=dict(spec, item=code))])
+                elif not many and answer["rows"] and not full_table and getattr(reader, "stock_twice", False):
+                    answer["next"] = dict(tool="run_report", calls=[dict(id=STOCK_TWICE, spec={})])
             if rid == year_close.ID and answer["rows"] and not (full_table or where or group_by) and getattr(reader, "closing_entry", None):
                 answer["next"] = reader.closing_entry
             if rid == object_result.ID and reader.report_calls and not full_table and not group_by:

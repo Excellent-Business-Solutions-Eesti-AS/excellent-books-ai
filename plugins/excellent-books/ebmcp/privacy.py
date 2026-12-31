@@ -535,6 +535,13 @@ def names_people(result, register=None, doc=None) -> bool:
         return True
     if doc and (doc.get("module") in PEOPLE_MODULES or doc.get("id") in PEOPLE_REPORTS):
         return True
+    if doc and doc.get("id") == "MCP/item-stock" and isinstance(result, dict) and result.get("spec", {}).get("history") == "yes":
+        # Only the single-item table has the contact column. A comma can be part of a single code.
+        from .comparison_texts import say
+        from .page_texts import LANGUAGES
+
+        if any(say(language, "cmp.vat.contact") in result.get("header", ()) for language in LANGUAGES):
+            return True
     return _has_person_field(result)
 
 

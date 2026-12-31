@@ -2,6 +2,7 @@
 import re
 from calendar import monthrange
 from collections import Counter, defaultdict
+from datetime import date
 from decimal import Decimal
 from functools import partial
 
@@ -10,6 +11,7 @@ from .comparison_texts import TEXTS, plural, say
 
 HISTORY_ROWS = records.READ_CAP
 HISTORY_MONTHS = 24
+_LISTED = 5
 HISTORY = "ArtCode SerNr Location FileName TransNr TransDate Qty StockAffectf Invalid"
 OPEN = {"ORVc": ("OSFlag SerNr Closed OKFlag Location PlanShip OrdDate Reserved", "ArtCode Quant Shipd2 Shipd1 Location"),
         "POVc": ("OSFlag SerNr Closed OKFlag Location PlanShip TransDate", "ArtCode Quant Shipd2 PlanShipRow")}
@@ -24,7 +26,21 @@ _DOCS = {
     "StockTakeVc": ("stocktakings", "Qty", "TransDate Location"),
 }
 _KINDS = tuple(dict.fromkeys(kind for kind, *_ in _DOCS.values()))
-_ITEM = (r"\b(where did (my |our |the )?stock go|kuhu .*?(?:laoseis|artikkel \S+|artikli \S+ (?:laoseis|kogus)) .*?(?:kadus|kadunud)|where did item \S+ go|stock of (one |an? )?item|"
+_HAPPENED = (r"what happened to (?:this |the |my |our |these )?(?:item|article|product)s?|mis (?:juhtus|on juhtunud|on toimunud|toimus) (?:selle |nende )?(?:artikl(?:i|ite)ga|too(?:te|dete)ga)|"
+             r"mis on artikl(?:i|ite)ga \S+ .*\b(?:toimunud|juhtunud)|"
+             r"mitä (?:tälle |näille )?tuotte(?:elle|ille) .*?tapahtui|mitä (?:tälle )?tuotteelle tapahtui|"
+             r"kas notika ar (?:šo |šiem )?artikul(?:u|iem)|kas nutiko (?:šiai |šioms )?prek(?:ei|ėms)|"
+             r"hva (?:skjedde|har skjedd) med (?:denne |disse )?artik(?:kel(?:en)?|lene?)|"
+             r"vad (?:hände|har hänt) med (?:den här |de här )?artik(?:eln?|larna)|"
+             # The shelf against Books: only with a word for the item or the place.
+             r"(?:shelf|shelves|warehouse|items?)\b.*\b(?:less|fewer|more) than (?:the )?books|(?:less|fewer|more)\b.*\b(?:shelf|shelves|warehouse|items?)\b.*\bthan (?:the )?books|"
+             r"(?:laos|riiuli[ls]|artikl\w+)\b.*\b(?:vähem|rohkem) kui books")
+# These words name another subject, whatever happened to the item.
+_MONEY = r"\b(?:sales|sold|prices?|costs|value|valuation|accounts?|margins?|\w*müü[gk]\w*|\w*hin(?:d|na|da|nad|du)\w*|\w*väärtus\w*|\w*konto\w*)\b"
+_ELSEWHERE = _MONEY + (r"|\b(?:orders?|invoices?|bills?|groups?|cards?|count(?:s|ed|ing)?|stocktak\w*|"
+                       r"\w*tellimus\w*|\w*arve[ltdg]?\w*|\w*grup\w*|\w*inventuur\w*)\b")
+_ITEM = (r"\b("
+         r"where did (my |our |the )?stock go|kuhu .*?(?:laoseis|artikkel \S+|artikli \S+ (?:laoseis|kogus)) .*?(?:kadus|kadunud)|where did item \S+ go|stock of (one |an? )?item|"
          r"kuhu\b(?=.*\blaost\b).*\bkadu(?:s|sid|nud)\b|"
          r"(?:free|available) to promise\b|(?:mitu|palju)\b(?=.*\b(?:laos\w*|riiuli[ls]|tükki)\b).*\blubada\b|"
          r"item stock|(?:ühe )?artikli laoseis|how much of \S+(?: \S+)? is (?:free|in stock)|"
@@ -78,6 +94,8 @@ def entry(make, rid, item):
         label = " / ".join(_text(lang, key) for lang in ("en", "et"))
         spec[key] = dict(type="string", label=label + (" · " + ", ".join(_KINDS) if key == "kind" else ""))
     if item:
+        for field in ("sStartDate", "sEndDate"):
+            spec[field] = dict(type="date", label=" / ".join(say(lang, "cmp.moves." + field) for lang in ("en", "et")))
         spec["item"].update(required=True, label=spec["item"]["label"] + " · several items in one call: A,B,C")
     doc = make(rid, "modIN", _text("en", title), _text("et", title), _text("en", question),
                _text("et", question), _ITEM if item else _WAITING, spec)
@@ -94,11 +112,17 @@ def check_spec(item, spec, language):
     for key, choices in (("history", ("yes", "no")), ("kind", _KINDS)):
         if key in spec and spec[key] not in choices:
             raise reports.SpecError(_text(language, "choose", field=key, choices=", ".join(choices)))
+    if item:
+        from . import item_movements
+        item_movements.check_spec(spec, language, date.today())
 
 
-def headings(item, language, history):
+def headings(item, language, spec):
+    if spec and spec.get("history") == "yes":
+        from . import item_movements
+        return item_movements.headings(language, spec)
     keys = "warehouse stock deliveries reserved free sales purchases" if item else "document number date days warehouse rows contents effect"
-    return [_text(language, k) for k in ("date document number warehouse in out" if history else keys).split()]
+    return [_text(language, k) for k in keys.split()]
 
 
 def excel_spec(field, value, language):
@@ -186,8 +210,8 @@ def _number(q):
 
 
 def _list(text, parts, sep=", ", suffix="", total=None):
-    shown = (sep.join(parts[:5]) + suffix).rstrip(".")
-    more = (len(parts) if total is None else total) - 5
+    shown = (sep.join(parts[:_LISTED]) + suffix).rstrip(".")
+    more = (len(parts) if total is None else total) - _LISTED
     return shown + (" " + text("more", n=more) if more > 0 else "")
 
 
@@ -236,7 +260,18 @@ def _change(text, plus, minus):
     return _number(plus or minus) + " " + text("out" if minus else "in").lower()
 
 
-def _history(rows, warehouse, stock, missing, window, text, odd):
+def _differences(stock, balance, text, serial, *, changed=(), blank="", shown=_number, limit=None):
+    """Explain serial counting once, after the last difference the answer will show."""
+    key = "serial_difference" if serial else "mismatch"
+    notes = [text(key, wh=wh or blank, a=shown(stock[wh]), h=shown(balance[wh]))
+             for wh in sorted(stock.keys() | balance.keys()) if wh not in changed and stock[wh] != balance[wh]]
+    if serial and notes and (limit is None or limit > 0):
+        last = len(notes) if limit is None else min(limit, len(notes))
+        notes[last - 1] += " " + text("serial_reason")
+    return notes
+
+
+def _history(rows, warehouse, stock, missing, window, text, odd, serial):
     grouped, latest = Counter(), {}
     received = False
     for r in rows:
@@ -251,19 +286,16 @@ def _history(rows, warehouse, stock, missing, window, text, odd):
         key = kind, r.get("TransNr", ""), wh
         grouped[key] += _quantity(r, "Qty")
         latest[key] = max(latest.get(key, ("", 0)), (r.get("TransDate", ""), int(r.get("SerNr", 0))))
-    movements, balance, by_kind, numbers = [], Counter(), defaultdict(Counter), defaultdict(set)
+    balance, by_kind, numbers = Counter(), defaultdict(Counter), defaultdict(set)
     recent, invoices, counted, total = [], [], False, 0
     for key in sorted(grouped, key=latest.get, reverse=True):
         kind, number, wh = key
         day, q = latest[key][0], grouped[key]
         if kind == "StockTakeVc":
-            movements.append((day, text("counted", q=q), number, wh, "", ""))
             detail = text("stocktake", n=number, q=q)
             counted |= total < 5
         else:
-            name = text(kind) if "cmp.goods." + kind in TEXTS and kind.endswith("Vc") else kind
             plus, minus = max(q, 0), max(-q, 0)
-            movements.append((day, name, number, wh, plus, minus))
             if not q:
                 continue
             balance[wh] += q
@@ -280,9 +312,7 @@ def _history(rows, warehouse, stock, missing, window, text, odd):
     if invoices:
         odd.append(_list(text, invoices, " ") + ".")
     if not window and not {"ItemHistVc", "ItemStatusVc"}.intersection(missing):
-        for wh in sorted(stock.keys() | balance.keys()):
-            if stock[wh] != balance[wh]:
-                odd.append(text("mismatch", wh=wh, a=stock[wh], h=balance[wh]))
+        odd.extend(_differences(stock, balance, text, serial, limit=_LISTED - len(odd)))
         if any(stock.values()) and not received:
             odd.append(text("no_receipt"))
     parts, notes = [], []
@@ -296,7 +326,7 @@ def _history(rows, warehouse, stock, missing, window, text, odd):
     if recent:
         items = _list(text, recent, "; ", total=total)
         notes.append(text("latest", items=items) + (" " + text("count") if counted else ""))
-    return movements, notes
+    return bool(grouped), notes
 
 
 def _item(read, card, status, settings, spec, text, missing, window):
@@ -376,7 +406,6 @@ def _item(read, card, status, settings, spec, text, missing, window):
                       _change(text, q, 0) if reg in ("PUVc", "RetVc") else _change(text, 0, q))
             receipts.append(f"{_kind(text, reg)} {number} ({detail})")
     history = read("ItemHistVc", HISTORY, key=code)
-    movements, summaries = _history(history, warehouse, stock, missing, window, text, odd)
     if card.get("SerNrf") in ("1", "2"):
         numbers = [f"{r.get('Serial', '')} ({r.get('Location', '')}, {_number(_quantity(r, 'Quant'))})"
                    for r in read("SerBalVc", "Item Serial Location Quant", key=code)
@@ -413,7 +442,9 @@ def _item(read, card, status, settings, spec, text, missing, window):
         if card.get("Unittext2") and "ItemStatusVc" not in missing:
             second = sum(_quantity(r, "Instock2") for r in status if r.get("Location", "") == wh)
             units.append((f"{wh}: " if multiple else "") + text("second", b=second, unit2=card["Unittext2"]))
-    if not rows and not missing and not movements and not window:
+    # Shortages come first and share the five places with the history warnings.
+    has_history, summaries = _history(history, warehouse, stock, missing, window, text, urgent, card.get("SerNrf") == "1")
+    if not rows and not missing and not has_history and not window:
         waiting = [text("pending", items=_list(text, receipts))] if receipts else []
         return [], [text("empty", wh=warehouse) if warehouse else text("none", code=code)] + waiting
     if multiple:
@@ -443,7 +474,7 @@ def _item(read, card, status, settings, spec, text, missing, window):
         notes.append(_list(text, units, ". ") + ".")
     if not varieties:
         notes.append(text("formula"))
-    return movements if spec.get("history") == "yes" else rows, notes
+    return rows, notes
 
 
 _LABELS = {"INVc": "item", "MainStockBlock": "warehouse", "StockReservVc": "reserved", "ItemStatusVc": "stock",
@@ -471,9 +502,9 @@ def run(reader, rid, spec, language, hr_gate, select, where, sums, group_by, max
     from . import comparisons
 
     text = partial(_text, language)
-    item, history = rid == comparisons.ITEM_STOCK, spec.get("history") == "yes"
-    header = headings(item, language, history)
-    if item and not history and sums:
+    item = rid == comparisons.ITEM_STOCK
+    header = headings(item, language, spec)
+    if item and sums:
         raise reports.SpecError(text("no_sum"))
     today, missing, window = comparisons.date.today(), {}, []
     reader.unread = missing

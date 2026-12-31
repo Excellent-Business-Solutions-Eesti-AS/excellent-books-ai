@@ -135,6 +135,17 @@ def _spec(**given):
     return json.dumps(given, ensure_ascii=False)
 
 
+def _history_hint(seen, values, now, dates):
+    """A single code per read, with the same period for every item."""
+    if any("," in code for code in values):
+        values = []
+    codes = _in_a_row(seen, "ItemHistVc", "ArtCode", values, now, dates)
+    if not codes:
+        return ""
+    spec = _spec(item=",".join(codes), history="yes", **dates)
+    return _tell(seen, now, f"Compare stock with item history in one call: run_report {cmp.ITEM_STOCK} with spec={spec}.")
+
+
 def posting_call(sort, span, where, *, match=None, group_by=None, example=False):
     if group_by or (match or {}).keys() & (where or {}).keys():
         return ""
@@ -218,6 +229,8 @@ def after_records(session, register, sort, span, match, where, group_by, sums, n
         return ""
     fields = _filters(sort or "", span, match, where, group_by)
     field, values = next(iter(fields.items())) if len(fields) == 1 else ("", [])
+    if register == "ItemHistVc" and field == "ArtCode" and not (group_by or sums or (span and sort != field)):
+        return _history_hint(seen, values if rows else [], now, {})
     # Contact names only need an equality check for pairs. Never keep them in the session.
     names = {k for k in fields if k.casefold() in ("custname", "vename") or (register.casefold() == "cuvc" and k.casefold() == "name")}
     if names:
@@ -266,6 +279,10 @@ def after_report(session, rid, spec, rows, now):
         return rows and cmp.AFTER.get(rid, "")
     if rid in cmp.ENTRIES:
         seen["run", rid] = now
+    if rid == "IN/item-history":
+        dates = {key: spec[key] for key in ("sStartDate", "sEndDate") if spec.get(key)}
+        single = rows and all(key in dates or key == "f1" or value in ("", None) for key, value in spec.items())
+        return _history_hint(seen, _values(spec.get("f1")) if single else [], now, dates)
     field = _ONE_ITEM.get(rid, "")
     if field and any(k not in (field, "sStartDate", "sEndDate") and v not in ("", None) and (k, v) != ("history", "no") for k, v in spec.items()):
         field = ""

@@ -174,6 +174,7 @@ _OVERRIDES = {
     ("pldefvc", "code"): ("Price list code", "Hinnakirja kood"),
     ("plvc", "custcode"): ("Customer this price applies to", "Klient, kellele hind kehtib"),
     ("puvc", "transdate"): ("Goods receipt date", "Laosissetuleku kuupäev"),
+    ("retvc", "shrow"): ("Delivery row (from 0)", "Lähetuse rida (alates 0)"),
     ("puvc", "ordrow"): ("Order row (from 0)", "Tellimuse rida (alates 0)"),
     ("puvc", "ordered"): ("Ordered", "Tellitud"),
     ("puvc", "received"): ("Already received", "Varem saadud"),
@@ -923,6 +924,12 @@ _MESSAGES = {
     "delivery_part": (
         "The delivery will not have the whole order. Expected / ordered: {rows}.",
         "Lähetusele ei lähe kogu tellimus. Eeldatav kogus / tellitud kogus: {rows}."),
+    "return_delivery_row": (
+        "Row {rows} of this return does not name its delivery row. The stock will change, "
+        "but the item history will not show the return. Delivery {delivery} has this item "
+        "on rows {candidates} (SHRow, counted from 0).",
+        "Tagastuse real {rows} puudub lähetuse rida. Laoseis muutub, kuid artikli ajalukku see tagastus ei jõua. "
+        "Lähetuses {delivery} on see artikkel ridadel {candidates} (SHRow, loendatud nullist)."),
     "conversion_links": (
         "Existing deliveries: {deliveries}. Existing invoices: {invoices}. "
         "Check the quantities on the new document before you confirm it.",
@@ -1583,7 +1590,10 @@ def _render(value, language, *, tool=False):
     elif not et:
         language = "en"
     localized = language != "en"
-    if key in ("credit_history", "credit_history_limited", "credit_earlier"):
+    if key == "return_delivery_row" and not args.get("candidates"):
+        # Only the last sentence names the candidate rows, in every language.
+        template = template.rsplit(". ", 1)[0] + "."
+    elif key in ("credit_history", "credit_history_limited", "credit_earlier"):
         args = dict(args, history=_credit_history(args["history"], language))
     elif key in ("bank_fee_invoice", "bank_fee_line"):
         args = dict(args, fee=_money(args["fee"]))
