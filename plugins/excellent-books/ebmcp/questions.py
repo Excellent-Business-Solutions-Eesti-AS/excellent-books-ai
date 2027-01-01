@@ -10,7 +10,8 @@ NAMES = {"en": "English", "et": "Eesti", "fi": "Suomi", "lv": "Latviešu", "lt":
 
 # Group -> its questions. The ready answer that must come first in find_report, or None for a record or product help.
 GROUPS = {
-    "month": {"today": "today", "month": "month-overview", "sales": "sales-by-month", "sales_customers": "sales-by-month",
+    "month": {"today": "today", "approvals": "approvals", "month": "month-overview",
+              "sales": "sales-by-month", "sales_customers": "sales-by-month",
               "profit": "gross-profit-by-month", "profit_change": "profit-change", "object_result": "object-result", "suppliers": "purchases-by-month"},
     "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "compare": "customer-overview", "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
@@ -49,6 +50,7 @@ TEXTS = {
         "Vastused näitavad ainult seda, mida teie enda Excellent Booksi kasutaja näha tohib."),
     "ask.group.month": ("How is the business doing", "Kuidas ettevõttel läheb"),
     "ask.today": ("What needs my attention today?", "Mida pean täna tegema?"),
+    "ask.approvals": ("What is waiting for my approval?", "Mis ootab minu kooskõlastust?"),
     "ask.month": ("How did last month go?", "Kuidas eelmine kuu läks?"),
     "ask.sales": ("Compare this year's sales with last year by month.", "Võrdle selle aasta müüki eelmise aastaga kuude kaupa."),
     "ask.sales_customers": (

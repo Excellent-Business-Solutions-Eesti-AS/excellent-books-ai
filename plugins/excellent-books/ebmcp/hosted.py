@@ -490,7 +490,7 @@ class ConnectionPlans(approval.PlanStore):
                 self._expire(plan)
 
     def approve(self, plan_id, digest, acknowledged=False, *, via=None, files=None,
-                reservation=None, guard=nullcontext) -> None:
+                reservation=None, guard=nullcontext, decision=None) -> None:
         @contextmanager
         def while_running():
             # Take the shared drain lock only for the final swap, after the connection lock.
@@ -500,7 +500,7 @@ class ConnectionPlans(approval.PlanStore):
                 yield
 
         super().approve(plan_id, digest, acknowledged, via=via, files=files,
-                        reservation=reservation, guard=while_running)
+                        reservation=reservation, guard=while_running, decision=decision)
 
     def draining(self) -> bool:
         return self._write_drain.draining()

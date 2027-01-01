@@ -273,6 +273,25 @@ Mitme ettevõtte puhul nimetab tehisintellekt igas vastuses ettevõtte või, kui
 
 Ühendus töötab Teie enda Excellent Booksi kasutajana: selle, kellena logisite MyStandardiga sisse, või selle, mis on salvestatud lehel **Excellent Booksi ühendamine**. See näeb ja muudab ainult seda, mida see kasutaja tohib näha ja muuta, ning Excellent Books kontrollib neid õigusi igal päringul. Iga inimene kasutab oma Excellent Booksi kasutajat.
 
+## Teie ettevõtte kooskõlastusreeglid
+
+Kooskõlastamiseks vajate Excellent Booksi versiooni 8.5.56.1381 või uuemat.
+
+Küsige „Mis ootab minu kooskõlastust?“ Neid ülesandeid näete ka siis, kui küsite, mis vajab täna tähelepanu. Ühe dokumendi kohta võite küsida „Kes peab kooskõlastama ostuarve 482?“ Vastuses näete kooskõlastajaid ning võimaluse korral ka nende otsuseid ja kuupäevi.
+
+Kui dokument vajab kooskõlastust, salvestage see esmalt kinnitamata. Võite paluda AI-l saata müügiarve, ostuarve, müügitellimuse või pakkumise kooskõlastamiseks. Vaadake saatmise eelvaade üle kinnituslehel või vestluses, kui olete vestluses kinnitamise sisse lülitanud. Kui Books kooskõlastab dokumendi kohe, sest saatjal on õigus seda kooskõlastada, saate selle saata ainult kinnituslehel. Kui Books palub valida kooskõlastajad, pole dokumenti veel saadetud. Valige kooskõlastajad Booksi pakutud nimekirjast ja vaadake uus eelvaade üle.
+
+Kui dokument ootab teie kooskõlastust, paluge AI-l avada see kooskõlastamiseks. Siin ei saa ostutellimusi ega laosissetulekuid kooskõlastamiseks saata. Kui ülesanne on määratud teile, saate need kooskõlastada või tagasi lükata. Makseid ega personalidokumente ei saa siin kunagi kooskõlastada ega tagasi lükata. Tarnijale tehtavad tasumised jäävad mustandiks.
+
+1. Kontrollige kinnituslehel dokumenti, selle ridu ja kogusummat, lisatud failide nimesid ning teisi kooskõlastajaid. Failide sisu kontrollimiseks avage need Booksis.
+2. Kui Books võib ettevõtte reegli alusel dokumendi ka kinnitada, lugege hoiatust ja märkige vastav ruut. Kinnitamisel võib tekkida finantskanne.
+3. Valige **Kooskõlasta** või **Lükka tagasi**. Kui soovite jätta ülesande Booksis avatuks, valige **Sulge otsustamata**. Vestluses ei saa dokumenti kooskõlastada ega tagasi lükata.
+4. Naaske vestlusse. Kui AI lõpetas ootamise, paluge tal jätkata. Kontrollige tulemust. Dokument võib veel oodata teise inimese kooskõlastust.
+
+Kui müügiarve, ostuarve või müügitellimus on kooskõlastamiseks saatmata, ootab kooskõlastust või on tagasi lükatud, ei saa seda ühenduse kaudu kinnitada. Kui ühendus hoiatab, et kooskõlastust ei saanud kontrollida, kontrollige dokumenti enne jätkamist Booksis. Kui otsuse salvestamine jäi ebaselgeks, kontrollige tulemust Booksis enne uut katset.
+
+Kui müügitellimus vajab veel kooskõlastust või on tagasi lükatud, ei saa ühenduse kaudu sellest arvet ega lähetust koostada. Sama kehtib müügitellimuse koostamisel pakkumisest, mis vajab veel kooskõlastust või on tagasi lükatud. Ka Books keeldub sellisel juhul uut dokumenti koostamast.
+
 ## Mida kinnitamine teeb
 
 Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK) teeb sedasama, mis selle kinnitamine Excellent Booksis: arve kantakse pearaamatusse, tarne võtab laost kauba välja ja tellimus muudab tellitud koguseid. Laosissetulek salvestatakse juba kinnitatuna, seega laoseis muutub kohe. Laekumise kinnitamine (OK) vähendab müügiarve avatud summat. Eelvaade hoiatab iga sellise tegevuse eest ja ühtegi neist ei saa ühenduse kaudu tagasi võtta. Tarnijale tehtav tasumine salvestatakse ainult mustandina. Ruudu „Tellitud“ märgite Excellent Booksis ise.

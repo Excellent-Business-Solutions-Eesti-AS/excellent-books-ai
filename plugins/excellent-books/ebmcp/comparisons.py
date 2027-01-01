@@ -22,7 +22,7 @@ from . import payment_reminders
 from . import purchase_rises
 from . import new_sales_prices
 from . import vat_check
-from . import today
+from . import approval_answer, today
 from . import fixed_assets
 from . import month_close
 from . import bills_to_confirm
@@ -60,6 +60,7 @@ _CLOSE[new_sales_prices.ID] = new_sales_prices
 _CLOSE[vat_check.ID] = vat_check
 _CLOSE[orders_to_invoice.ID] = orders_to_invoice
 _CLOSE[today.ID] = today
+_CLOSE[approval_answer.ID] = approval_answer
 _CLOSE[month_close.ID] = month_close
 _CLOSE[fixed_assets.ID] = fixed_assets
 _CLOSE[bills_to_confirm.ID] = bills_to_confirm
@@ -299,6 +300,7 @@ _HOW_TO = re.compile(
 
 # The words of our own instructions and of the find_report description: an AI that read them asks with them. Longest first.
 _OWN_WORDS = sorted(((words, rid) for rid, several in {
+    approval_answer.ID: "approvals; approval status; kooskõlastused",
     MONTH: "how a month went for the owner; month results",
     month_close.ID: "whether a month can be closed",
     what_to_pay.ID: "what to pay; what to pay suppliers; what to pay to suppliers; which bills to pay; supplier payment proposal; one payment draft ready to plan",
@@ -389,6 +391,11 @@ def matches(rid, question, keywords):
         return False
     if rid == GROSS_PROFIT and object_result.matches(question, keywords):
         return False
+    if rid in (approval_answer.ID, bills_to_confirm.ID) and re.search(
+            r"\bapproval from me\b", question or keywords or "", re.I):
+        return rid == approval_answer.ID
+    if rid == approval_answer.ID and bills_to_confirm.matches(question or keywords, ""):
+        return False            # "Which bills can I approve?" asks for the purchase invoice list.
     if rid == item_prices.ID and (new_sales_prices.matches(question, keywords) or purchase_rises.matches(question, keywords)
                                  or any(re.search(ENTRIES[PRICES]["keywords"], s.casefold()) for s in (question, keywords) if s)):
         return False
@@ -1244,6 +1251,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                             break
                 amounts = [header[i] for i in (2, 3, 5, 6, 8)]
                 sums = [name for name in sums or amounts if name in amounts and selected and all(r[name] != "" for r in selected)]
+            if rid == approval_answer.ID and sums:
+                raise reports.SpecError(say(language, "cmp.approval.no_sum"))
             if rid == quotations.FOLLOW and header[5] in (sums or []):
                 match = reports._prepare_where(where)
                 if len({row[header[6]] for row in rows if match(row)}) > 1:
@@ -1271,6 +1280,9 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                     answer["next"] = dict(tool="run_report", calls=[dict(id=STOCK_TWICE, spec={})])
             if rid == year_close.ID and answer["rows"] and not (full_table or where or group_by) and getattr(reader, "closing_entry", None):
                 answer["next"] = reader.closing_entry
+            if (rid == approval_answer.ID and answer["rows"] and not (full_table or where or group_by)
+                    and getattr(reader, "approval_confirmation", None)):
+                answer["next"] = dict(tool="plan_record_change", calls=[reader.approval_confirmation])
             if rid == object_result.ID and reader.report_calls and not full_table and not group_by:
                 shown = [r[header[0]] for r in rows if match(r)][:len(answer["rows"])]
                 calls = [call for code, call in reader.report_calls if code in shown]

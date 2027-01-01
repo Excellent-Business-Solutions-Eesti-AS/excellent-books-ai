@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Callable, Optional
 
-from . import (approval, audit, changes, contacts, control, dates, documents, erp, preview_texts, privacy, receipt_warnings,
+from . import (approval, approvals, audit, changes, contacts, control, dates, documents, erp, preview_texts, privacy, receipt_warnings,
                unfinished_write, write_outcome, year_check)
 from .erp import FORM_CONTENT_TYPE, reply_problems
 from .money import total as money_total
@@ -1374,6 +1374,8 @@ def _prepare(session, vendor, location, lines, trans_date="", comment="", suppli
                                         cost_read="InPrice" in item_fields)
     warnings += receipt_warnings.future(settings(), trans_date, warnings)
     warnings += [w for w in dated if not w["msg"].startswith("year_")]
+    if ok:
+        warnings += approvals.review(session, "PUVc", None, True, language, header={"VECode": vendor_match["code"]})
     preview = {
         "status": "ready_to_post",
         "vendor": vendor_match["code"],

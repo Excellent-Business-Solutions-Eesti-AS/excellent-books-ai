@@ -178,6 +178,9 @@ def begin(plan, cfg):
         registers.update(slot["register"] for slot in plan.payload.get("attach", ()))
         envelope = plan.envelope
         count = len(plan.payload["lines"]) if envelope.kind == "goods_receipt" else len(envelope.writes)
+        if envelope.operation == "decide":
+            registers.add(plan.payload["register"])
+            count = 1
         _save(path, {"connection": connection, "registers": sorted(registers - {None}),
                      "server": envelope.server, "company": envelope.company,
                      "books_user": envelope.books_user, "kind": envelope.kind, "count": count,
@@ -198,6 +201,8 @@ def verified(plan, outcome: dict) -> bool:
     status = outcome.get("status")
     if status is not None:
         if status == write_outcome.REFUSED:
+            if plan.envelope.kind == "record_change" and plan.payload.get("approval") == "send":
+                return outcome.get("proof") == write_outcome.READ_BACK_PROOF
             return (plan.envelope.kind in ("record_change", "goods_receipt")
                     and outcome.get("proof") == write_outcome.WRITE_SEQUENCE_PROOF)
         return status in ("created", "updated", "not_saved", "not_attempted")

@@ -273,6 +273,25 @@ With several companies, the AI names the company in every answer or, if your que
 
 The connector works as your own Excellent Books user: the one you signed in as with MyStandard, or the one saved on the Connect Excellent Books page. It sees and changes only what that user may see and change, and Excellent Books checks those rights on every call. Each person uses their own Excellent Books user.
 
+## Your company’s approval rules
+
+Company approvals require Excellent Books 8.5.56 build 1381 or newer.
+
+Ask “What is waiting for my approval?” You can also see these tasks when you ask what needs your attention today. To check one document, ask “Who needs to approve purchase invoice 482?” The answer shows the people involved, their decisions and dates when available.
+
+If a document needs approval, save it without confirming it first. You can ask the AI to send a sales invoice, purchase invoice, sales order or quotation for approval. Review the request on the approval page or in chat if you enabled chat approval. If Books approves a document at once for a sender who may approve it, you can send it on the approval page only. If Books asks you to choose approvers, nothing has been sent yet. Choose from the people Books lists and review the new request.
+
+To decide on a document assigned to you, ask the AI to open it for approval. You cannot send purchase orders or goods receipts for approval here. You can approve or reject them if the task is yours. Payments and HR documents can never be approved or rejected here. Supplier payments stay drafts.
+
+1. On the approval page, check the document, its lines and total, the attached file names and the other approvers. Open the files in Books if you need to check their contents.
+2. Read the warning and tick the acknowledgement if the company rule can also confirm the document. Confirmation can create a ledger entry.
+3. Choose **Approve** or **Reject**. To leave the task open in Books, choose **Close without deciding**. A yes in chat cannot approve or reject a document.
+4. Return to the chat. If the AI stopped waiting, ask it to continue. Check the result. Another person may still need to approve the document.
+
+The connector blocks confirmation of a sales invoice, purchase invoice or sales order if approval is pending, missing or rejected. If you see a warning that approval could not be checked, check the document in Books before you continue. If the result of a decision is uncertain, check in Books before trying again.
+
+If a sales order still needs approval or was rejected, the connector refuses to create an invoice or delivery from it. The same applies to creating a sales order from a quotation that still needs approval or was rejected. Books also refuses these conversions.
+
 ## What approving does
 
 Approving can do more than save a record. Approving (OK) a document does what approving it in Excellent Books does: an invoice is posted to the ledger, a delivery moves stock out, and an order changes the quantities on order. A goods receipt is saved already approved, so stock moves in at once. Confirming an incoming payment lowers the customer invoice's open amount. The preview warns about each of these, and none can be undone through the connector. A supplier payment is saved only as a draft; you order it in Excellent Books.

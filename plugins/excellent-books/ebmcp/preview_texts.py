@@ -618,6 +618,9 @@ def outcome_summary(outcome, register, language, *, record_id=None):
 
 def _conversion_reason(outcome, language):
     """Why Books made no document from the source, or what is new on it after a lost reply."""
+    if outcome.get("from_record") and outcome.get("approval") in ("not_sent", "waiting", "rejected"):
+        source, _, number = outcome["from_record"].partition(":")
+        return f"{record_type(source, {}, language)} {number}. " + translated(language, "approval." + outcome["approval"])
     if found := outcome.get("conversion_found"):
         return render(message("conversion_found", numbers=", ".join(found)), language)
     if contact := outcome.get("conversion_hold"):
@@ -682,6 +685,25 @@ def _record_summary(outcome, register, language, record_id):
         return "\n".join(sentences) or copy["unsaved"]
     number = outcome.get("record_id") or outcome.get("document") or record_id
     target = " ".join(str(part) for part in (name, number) if part)
+    if status == "updated" and outcome.get("decision") in ("approve", "reject"):
+        key = "approval.you_approved" if outcome["decision"] == "approve" else "approval.you_rejected"
+        result = translated(language, key).format(document=target.lower())
+        if names := outcome.get("waiting_for"):
+            result += " " + translated(language, "approval.still_waits").format(people=", ".join(names))
+        elif outcome["approval"] == "waiting":
+            result += " " + translated(language, "approval.waiting")
+        if (outcome.get("register") or register) != "QTVc":
+            result += " " + translated(language, "approval.confirmed" if outcome["confirmed"] else "approval.unconfirmed")
+        return result
+    if outcome.get("approval") == "waiting" and not outcome.get("from_record"):
+        return f"{target}. " + translated(language, "approval.waiting")
+    if status == "updated" and outcome.get("approval") == "approved" and "confirmed" in outcome:
+        result = translated(language, "approval.sent_approved")
+        if (outcome.get("register") or register) != "QTVc":
+            result += " " + translated(language, "approval.confirmed" if outcome["confirmed"] else "approval.unconfirmed")
+        return result
+    if status == "not_saved" and outcome.get("approvers"):
+        return f"{target}. " + translated(language, "approval.choose") + " " + ", ".join(outcome["approvers"])
     if outcome.get("attachments_only") and status in ("updated", "already_attached", "not_attempted"):
         return target
     if (status in ("created", "updated", "written") or outcome.get("posted") is True
@@ -1507,7 +1529,7 @@ def message(key, **args):
 def _is_message(value):
     return (isinstance(value, dict) and value.keys() == {"msg", "args"}
             and isinstance(value["msg"], str)
-            and (value["msg"] in _MESSAGES or value["msg"].startswith("claim.") and value["msg"] in page_texts.EXTRA)
+            and (value["msg"] in _MESSAGES or value["msg"].startswith(("claim.", "approval.")) and value["msg"] in page_texts.EXTRA)
             and isinstance(value["args"], dict))
 
 
@@ -1556,6 +1578,9 @@ def _render(value, language, *, tool=False):
     if not _is_message(value):
         return value
     key, args = value["msg"], value["args"]
+    if key.startswith("approval."):
+        prefix = args["places"] + " — " if "places" in args else ""
+        return prefix + translated(language, key).format(**args)
     if key.startswith("claim."):
         prefix = ""
         if "lines" in args:
@@ -1694,7 +1719,7 @@ def _project(preview, format_message, *, tool=False, language="en"):
             if isinstance(value, list):
                 rendered = [_warning(entry, format_message) for entry in value]
                 result[key] = (" ".join(rendered) if tool and key == "warning"
-                               and result.get("status") == "ready_to_post" else rendered)
+                               and (result.get("status") == "ready_to_post" or result.get("action") == "batch") else rendered)
             else:
                 result[key] = _warning(value, format_message)
     if isinstance(result.get("refused"), list):

@@ -482,6 +482,8 @@ def _write_refusal(conn, plan):
         return refusal
     plan_cfg = conn.session.cfg.for_company(plan.envelope.company)
     registers = {erp.rest_register(path, plan_cfg.api_base) for _, path, _ in plan.envelope.writes}
+    if plan.envelope.operation == "decide":
+        registers.update(("ActVc", approval.plan_register(plan)))
     if "Attach2Vc" in registers:
         # A page pick still has a pending body here. The plan already names its target.
         registers.remove("Attach2Vc")
@@ -538,10 +540,12 @@ async def _read_approval_form(request: Request, store, reservation):
                 != "application/x-www-form-urlencoded"):
             return 400, {}, {}
         pairs = parse_qsl(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True,
-                          errors="strict", max_num_fields=3)
+                          errors="strict", max_num_fields=4)
     except (ValueError, ClientDisconnect):
         return 400, {}, {}
     form = dict(pairs)
+    if len(pairs) == 4 and set(form) != {"csrf", "digest", "ack", "decision"}:
+        return 400, {}, {}
     return (200, form, {}) if len(pairs) == len(form) else (400, {}, {})
 
 
@@ -688,6 +692,12 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
 
         def answered(status, *, used_plan=None):
             # A state outcome (a double click, a click after a decline): no strike (45c review N1).
+            if status == 409 and isinstance(used_plan, approval.Plan) and used_plan._decision:
+                lang = approval_page.plan_page_language(used_plan, query_language, language)
+                texts = dict(page_texts.hosted_copy(lang), title=page_texts.translated(lang, "approval.decision_title"),
+                             already_used=approval_page.decision_status(used_plan, lang))
+                return HTMLResponse(approval_page.render_message("already_used", language=lang, copy=texts),
+                                    status_code=status, headers=_HEADERS)
             return message("already_used" if used_plan is not None else "error", status,
                            plan=used_plan)
 
@@ -811,7 +821,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
             return answered(409, used_plan=plan if action == "approve" else None)
 
         acknowledged = form.get("ack") == "1"
-        if action == "approve" and plan.envelope.needs_ack and not acknowledged:
+        if action == "approve" and (plan.envelope.needs_ack or "ack" in form) and not acknowledged:
             return show_plan(cookies, conn, plan, language, query_language, status=400,
                              message="ack_required" + approval_page._ack_kind(plan.envelope))
 
@@ -839,7 +849,7 @@ def add_routes(mcp_server, sessions, approvers, env) -> None:
                 if not conn.plans.draining():
                     control.may_write(hosted=True)
                 conn.plans.approve(plan_id, digest, acknowledged, via=via, files=files,
-                                   reservation=reservation, guard=guard)
+                                   reservation=reservation, guard=guard, decision=form.get("decision"))
                 transition = "approved"
             else:
                 with guard():

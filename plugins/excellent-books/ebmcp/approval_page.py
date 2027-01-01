@@ -751,6 +751,8 @@ def plan_target(plan, language):
 
 
 def plan_action(plan, language):
+    if plan.envelope.operation == "decide":
+        return page_texts.translated(language, "approval.decide")
     return preview_texts.value(None, "action", plan.envelope.operation, language, connector=True)
 
 
@@ -848,6 +850,23 @@ def _evidence(evidence, register, language, copy):
     return sentences
 
 
+def decision_status(plan, language):
+    """Only the choice stored by the first click can be shown as selected."""
+    key = "approval.you_approved" if plan._decision == "approve" else "approval.you_rejected"
+    chosen = page_texts.translated(language, key).format(document=plan_target(plan, language).lower())
+    progress = (page_texts.translated(language, "approval.selected") if plan.state == "approved"
+                else page_texts.page_copy(language)["executing"])
+    return f"{chosen} {progress}"
+
+
+_DECISION_STYLE = (
+    'button.approve[value="approve"]{color:#fff;background:#090C42;border:1px solid #090C42}'
+    'button.approve.reject{color:#A1112E;background:#fff;border:1px solid #A1112E}'
+    'button.approve.reject:hover{background:#FDEEF1}'
+    'form.needs-ack:not(:has(input[name=ack]:checked)) button.approve.reject{opacity:1;'
+    'color:#3A3D6B;background:#fff;border-color:#7D80A6}')
+
+
 def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None, queued=(),
                 refresh=None, who=(), valid_for="", blocked=None, decline_all=None, hosted=False, unfinished=None,
                 company="", query_language=None):
@@ -857,13 +876,17 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
         return render_outcome(plan.outcome, plan_register(plan), language, copy, local=not hosted,
                               message=message, record_id=plan.payload.get("record_id"))
     check_unfinished = unfinished is not None and csrf is not None and blocked is None
-    title = f'{copy["title"]} - {company}' if company else copy["title"]
+    deciding = plan.envelope.operation == "decide"
+    title = page_texts.translated(language, "approval.decision_title") if deciding else copy["title"]
+    if company:
+        title += f" - {company}"
     parts = _page_start(language, title, refresh, form_referrer=hosted and csrf is not None,
                         local=not hosted,
-                        extra_style=_UNFINISHED_STYLE if check_unfinished else "")
+                        extra_style=(_DECISION_STYLE if deciding else "") + (_UNFINISHED_STYLE if check_unfinished else ""))
     if message:
         alert = not hosted and (message in _APPROVAL_ALERTS or message.startswith("ack_required"))
-        parts.append(_status(copy[message], alert=alert))
+        selected = deciding and plan._decision and message in ("approved", "hosted_approved", "executing")
+        parts.append(_status(decision_status(plan, language) if selected else copy[message], alert=alert))
     if blocked is not None:
         parts.append(_status(blocked))
     if not hosted:
@@ -886,18 +909,19 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
     envelope = plan.envelope
     if valid_for:
         parts.append(f"<p>{_text(valid_for)}</p>")
-    parts.append(f'<h2>{_text(copy["fields"])}</h2>')
+    if not deciding:
+        parts.append(f'<h2>{_text(copy["fields"])}</h2>')
     # A private key can appear in an ordinary text field, too.
     register = None if envelope.kind == "record_change" else plan_register(plan)
     parts.extend(_preview(privacy.mask_key_text(envelope.preview)[0], copy, register=register,
-                          language=language,
+                          language=language, deciding=deciding,
                           kind=envelope.kind, hide_secrets=hosted, pending=plan.state == "pending"))
-    if _changes_existing_record(envelope):
+    if not deciding and _changes_existing_record(envelope):
         parts.append(f'<p class="race">{_text(copy["race_gap"])}</p>')
     target = "chat_record" if language == "et" and not _changes_existing_record(envelope) else "target"
     parts.append("<dl>")
     for label, value in (("operation", plan_action(plan, language)),
-                         (target, plan_target(plan, language)),
+                         (target, None if deciding else plan_target(plan, language)),
                          ("server", envelope.server), ("company", envelope.company),
                          ("books_user", envelope.books_user), *who):
         if value is not None and value != "":
@@ -939,27 +963,41 @@ def render_plan(plan, path, *, language="en", copy=None, message=None, csrf=None
         # CSS dims Approve until the tick. The server also requires the tick for keyboard submits.
         parts.append('<div class="buttons">')
         actions = [(default_action, default_action)]
+        if blocked is None and deciding:
+            actions = []
+            for choice in ("approve", "reject"):
+                caption = page_texts.translated(language, "approval." + choice)
+                css = "approve" if choice == "approve" else "approve reject"
+                if check_unfinished:
+                    parts.append(f'<button type="submit" class="approve-disabled" disabled>{_text(caption)}</button>')
+                    css += " approve-enabled"
+                parts.append(f'<button type="submit" class="{css}" name="decision" value="{choice}" '
+                             f'formaction="{path}/approve{query}">{_text(caption)}</button>')
         if blocked is None:
             actions.append(("decline", "decline"))
-        if not hosted:
+        if not hosted and (not deciding or queued):
             actions.append(("decline-all", "decline_all"))
         for action, label in actions:
             button_class = action
+            caption = (page_texts.translated(language, "approval.close")
+                       if action == "decline" and deciding else copy[label])
+            if action == "approve" and plan.payload.get("auto_send"):
+                caption = page_texts.translated(language, "approval.send_button")
             if action == "approve" and check_unfinished:
                 parts.append(f'<button type="submit" class="approve-disabled" disabled>'
-                             f'{_text(copy[label])}</button>')
+                             f'{_text(caption)}</button>')
                 button_class += " approve-enabled"
             extra = ""
             if picks:
                 extra = " disabled" if action == "approve" else ' form="decline-form"'
             parts.append(f'<button type="submit" class="{button_class}"{extra} '
-                         f'formaction="{path}/{action}{query}">{_text(copy[label])}</button>')
+                         f'formaction="{path}/{action}{query}">{_text(caption)}</button>')
         parts.append("</div></form>")
         if picks:
             # Declining must neither require nor upload a file.
             parts.append(f'<form id="decline-form" method="post" action="{path}/decline{query}">'
                          f'{hidden}</form><script>{_PICKER_SCRIPT}</script>')
-    if decline_all is not None:
+    if decline_all is not None and (not deciding or queued):
         parts.append(_decline_all_form(*decline_all, copy))
     if not hosted:
         parts.append("</div>")
@@ -1043,10 +1081,13 @@ def _field_table(fields, copy, register=None, language="en"):
     return f'<table class="fields"><tr>{head}</tr>{"".join(rows)}</table>'
 
 
-def _preview_pairs(data, register, language, *, copy=None, batch=None, blanks=False, new_claim=False):
+def _preview_pairs(data, register, language, *, copy=None, batch=None, blanks=False, new_claim=False,
+                   deciding=False):
     """One row per value. `blanks`: the fields go to Books as they are, so an empty one is shown."""
     rows = []
     for field, caption in preview_texts.labels(register, data, language, new_claim=new_claim):
+        if deciding and field == "OKFlag":
+            caption = page_texts.translated(language, "approval.confirmed_books")
         if field in ("matched_on", "vendor_matched_on"):    # for the AI, as in the chat preview
             continue
         item = data[field]
@@ -1122,7 +1163,7 @@ def _row_table(lines, copy, register, language):
     return f'<div class="scroll"><table class="grid"><tr>{head}</tr>{rows}</table></div>'
 
 
-def _document_now(document, copy, register, language):
+def _document_now(document, copy, register, language, *, deciding=False):
     """The whole record as it is now (the plan's fingerprint covers all of it), folded: the header
     one field per row, the lines ONE table with a column per field (Task 33 run, 2026-11-23:
     tables in tables were unreadable). None when the shape is not the planner's."""
@@ -1134,7 +1175,7 @@ def _document_now(document, copy, register, language):
         return None
     parts = [f'<details class="document-now"><summary>{_text(copy["document_now"])}</summary>']
     if header:
-        parts.append(_preview_pairs(header, register, language))
+        parts.append(_preview_pairs(header, register, language, deciding=deciding))
     if lines:
         parts.append(_row_table(lines, copy, register, language))
     parts.append("</details>")
@@ -1175,12 +1216,57 @@ def _warning_fields(warning, register, language):
     return fields
 
 
-def _preview(text, copy, *, register=None, language="en", kind="", hide_secrets=False, pending=True):
+def _preview(text, copy, *, register=None, language="en", kind="", hide_secrets=False, pending=True,
+             deciding=False):
     return _with_connector_names(kind in _CONNECTOR_KINDS, _preview_drawn, text, copy, register=register,
-                                 language=language, kind=kind, hide_secrets=hide_secrets, pending=pending)
+                                 language=language, kind=kind, hide_secrets=hide_secrets, pending=pending,
+                                 deciding=deciding)
 
 
-def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_secrets=False, pending=True):
+def _decision_amount(data, register, language):
+    """The party and amount shown both on the page and in the plan summary."""
+    header = data["document_now"]["header"]
+    supplier = register in ("VIVc", "POVc", "PUVc")
+    names = ("VEName", "Addr0", "VECode") if supplier else ("Addr0", "CustName", "CustCode")
+    party = next((key for key in names if header.get(key, "").strip()), None)
+    total = {"VIVc": "PayVal", "PUVc": "TotUPrice"}.get(register, "Sum4")
+    if party:
+        field = party if party.endswith("Code") else "VEName" if supplier else "CustName"
+        yield preview_texts.label(register, field, language), header[party]
+    if header.get(total, "").strip():
+        label = preview_texts.label(register, "total" if register == "PUVc" else total, language)
+        yield label, f'{header[total]} {header.get("CurncyCode", "")}'.rstrip()
+
+
+def _decision_preview(data, copy, register, language):
+    document = data["document_now"]
+    head = document["header"]
+    name = preview_texts.record_type(register, data, language)
+    rows = {copy["chat_record"]: f'{name} {data["record_id"]}'}
+    rows.update(_decision_amount(data, register, language))
+    date = {"QTVc": "QTDate", "ORVc": "OrdDate", "POVc": "TransDate", "PUVc": "TransDate"}.get(register, "InvDate")
+    fields = [date, "ValidUntilDate" if register == "QTVc" else "DueDate"]
+    if register == "VIVc":
+        fields.append("InvoiceNr")
+    elif register == "PUVc":
+        fields.append("EXCVEInvoiceNr")
+    elif register != "POVc":
+        fields.extend(("CustOrdNr", "RefStr"))
+    for field in (*fields, "InvComment" if register == "IVVc" else "Comment"):
+        if head.get(field, "").strip():
+            label = "OrdDate" if register == "POVc" and field == "TransDate" else field
+            rows[preview_texts.label(register, label, language)] = head[field]
+    rows[page_texts.translated(language, "approval.decide_as")] = data["approval_person"]
+    if data["approval_people"]:
+        rows[page_texts.translated(language, "approval.people")] = data["approval_people"]
+    if data["approval_files"]:
+        rows[page_texts.translated(language, "preview.attachments")] = data["approval_files"]
+    return [_value(rows), _document_now(document, copy, register, language, deciding=True),
+            *_warning_section(data, copy, register, language)]
+
+
+def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_secrets=False, pending=True,
+                   deciding=False):
     """Render the stored preview as escaped tables and blocks, omitting empty values and internal keys."""
     try:
         data = json.loads(text)
@@ -1198,6 +1284,8 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
     if kind == "records":
         return _records_drawn(data, copy, register, language, hide_secrets, pending)
     data = preview_texts.project(data, language)
+    if deciding:
+        return _decision_preview(data, copy, register, language)
     parts, details, document = [], {}, None
     has_register = isinstance(register, str) and bool(register)
     if has_register:
@@ -1216,11 +1304,17 @@ def _preview_drawn(text, copy, *, register=None, language="en", kind="", hide_se
             parts.extend(_lines(value, copy, register, language, data.get("item_names", {}), data.get("expected_prices", {}),
                                 blanks=kind == "record_change",
                                 new_claim=register == "ExpVc" and data.get("action") == "create"))
+        elif key in ("approval_person", "approval_people", "approval_files"):
+            caption = {"approval_person": comparison_texts.say(language, "cmp.approval.person"),
+                       "approval_people": page_texts.translated(language, "approval.people"),
+                       "approval_files": page_texts.translated(language, "preview.attachments")}[key]
+            parts.append(f"<h2>{_text(caption)}</h2>{_value(value) or '–'}")
         elif key == "price_note":
             parts.append(f"<p>{_value(value)}</p>")
         elif key == "price_terms":              # what the price above is in
             parts.append(_preview_pairs(value, register, language))
-        elif key == "document_now" and (drawn := _document_now(value, copy, register, language)) is not None:
+        elif key == "document_now" and (drawn := _document_now(
+                value, copy, register, language, deciding=deciding)) is not None:
             document = drawn
         else:
             details[key] = value
@@ -1660,7 +1754,9 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
             parts.append(f"{copy['chat_record']}: {_chat_value(record)}")
         parts.extend(_chat_fields(_named_fields(display), register, language))
         parts.extend(_chat_pairs(data.get("price_terms", {}), register, language))
-        if envelope.operation == "approve" or envelope.needs_ack:
+        if envelope.operation == "decide" and not for_approval:
+            parts.extend(f"{label}: {_chat_value(value)}" for label, value in _decision_amount(display, register, language))
+        elif envelope.operation == "approve" or envelope.needs_ack:
             # Chat approval requires an existing record identified by the summary and changing
             # only its approval fields. The browser page shows the whole record for the rest.
             digest = (_chat_document_now(data.get("document_now"), register, copy, language)
@@ -1704,6 +1800,10 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
     parts.extend(_chat_value(source) for source in display.get("claim_sources", ()))
     if note := display.get("note"):
         parts.append(_chat_value(note))
+    # Keep the ledger warning next to the acknowledgement when a check failed.
+    if (envelope.needs_ack and isinstance(display.get("warning"), str)
+            and preview_texts.message("approval.unknown") in data.get("warnings", ())):
+        display = dict(display, warning=[*display["warnings"], display["warning"]], warnings=[])
     for warning in _person_warnings(display):
         if isinstance(warning, dict) and "why" in warning:
             parts.append(f"{copy['warning']}: {_chat_value(warning['why'])}")
@@ -1715,7 +1815,9 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
         for entry in refused:
             parts.extend(_chat_pairs(entry, register, language))
     if confirm := display.get("confirm"):
-        label = "note" if envelope.kind == "goods_receipt" else "warning"
+        sending = isinstance(data["confirm"], dict) and data["confirm"].get("msg") in (
+            "approval.send_preview", "approval.send_to")
+        label = "note" if sending or envelope.kind == "goods_receipt" else "warning"
         parts.append(f"{copy[label]}: {_chat_value(confirm)}")
     if envelope.needs_ack:
         parts.append(copy["chat_warning" + _ack_kind(envelope)])
@@ -2024,6 +2126,11 @@ class _Handler(BaseHTTPRequestHandler):
             if plan is None or plan.state != "pending":
                 # An unconsumed second page may still render expiry/done once. Approved and
                 # executing pages are read-only, including the dangerous decline-all action.
+                if (plan is not None and plan._decision and action == "approve"
+                        and form.get("digest") == [plan.envelope.digest()]
+                        and form.get("decision") != [plan._decision]):
+                    self._result(page_id, authority, plan, status=409)
+                    return
                 if plan is not None and plan.state in ("approved", "executing"):
                     authority.csrf = ""
                     if (action == "approve" and not plan.payload.get("attach")
@@ -2041,7 +2148,7 @@ class _Handler(BaseHTTPRequestHandler):
                                    consent_needed=action == "approve"):
                 return
             acknowledged = form.get("ack") == ["1"]
-            if action == "approve" and plan.envelope.needs_ack and not acknowledged:
+            if action == "approve" and (plan.envelope.needs_ack or "ack" in form) and not acknowledged:
                 self._respond(400, self._render_plan(plan, page_id, authority,
                                                     "ack_required" + _ack_kind(plan.envelope)))
                 return
@@ -2050,10 +2157,15 @@ class _Handler(BaseHTTPRequestHandler):
                     # The digest of the page the person saw, not the store's own (review NIT).
                     digest = form.get("digest", [])
                     marker = form.get("unfinished_marker", [])
+                    choices = form.get("decision", [])
+                    if len(choices) > 1:
+                        self._respond(400)
+                        return
                     checked = form.get("unfinished_checked") == ["1"] and len(marker) == 1
                     self.owner.store.approve(plan.plan_id, digest[0] if len(digest) == 1 else "",
                                              acknowledged, files=files, reservation=self._upload,
-                                             unfinished_marker=marker[0] if checked else None)
+                                             unfinished_marker=marker[0] if checked else None,
+                                             decision=choices[0] if choices else None)
                     if not plan.payload.get("attach"):
                         authority.approved_post = sha256(raw).digest()
                 elif action == "decline":

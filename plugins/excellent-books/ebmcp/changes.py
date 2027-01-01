@@ -67,7 +67,7 @@ from time import monotonic
 from typing import NamedTuple, Optional
 from xml.etree import ElementTree
 
-from . import (approval, apps, attachments, audit, claim_plan, config, control, credentials, customer_lines, dates, erp, page_texts,
+from . import (approval, approvals, apps, attachments, audit, claim_plan, config, control, credentials, customer_lines, dates, erp, page_texts,
                preview_texts, privacy, purchase_lines, receipt_warnings, register_fields, remote_catalog, report_html, unfinished_write, write_outcome, year_check)
 from .attachments import AttachedFile
 from .money import pad as pad_money, total as money_total
@@ -2319,6 +2319,11 @@ class Draft(NamedTuple):
     source: tuple = ()          # a conversion: the source document, (header, rows)
 
 
+def _check_activity_task(current, language):
+    if current and current.get("TodoFlag") == "6":
+        raise ChangeError(page_texts.translated(language, "approval.task"))
+
+
 def _draft(session, register, fields, rows, record_id, *, language, attach=None, from_record=None) -> Draft | dict:
     stopped = control.register_refusal(register, write=True)   # before the listing is read
     if stopped:
@@ -2377,6 +2382,8 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
         record_id, current, current_lines, raw = _find_whole(session, register, record_id)
         if current is None:
             raise ChangeError("No %s record %s was found." % (register, record_id))
+        if register == "ActVc":
+            _check_activity_task(current, language)
         preview = {"status": "planned", "register": register, "action": "update",
                    "record_id": record_id, "note": approval.APPLY_NOTE,
                    "document_now": {"header": _public_fields(current, register),
@@ -2489,6 +2496,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     if record_id and is_activity:
         # A request to clear OKFlag on a done activity gets the same refusal as any other edit.
         current, current_lines, current_raw = _read_whole(session, register, record_id)
+        _check_activity_task(current, language)
         if current and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(DONE_ACTIVITY_REFUSED % record_id)
     approving = _check_approval(register, header, lines, record_id)
@@ -2523,6 +2531,11 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
             raise ChangeError(CONFIRMED_RECEIPT_REFUSED % record_id)
         _check_required(register, header, lines, record_id, current_lines)
 
+    review = approvals.review(session, register, record_id, approving, language,
+                              header={**(current or {}), **header},
+                              before_change=current if lines or len(header) > 1 else None)
+    if isinstance(review, dict):
+        return review
     return_warnings = []
     if register == "RetVc":
         return_warnings = _return_delivery_rows(session, header, lines, current, current_lines)
@@ -2580,7 +2593,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     as_on_card(card)
     warnings = payment_warnings(session, register, lines, current if record_id else None,
                                 current_lines if record_id else None)
-    warnings += return_warnings
+    warnings += return_warnings + review
     if not record_id and register.casefold() == "opvc":
         warnings.append(message("payment_draft"))
     if not record_id and register.casefold() == "cuvc" and not planned_fields & {"cutype", "vetype"}:
@@ -2741,9 +2754,18 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
     one = (_draft_price if register in PRICE_FIELDS else _draft_confirmation if confirming else _draft_invoice if register == "IVVc"
            else _draft_delivery if register == "SHVc" else _draft_receipt if register == "PUVc" else _draft_order)
     drafts, seen, names, refused, started = [], {}, {}, [], monotonic()
+    held = None
     for number, record in enumerate(records, 1):
         try:
             draft = one(session, register, record, language)
+            if confirming and isinstance(draft, dict) and draft.get("approval"):
+                if held is None:
+                    held = draft
+                reason = page_texts.translated(language, "approval.held").format(
+                    index=number, total=len(records), kind=preview_texts.record_type(register, {}, language),
+                    number=draft["record_id"], reason=draft["why"])
+                refused.append((None, reason))
+                continue
             if isinstance(draft, dict):
                 return draft                    # stopped by the control file
             if confirming and register == "PUVc":
@@ -2764,6 +2786,8 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
         seen.update(dict.fromkeys(marks, number))
         drafts.append(draft)
     if refused:
+        if held is not None:
+            return {**held, "why": " ".join(said for _, said in refused)}
         first = refused[0][0]
         raise type(first)(" ".join([*(said for _, said in refused), "Nothing was planned."])) from first
     if register == "SHVc":
@@ -2787,14 +2811,36 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
             preview["price_note"] = notes[0]
             for record in shown:
                 record.pop("price_note", None)
-    once, warned = {}, lambda record: {w["msg"] for w in record.get("warnings", ()) if isinstance(w, dict) and "msg" in w}
-    everywhere = set.intersection(*map(warned, shown))
+    warned = [{w["msg"] for w in record.get("warnings", ()) if isinstance(w, dict) and "msg" in w}
+              for record in shown]
+    everywhere = set.intersection(*warned)
+    once, common = {}, {}
+    # Keep a single warning on its document. For a subset, identify each affected document or source order.
+    for key in ("approval.rule", "approval.unknown"):
+        affected = [i for i, keys in enumerate(warned) if key in keys]
+        if len(affected) < 2:
+            continue
+        if key in everywhere:
+            common[key] = message(key)
+        else:
+            places = []
+            for i in affected:
+                payload = drafts[i].payload
+                number = payload["record_id"] or payload["from_record"].partition(":")[2]
+                places.append(f"{preview_texts.record_place(i + 1, len(shown))} ({number})")
+            common[key] = message(key, places=", ".join(places))
+    if confirming and common:
+        preview["warning"] = [*common.values(), preview["warning"]]
+    else:
+        once.update(common)
     # These name their customer themselves. The lines of a credit limit do not: they stay together under the record.
     same = Counter(json.dumps(w, sort_keys=True) for record in shown for w in record.get("warnings", ())
                    if isinstance(w, dict) and str(w.get("msg")).startswith(("debt_overdue", "debt_credits", "debt_note")))
     for record in shown:
         own = []
         for warning in record.pop("warnings", ()):
+            if isinstance(warning, dict) and warning.get("msg") in common:
+                continue
             if key := _SAID_ONCE.get(warning.get("msg")) if isinstance(warning, dict) and warning.get("msg") in everywhere else None:
                 once[key] = message(key)
             elif same[text := json.dumps(warning, sort_keys=True)] > 1:
@@ -3429,6 +3475,17 @@ def _changed_since(planned: dict, current: dict, current_lines: dict) -> list:
     return changed
 
 
+def _confirmation_check(session, planned, header):
+    try:
+        current = planned["document_header"] or {}
+        review = approvals.review(session, planned["register"], planned["record_id"], True,
+                                  planned["preview_language"], dispatch=True, header={**current, **header},
+                                  before_change=current if planned["lines"] or len(header) > 1 else None)
+    except Exception as exc:
+        return {"why": write_outcome.before_write_why(exc, write_outcome.NOT_SENT)}
+    return review if isinstance(review, dict) else None
+
+
 def _before_writing(session, planned: dict, envelope: approval.Envelope,
                     register: str, record_id: str, header: dict):
     """The checks just before the write; anything refused here wrote nothing."""
@@ -3457,6 +3514,11 @@ def _before_writing(session, planned: dict, envelope: approval.Envelope,
     if record_id:
         if writing_fields and register.casefold() == "trvc":
             _check_manual_transaction(session, record_id, planned["document_header"])
+        # A concurrent edit during the approval check must still fail the fingerprint.
+        if envelope.operation == "approve" and (register in approvals.STATUS_REGISTERS
+                or register in ("POVc", "PUVc") and (planned["lines"] or len(header) > 1)):
+            if refusal := _confirmation_check(session, planned, header):
+                return refusal
         current, current_lines, raw = _read_whole(session, register, record_id)
         if current is None:
             raise RecordChanged("%s record %s is no longer there. Nothing was written."
@@ -3489,6 +3551,12 @@ def _execute(session, approved: approval.Approved, still_allowed) -> dict:
     plan = approved._store.get(approved.plan_id)
     if not isinstance(plan, approval.Plan) or plan.envelope != approved.envelope:
         return {"error": "refused", "why": "A live approval for this plan and connection is required."}
+    if plan.envelope.operation == "decide":
+        from . import approval_decide
+        return approval_decide.execute(session, approved, plan)
+    if plan.payload.get("approval") == "send":
+        from . import approval_send
+        return approval_send.execute(session, approved, plan)
     if plan.payload.get("from_record"):
         from . import conversions
         return conversions.execute(session, approved, plan)
@@ -3691,7 +3759,8 @@ def _execute_records(session, approved, plan, still_allowed) -> dict:
                 except Exception:
                     pass                                # it only explains more
             if unsent:
-                result = {"why": result.get("note", write_outcome.NOT_SENT)}
+                result = {"why": result.get("note", write_outcome.NOT_SENT),
+                          **{k: result[k] for k in ("approval", "people", "next") if k in result}}
             out.put(number, bucket, dict(entry, **{k: v for k, v in result.items() if k != "register"}))
         else:
             out.put(number, write_outcome.NOT_ATTEMPTED, dict(entry, why=why))
@@ -3915,7 +3984,7 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
     try:
         _check_write_crash(session, register)
         try:
-            _before_writing(session, planned, envelope, register, record_id, header)
+            review = _before_writing(session, planned, envelope, register, record_id, header)
             if purchase_item:
                 absent_before = _purchase_items(session, header) == []
         except ChangeError:
@@ -3941,6 +4010,14 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
                     # saved, so no further form goes out (Sol re-check of a68b191d, MUST 1).
                     return _unverified(register, "", "server_wrote_between_forms", len(lines),
                                        approved=approved)
+                if not record_id and envelope.operation == "approve" and register in approvals.STATUS_REGISTERS:
+                    review = _confirmation_check(session, planned, header)
+                if review:
+                    audit.record("apply_record_change", register=register, outcome="failed",
+                                 reason="not_attempted", lines=len(lines), **audit.approval_facts(approved))
+                    return {"status": write_outcome.NOT_ATTEMPTED, "register": register,
+                            "record_id": record_id, "note": review["why"],
+                            **{k: review[k] for k in ("approval", "people", "next") if k in review}}
                 response = session.request(session.cfg.origin + path,
                                            form_body.encode("ascii"), headers,
                                            method=method, approved=approved)

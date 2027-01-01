@@ -5,7 +5,7 @@ from collections import Counter
 from decimal import Decimal
 from xml.etree import ElementTree
 
-from . import approval, audit, changes, control, customer_lines, documents, erp, unfinished_write, write_outcome, year_check
+from . import approval, approvals, audit, changes, control, customer_lines, documents, erp, unfinished_write, write_outcome, year_check
 from .preview_texts import message
 
 
@@ -113,14 +113,19 @@ def _snapshot(session, source, number, target):
                 f"Invoice {number} already has credit notes {', '.join(links[target])}. "
                 "If a draft exists, change or approve it. For the part left, plan a credit note "
                 f"in IVVc with InvType 3, CredInv {number} and rows with positive quantities and prices.")
-    for reg in documents._LINK_SEARCHES[source] if source == "ORVc" else ():
+    return header, rows, digest, links
+
+
+def _order_links(session, number, target):
+    links = {}
+    for reg in documents._LINK_SEARCHES["ORVc"]:
         try:
             links[reg] = _linked(session, reg, number)
         except (changes.ChangeError, erp.ErpError, OSError):
             if reg == target:
                 raise
             links[reg] = None               # the other register only informs the preview
-    return header, rows, digest, links
+    return links
 
 
 def _fields(values, names):
@@ -277,6 +282,8 @@ def draft(session, register, from_record, language):
         raise changes.ChangeError(f"The field listing for {register} is unavailable.")
     try:
         header, rows, digest, links = _snapshot(session, source, number, register)
+        if source == "ORVc":
+            links = _order_links(session, number, register)
     except (control.Stopped, erp.SignInAgain, erp.CompanyAccessError):
         raise
     except (erp.ErpError, OSError) as exc:
@@ -285,6 +292,11 @@ def draft(session, register, from_record, language):
         raise changes.ChangeError("The Books build changed. Plan the document again.")
 
     warnings = [message("conversion_credit" if source == "IVVc" else "conversion")]
+    if source in ("ORVc", "QTVc"):
+        review = approvals.review(session, source, number, False, language, conversion=True)
+        if isinstance(review, dict):
+            return review
+        warnings += review
     if source == "IVVc":
         warnings += changes.credit_stock_warning(session, number, header.get("TransDate", ""))
     if (source, register) == ("ORVc", "IVVc") and (part := _part(header, rows)):
@@ -406,7 +418,19 @@ def _convert(session, approved, plan, target):
     try:
         changes._check_write_crash(session, target)
         sequence = changes._server_sequence(session, target)    # before the last look: nothing slow between that and the request
+        if source in ("ORVc", "QTVc"):
+            try:
+                review = approvals.review(session, source, number, False, plan.payload["preview_language"],
+                                          conversion=True, dispatch=True)
+            except Exception as exc:
+                return {"status": "not_attempted", "note": write_outcome.before_write_why(exc, write_outcome.NOT_SENT)}
+            if isinstance(review, dict):
+                return {"status": "not_attempted", "note": review["why"], "from_record": plan.payload["from_record"],
+                        **{k: review[k] for k in ("approval", "people", "next") if k in review}}
+        # The order can change during the link searches. Read it last.
+        order_links = _order_links(session, number, target) if source == "ORVc" else {}
         header, _, digest, links = _snapshot(session, source, number, target)
+        links.update(order_links)
     except Exception as exc:
         if source == "IVVc" and isinstance(exc, changes.ChangeError):
             return {"status": "not_attempted", "note": f"{exc} Nothing was sent."}

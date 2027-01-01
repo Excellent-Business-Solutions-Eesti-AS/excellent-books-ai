@@ -40,14 +40,19 @@ DESKTOP_LOCK_WAIT_SECONDS = 10
 DESKTOP_CALL_BUDGET_SECONDS = 45
 _WAIT_SLICE_SECONDS = 0.05
 KINDS = frozenset({"record_change", "records", "goods_receipt", "items", "contacts"})
-OPERATIONS = frozenset({"create", "update", "approve", "batch"})
+OPERATIONS = frozenset({"create", "update", "approve", "batch", "decide"})
+DECISIONS = ("approve", "reject")  # order of the two alternatives in a decision envelope
 
 # A preview's note on how it is approved. Local and plugin: apply_approved opens the window on
 # the person's computer. Hosted (server._plan swaps them by HOSTED_NOTES): the person opens the
 # preview's approve_url and presses Approve there (Task 51 review MUST 1).
 APPLY_NOTE = preview_texts.message("apply_note")
+DECIDE_NOTE = ("Call apply_approved with the plan_id to open the approval page. "
+               "The person approves or rejects the document there. Never ask for the decision in chat.")
 ITEMS_NOTE = preview_texts.message("items_note")
 HOSTED_NOTES = {
+    DECIDE_NOTE: ("Give the person approve_url to approve or reject the document on the approval page. "
+                  "Then call apply_approved with the plan_id. Never ask for the decision in chat."),
     preview_texts.english_message(APPLY_NOTE): preview_texts.message("hosted_apply_note"),
     preview_texts.english_message(ITEMS_NOTE): preview_texts.message("hosted_items_note"),
 }
@@ -194,6 +199,7 @@ class Plan:
     _approved_wall: Optional[float] = field(default=None, repr=False)
     _approval_id: Optional[str] = field(default=None, repr=False)
     _via: Optional[str] = field(default=None, repr=False)
+    _decision: Optional[str] = field(default=None, repr=False)
     _next_write: int = field(default=0, repr=False)
     _created_id: Optional[str] = field(default=None, repr=False)
 
@@ -613,13 +619,21 @@ class PlanStore:
 
     def approve(self, plan_id, digest: str, acknowledged: bool = False, *, via: Optional[str] = None,
                 unfinished_marker: str | None = None, files=None, reservation=None,
-                guard=nullcontext) -> None:
+                guard=nullcontext, decision=None) -> None:
         self._check_owner(plan_id)
         plan, session = self._snapshot(plan_id)
         if plan.state == "executing":
             raise InProgress("This plan is executing.")
         if digest != plan.envelope.digest():
             raise ApprovalError("The approval does not match the preview.")
+        if via == "chat" and plan.payload.get("auto_send"):
+            raise ApprovalError("Choose on the approval page.")
+        if plan.envelope.operation == "decide":
+            if (via == "chat" or decision not in DECISIONS or len(plan.envelope.writes) != 2
+                    or plan.payload.get("approval") != "decide"):
+                raise ApprovalError("Choose on the approval page.")
+        elif decision is not None:
+            raise ApprovalError("Unexpected decision.")
         if plan.envelope.needs_ack and acknowledged is not True:
             raise ApprovalError("Acknowledge the ledger or stock warning first.")
         if via == "chat" and (files or any(s["route"] == "page"
@@ -642,6 +656,8 @@ class PlanStore:
                 self._check_current(plan, session)
                 if plan.state == "approved":
                     return  # A repeated click must not renew an approval's lifetime.
+                if decision is not None:
+                    candidate = replace(candidate, _decision=decision)
                 self._approve_plan(candidate, via, unfinished_marker)
                 self._take_files(plan_id, budget, size)
                 self._changed.notify_all()
@@ -818,6 +834,10 @@ class PlanStore:
         if (plan is None or plan.state != "executing" or plan._approval_id != approved.approval_id
                 or plan._next_write >= len(plan.envelope.writes)):
             return False
+        if plan.envelope.operation == "decide":
+            # Alternatives, never a sequence. Even skip_next cannot advance to the other wire.
+            return (not skipping and plan._next_write == 0 and plan._decision in DECISIONS
+                    and triple == plan.envelope.writes[DECISIONS.index(plan._decision)])
         expected = plan.envelope.writes[plan._next_write]
         if skipping:
             return triple == expected

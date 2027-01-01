@@ -9,10 +9,10 @@ from datetime import timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import (contracts_due, control, deliver_today, erp, goods_way, money_ahead, orders_to_invoice, payment_reminders, quotations,
+from . import (approval_answer, approvals, contracts_due, control, deliver_today, erp, goods_way, money_ahead, orders_to_invoice, payment_reminders, quotations,
                records, register_fields, reports, stock_answers, stock_lasts, what_to_pay)
 from .comparison_texts import amount_text, say
-from .year_check import _read, _show, _valid
+from .year_check import _read, _show, _valid, time_limit
 
 ID = "MCP/today"
 SECONDS = 60            # for the whole answer
@@ -271,6 +271,38 @@ def _look(topic, day, reader):
     return found, "slow" if reader.remaining() <= 0 else "denied" if reader.denied else "unread"
 
 
+def _personal(day, reader):
+    """The personal list can span several areas. Show it once in the whole-day overview."""
+    from . import comparisons as cmp
+
+    if reader.remaining() <= 0:
+        return None, [], True
+    rules = approvals._company_rules(reader.session, fresh=False)
+    if not any(r.get("Closed", "0") == "0" for r in rules or ()):
+        return None, [], False
+    unavailable = [approval_answer.text(day.language, "unread")]
+    if reader.remaining() <= 0 or cmp.refusal(cmp.ENTRIES[approval_answer.ID], {}, day.hr_gate):
+        return None, unavailable, True
+    # Identity and link lookups also use the session directly.
+    token = erp.desktop_read_remaining.set(reader.remaining)
+    try:
+        with time_limit(reader, 10):
+            title, rows, notes = approval_answer.run(reader, {}, day.language, day.hr_gate, day.today)
+            if reader.remaining() <= 0:
+                return None, unavailable, True
+    except (erp.RestApiNotAllowed, erp.SignInAgain, erp.CompanyAccessError, control.Stopped):
+        raise
+    except (erp.ErpError, erp.HTTPException, OSError, ValueError):
+        return None, unavailable, True
+    finally:
+        erp.desktop_read_remaining.reset(token)
+    if not rows:
+        return None, notes if reader.unsure else [], bool(reader.unsure)
+    urgent = [f"{kind} {number}: {party}" + (f" ({day.money(amount, unit)})" if amount != "" else "")
+              + (f" – {since}" if since else "") for kind, number, party, amount, unit, since in rows[:_TOP]]
+    return (title, len(rows), "", "; ".join(urgent), approval_answer.text(day.language, "question")), notes, False
+
+
 def run(reader, spec, language, hr_gate, today):
     from . import comparisons as cmp
 
@@ -292,15 +324,16 @@ def run(reader, spec, language, hr_gate, today):
         if why:
             missing[why].append(topic.key)
 
-    table = []
+    personal, extra, unsure = _personal(day, part(1)) if "area" not in spec else (None, [], False)
+    table = [personal] if personal else []
     for topic in topics:
         if (one := found[topic.key]) and (one.count or one.count == ""):
             table.append((day.text("topic." + topic.key), one.count, "" if one.total is None else float(one.total),
                           "; ".join(one.urgent), _ask(language, topic.ask)))
     names = lambda keys: ", ".join(day.text("topic." + t.key) for t in topics if t.key in keys)
-    unsure = any(missing.values())
+    unsure = unsure or any(missing.values())
     notes = [day.text("rows", n=len(table)) if table else day.text("none_read" if unsure else "none", names=names(found))]
     notes += [day.text(why, names=names(keys)) for why, keys in missing.items() if keys]
     if table:
         notes.append(day.text("basis", base=day.base or say(language, "cmp.contract.base_currency")))
-    return day.text("name"), table, [*notes, day.text("limits")]
+    return day.text("name"), table, [*notes, " ".join([*extra, day.text("limits")])]

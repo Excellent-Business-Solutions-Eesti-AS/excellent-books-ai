@@ -80,7 +80,8 @@ def add_checks(session, draft, shared) -> None:
         unread.append("years")
     if unread:
         warnings.append(message("receipt_unchecked", checks=unread))
-    draft.preview.pop("warnings", None)
+    # Keep the company's approval warning alongside the stock checks.
+    warnings += [w for w in draft.preview.pop("warnings", ()) if w.get("msg", "").startswith("approval.")]
     if warnings:
         draft.preview["warnings"] = warnings
     draft.preview["warning"] = message("receipt_approval")

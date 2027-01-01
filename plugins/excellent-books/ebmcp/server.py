@@ -97,7 +97,7 @@ _INSTRUCTIONS = """This connector works with data from Excellent Books. @@TOOLS@
   an alternative if one is supplied.
 - Empty? Check settings/pitfalls, never "there is no data". Use product_help for Excellent Books how-to questions, cite its links and never invent product behaviour.
 - Answer in the language of the question.@@GUIDE@@
-find_report first for: what needs me today;month results;why profit changed;object result;money ahead;what to pay;late payers, reminders;sales/purchases/gross profit by month;ledger/stock/assets vs account;year change, closing entry;
+find_report first for: what needs me today;approvals;month results;why profit changed;object result;money ahead;what to pay;late payers, reminders;sales/purchases/gross profit by month;ledger/stock/assets vs account;year change, closing entry;
 month close, VAT check, late entries;postings: account, text, amount;e-invoices to enter;confirm purchase invoices;confirm goods receipts;received not invoiced;prices: below cost, rises, new;
 orders: status, to invoice, deliver;incoming goods;what to buy for open sales orders=MCP/open-orders-against-stock;
 item prices;item history, why stock is wrong;item table;customer table;supplier table;stock: free, unsold, to buy, runs out, drafts, left twice, settings;serials, expiry;quotations;stocktaking;can't confirm/change;
@@ -105,12 +105,12 @@ contracts to invoice;card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
 Unknown field? describe_register.
 One call at a time to Books.
-find_report(question): non-English? English keywords. Use `run`, never guess a report id.
+find_report(question): English keywords if needed. Use `run`, never guess a report id.
 run_report(id,spec): `language`, periods. where/sum/group_by: headings.
 @@HOSTED_REPORTS@@find_records(register, sort, range): balances, record details. where={key:[≤100]}. ARVc/APVc receivables/payables. RVal=OUTSTANDING, never turnover. Price lists PLDefVc max_rows=200.
 show_documents(register,numbers): 1-3, TRVc printed no. links=true.
 download_file: pdf|name. Relay `printed`.
-run_report/find_records download="excel": give link/path.
+run_report/find_records download="excel": link/path.
 """
 
 # The Claude guide names Anthropic and Claude Desktop: the plugin points to none (its own skill
@@ -1250,7 +1250,9 @@ def _control_refusal(write: bool = False) -> Optional[dict]:
 
 def _write_registers(envelope, api_base: str) -> list:
     """The registers an approved plan writes, including conversion targets."""
-    found = (erp_mod.write_register(write, api_base) for write in envelope.writes)
+    found = {erp_mod.write_register(write, api_base) for write in envelope.writes}
+    if envelope.operation == "decide":
+        found.add(envelope.target.partition(" ")[0])
     return sorted({register for register in found if register})
 
 
@@ -1682,7 +1684,8 @@ async def find_report(question: Annotated[str, Field(description=(
                       company: str | int | None = None) -> dict:
     """Find Excellent Books reports with run cards. For close results, `more` lists other runnable reports as id: title.
 
-    One report answers each of these, so search here before reading registers: what needs the person today (a morning
+    One report answers each of these, so search here before reading registers: approvals (MCP/approvals), what waits for my approval
+    or the approval status of one document (document="VIVc:482"); what needs the person today (a morning
     overview); how a month went for the owner; why the profit is bigger or smaller than before; whether there is enough money in the next weeks; which customers pay late and if it is getting worse; whom to
     remind about unpaid invoices today (`reminders` holds the data for the texts); sales, purchases or gross profit by month, customer or item; whether a month can be closed and what is still open in it; why the sales or purchase ledger does not
     match its account, or the stock value the stock account; whether Books is ready for the new year; whether the closing entry for the year is done; stock not sold; orders short of stock
@@ -2809,13 +2812,20 @@ def _plan_summary(plan, language, cfg, *, for_approval=False):
                                               for_approval=for_approval)
     if for_approval or (summary and len(summary) <= 3000):
         return summary
-    return approval_page.plan_target(plan, language)
+    target = approval_page.plan_target(plan, language)
+    if plan.payload.get("auto_send"):
+        target += "\n" + page_texts.translated(language, "approval.auto_send")
+        if plan.envelope.needs_ack:
+            target += "\n" + page_texts.translated(language, "approval.automatic")
+    return target
 
 
 def _chat_confirmation(store, plan, language, *, cfg=None, conn=None):
     """Chat approval has the same eligibility when planning and applying. Inside a pinned
     settings read the plugin's chat word and connection come from that read, the one the owner
     check used (Astra recheck of 3485c9a, MUST 3). Hosted uses the grant's sign-in choice."""
+    if plan.envelope.operation == "decide" or plan.payload.get("auto_send"):
+        return None
     if any(slot["route"] == "page" for slot in plan.payload.get("attach", ())):
         return None  # The person must choose the file on the approval page.
     if conn is not None:
@@ -3141,8 +3151,16 @@ async def plan_record_change(register: Annotated[str, Field(description=(
                              language: str | None = None,
                              attach: list[dict] | None = None,
                              from_record: str | None = None,
-                             records: list[dict] | None = None) -> dict:
-    """Preview creating or changing a record in a supported register. Writes nothing.
+                             records: list[dict] | None = None,
+                             approval: str | None = None,
+                             approvers: list[str] | None = None) -> dict:
+    """Preview creating or changing a record, or sending, approving or rejecting a document for the company's approval. Writes nothing.
+
+    For company approvals, use MCP/approvals. Give document="VIVc:482" to see who must approve before confirmation.
+    To send an existing document for approval, give only register, record_id and approval="send".
+    If Books asks you to choose, ask the person and make a new plan with approvers.
+    For your own pending approval, give register, record_id and approval="decide".
+    Only the person on the approval page can approve or reject. Never ask for a decision in chat.
 
     language: the chat's language: "et", "fi", "lv", "lt", "nb" or "sv", else "en".
 
@@ -3233,6 +3251,9 @@ async def plan_record_change(register: Annotated[str, Field(description=(
         rows: lines, one entry each, {"ArtCode": "2011", "Quant": 2}. On a change, give each
         line its number as "line": N, from 1. The preview shows that line as it is now.
         records: several records for one approval, see above
+        approval: "send" or "decide" for a sales or purchase invoice, sales order or quotation.
+            "decide" also works for a purchase order or goods receipt.
+        approvers: only the codes the person chose from the list Books returned for this document.
         record_id: empty to create a record. To change one, give its number or code, or
             "<year code>/<number>" for TRVc, "<price list>/<item>[/<customer>]" for PLVc.
         company: the configured Books company code or name (required when several are configured)
@@ -3240,7 +3261,8 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     refused = await asyncio.to_thread(_writes_off)
     if refused:
         return refused
-    if credentials.contains_config([register, fields, rows, record_id, company, attach, from_record, records]):
+    if credentials.contains_config([register, fields, rows, record_id, company, attach, from_record, records,
+                                    approval, approvers]):
         return _config_refusal("plan_record_change")
     # Even an open loopback HTTP server must not read a caller's path.
     if _AUTH_MODE != "stdio" and any(isinstance(item, dict) and "path" in item
@@ -3254,7 +3276,18 @@ async def plan_record_change(register: Annotated[str, Field(description=(
         return refusal
 
     def run(session_, store, lang):
+        from .approval import AttachmentsBusy
         try:
+            if approval is not None or approvers is not None:
+                if approval == "decide":
+                    from . import approval_decide
+                    if any(x is not None for x in (fields, rows, records, attach, from_record, approvers)):
+                        raise changes.ChangeError(page_texts.translated(lang, "approval.no_decision"))
+                    return approval_decide.plan(session_, store, register, record_id, lang)
+                from . import approval_send
+                if approval != "send" or any(x is not None for x in (fields, rows, records, attach, from_record)):
+                    raise changes.ChangeError(page_texts.translated(lang, "approval.send_only"))
+                return approval_send.plan(session_, store, register, record_id, approvers, lang)
             if records is not None:
                 if fields is not None or rows is not None or record_id or attach is not None or from_record is not None:
                     raise changes.ChangeError("With records, omit fields, rows, record_id, attach and from_record. "
@@ -3272,7 +3305,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
                 return conversions.plan(session_, store, register, from_record, lang)
             return changes.plan(session_, store, register, fields, rows, record_id,
                                 language=lang, attach=attach)
-        except (changes.ChangeError, approval.AttachmentsBusy) as exc:
+        except (changes.ChangeError, AttachmentsBusy) as exc:
             return {"error": exc.code, "why": str(exc)}
     return await _plan(run, register=register, company=company,
                        expected_connection=connection, language=language)
@@ -3449,6 +3482,8 @@ AUDIT_UNAVAILABLE = ("Nothing was sent to Excellent Books: the write trail could
 def _already_applied(outcome: dict) -> dict:
     """Return a completed plan's saved outcome. An AI can read `already_applied` as "it was written"."""
     status = outcome.get("status")
+    if status == "not_saved" and outcome.get("approvers"):
+        return dict(outcome)
     if status in ("not_written", "not_attempted", write_outcome.REFUSED):
         if outcome.get("attachments"):
             return dict(outcome, replayed=True)
@@ -3642,7 +3677,8 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
         # checked: this call ran the chat-eligibility check itself (`requested`); a duplicate
         # call answered at admission did not (Sol review of 4287821c, MUST).
         if state == "approved":
-            return {"status": "approved", "next": _DESKTOP_APPLY_AGAIN}
+            status = "decided" if planned.envelope.operation == "decide" else "approved"
+            return {"status": status, "next": _DESKTOP_APPLY_AGAIN}
         if state == "done":
             completed = store.get(plan_id)
             if completed is None:
@@ -3651,6 +3687,13 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
         if hosted_mode and state == "pending":
             result = {"status": "awaiting_approval", "approve_url": _approve_url(plan_id),
                       "next": HOSTED_NEXT}
+            if planned.envelope.operation == "decide":
+                result["next"] = approval.HOSTED_NOTES[approval.DECIDE_NOTE]
+                result["summary"] = page_texts.translated(
+                    preview_language or conn.language, "approval.pending_decision")
+                if person_approved is True and checked:
+                    result["chat_approval"] = result["next"]
+                return result
             if person_approved is True and checked:
                 # A pending plan answered here with chat approval on was not chat-eligible
                 # (approval_page.chat_confirmation: a create that also approves, for one).
@@ -3663,7 +3706,7 @@ async def apply_approved(plan_id: Annotated[str, Field(description=(
             return _closed_plan_result(state)
         notes = {
             "pending": "An approval window is open or queued on your computer. Look there and "
-                       "press Approve when ready; nothing has been written.",
+                       "choose a button when ready; nothing has been written.",
             "no_browser": "The approval window could not be opened. Check your default browser "
                           "and plan again; nothing was written.",
             "too_many": "Three approval windows are already waiting. Finish or decline one first.",

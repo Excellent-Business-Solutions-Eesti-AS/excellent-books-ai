@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import date
 from functools import partial
 
-from . import changes, records, reports
+from . import approvals, changes, records, reports
 from .comparison_texts import amount_text, say
 from .ledger_check import _value
 from .preview_texts import label, message, render
@@ -137,8 +137,21 @@ def run(reader, spec, language, hr_gate, today):
             remarks[r["SerNr"]] = more
             if not more and not unread:
                 ready.append(r["SerNr"])
+        # Check only the candidates of this call. Do not fill gaps by scanning more invoices.
+        can_plan = not unread and not changes.vivc_build_reason("VIVc", reader.session.system_version, reader.session)
+        if ready and can_plan:
+            rules = approvals.rules(reader.session, "VIVc") if reader.remaining() > 0 else None
+            if rules is None or any(r.get("Closed", "0") == "0" for r in rules):
+                candidates, ready = ready, []
+                for number in candidates:
+                    state = (approvals.checked_state(reader.session, "VIVc", number)
+                             if reader.remaining() > 0 else "unknown")
+                    if state in ("approved", "not_required"):
+                        ready.append(number)
+                    else:
+                        remarks[number].append(render(message("approval." + state), language))
     left = sum(not remarks[r["SerNr"]] for r in bills)
-    if not unread and not changes.vivc_build_reason("VIVc", reader.session.system_version, reader.session):
+    if can_plan:
         reader.confirmations = calls(ready, left, language)
 
     sums = Counter()
