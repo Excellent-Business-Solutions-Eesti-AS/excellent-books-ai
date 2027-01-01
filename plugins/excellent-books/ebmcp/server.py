@@ -627,8 +627,9 @@ def _with_session(work, live=None, preflight=None, company=None,
             from . import register_fields
 
             # Cache hits are local lookups. Expired discovery failures retry in this same turn.
-            erp_fields.warm(live)
-            register_fields.warm(live)
+            with getattr(live, "discovery_lock", nullcontext()):
+                erp_fields.warm(live)
+                register_fields.warm(live)
         with erp_mod.one_connection():          # reads and plans; saving does not come through here
             return _company_result(work(live), live.cfg)
     except control.Stopped as exc:
@@ -676,7 +677,7 @@ async def _take_desktop_lock(timeout):
 
 async def _erp(work, finish=lambda result: result, *, preflight=None, turn=None,
                company=None, expected_connection=None, discover=True, hosted_read_seconds=None,
-               reports=False):
+               reports=False, read=False):
     """`finish(work(session))` in the caller's ERP turn. Local and plugin mode: the
     process-wide pair. Hosted: the caller's own connection first (`hosted.current`), then its
     Books server's gate; an ended connection answers "sign in again" and its grant ends.
@@ -705,7 +706,7 @@ async def _erp(work, finish=lambda result: result, *, preflight=None, turn=None,
         return finish(_company_selection_error(exc))
     from . import hosted
 
-    def in_turn(*args):
+    def in_turn(work, live, preflight, lane=1):
         if turn is not None and not turn.start():
             return dict(CALL_GONE)          # its caller left before the worker began
         token = None
@@ -720,7 +721,12 @@ async def _erp(work, finish=lambda result: result, *, preflight=None, turn=None,
                     deadline = monotonic() + hosted_read_seconds
                     remaining = lambda: deadline - monotonic()
                 token = erp_mod.desktop_read_remaining.set(remaining)
-            return _with_session(*args, discover=discover)
+            if lane == 2:
+                result = _with_session(work, live.for_second_read(), preflight, discover=discover)
+                if monotonic() < live.second_read_after:    # whichever handler took the refusal for an answer
+                    raise erp_mod.ReportLoginRefused("Excellent Books refused the second login.")
+                return result
+            return _with_session(work, live, preflight, discover=discover)
         finally:
             if token is not None:
                 erp_mod.desktop_read_remaining.reset(token)
@@ -731,8 +737,15 @@ async def _erp(work, finish=lambda result: result, *, preflight=None, turn=None,
         gate = hosted.REPORT_GATE if reports else hosted.SERVER_GATE
         if reports and isinstance(live, erp_mod.MyStandardSession):
             live = live.for_reports()
-        return finish(_employee_note(await gate.run(
-            live.cfg.origin, live.grant_id, in_turn, work, live, preflight), live))
+        read = read and monotonic() >= getattr(live, "second_read_after", 0.0)
+        turn_args = live.cfg.origin, live.grant_id, in_turn, work, live, preflight
+        try:
+            result = await gate.run(*turn_args, **({"read": True} if read else {}))
+        except erp_mod.ReportLoginRefused:
+            if not read:
+                raise
+            result = await gate.run(*turn_args)     # the read waits for the first lane
+        return finish(_employee_note(result, live))
     except hosted.Busy as exc:
         return finish({"error": "busy", "why": str(exc)})
     except erp_mod.CallerTokenExpired:           # waited past its token: the grant stays
@@ -1781,7 +1794,7 @@ async def _find_report_matches(catalogue, ranked, question, module, limit, keywo
 
     try:
         result = await _erp(with_books, company=company, expected_connection=connection,
-                            discover=False, hosted_read_seconds=30)
+                            discover=False, hosted_read_seconds=30, read=True)
     except RuntimeError as exc:
         result = {"error": "connection_unavailable", "why": str(exc)}
     except (OSError, erp_mod.ErpError):
@@ -1809,7 +1822,8 @@ def _report_run_reason(doc, live):
     refused = reports.gate(doc, live)
     if refused:
         return refused["why"]
-    allowed = erp_fields.allowed(live, doc)
+    with getattr(live, "discovery_lock", nullcontext()):
+        allowed = erp_fields.allowed(live, doc)
     if isinstance(live, erp_mod.Session) and live.system_version is None and not live.cookie:
         return _CONNECTION_UNAVAILABLE["why"]
     fields = report_search.example_spec(doc)
@@ -2114,10 +2128,10 @@ def _excel_download(live, result, columns, filters, doc, language):
     return documents.deliver_download(live, file, file_link, answer)
 
 
-async def _table_read(read, download, columns, filters, *, register=None, doc=None, report_language="", **options):
+async def _table_read(fetch, download, columns, filters, *, register=None, doc=None, report_language="", **options):
     finish = partial(_finish, register=register, doc=doc)
     if not download:
-        return await _erp(read, lambda result: _catalogue_age(finish(result)), **options)
+        return await _erp(fetch, lambda result: _catalogue_age(finish(result)), **options)
 
     try:
         language = _caller_connection().language if _hosted() else _chat_language()
@@ -2127,7 +2141,7 @@ async def _table_read(read, download, columns, filters, *, register=None, doc=No
         language = page_texts.language_choice(report_language) or "en"
 
     def work(live):
-        result = finish(read(live, full_table=True))
+        result = finish(fetch(live, full_table=True))
         if "error" in result:
             return result
         # Build and deliver in the worker, while the caller still owns this session.
@@ -2525,7 +2539,7 @@ async def find_records(register: Annotated[str, Field(description=(
     return await _table_read(
         read,
         download, columns, {"Match": match, "Where": where, "Group by": group_by},
-        register=register, hosted_read_seconds=55,
+        register=register, hosted_read_seconds=55, read=True,
         company=company, expected_connection=connection)
 
 
@@ -2589,7 +2603,7 @@ async def show_documents(register: Annotated[str, Field(description=(
     options = {"links": True} if links else {}
     return await _erp(lambda erp_: documents.show(erp_, register, numbers, max_lines, date, files, **options),
                       lambda result: _finish(result, register=register),
-                      company=company, expected_connection=connection, hosted_read_seconds=55)
+                      company=company, expected_connection=connection, hosted_read_seconds=55, read=True)
 
 
 @_desktop_read
@@ -2709,7 +2723,7 @@ async def describe_register(register: str = "", search: str = "",
             results = describe()
         return answer(results)
 
-    return await _erp(work, company=company, expected_connection=connection, hosted_read_seconds=55)
+    return await _erp(work, company=company, expected_connection=connection, hosted_read_seconds=55, read=True)
 
 
 def _plan_refusal(register=None):

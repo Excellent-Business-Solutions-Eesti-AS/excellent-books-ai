@@ -794,41 +794,63 @@ class Busy(Exception):
 
 
 @dataclass
+class _Ticket:
+    grant: str
+    read: bool
+    lane: int = 0
+    ready: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+
+
+@dataclass
 class _OriginTurns:
-    running: int = 0
+    running: dict[int, str] = field(default_factory=dict)
     waiting: int = 0
-    grants: OrderedDict[str, deque[asyncio.Future]] = field(default_factory=OrderedDict)
-    last_grant: str | None = None
+    grants: OrderedDict[str, deque[_Ticket]] = field(default_factory=OrderedDict)
+    last_grant: dict[int, str] = field(default_factory=dict)
 
-    def next_grant(self) -> str:
+    def take(self, lane, ticket):
+        self.running[lane] = self.last_grant[lane] = ticket.grant
+        ticket.lane = lane
+        ticket.ready.set_result(None)
+
+    def next_ticket(self, lane, reads_only):
+        # Within each grant keep FIFO, skipping saves only for the read-only lane.
+        if not self.waiting:
+            return None
         first = next(iter(self.grants))
-        if first == self.last_grant and len(self.grants) > 1:
+        if first == self.last_grant[lane] and (not reads_only or self.grants[first][0].read):
             self.grants.move_to_end(first)
-        return next(iter(self.grants))
+        eligible = (ticket for queue in self.grants.values() for ticket in queue
+                    if not reads_only or ticket.read)
+        # Only a read gives way because its sign-in already has a lane: a save can use no other lane.
+        return min(eligible, default=None, key=lambda t: (
+            t.read and t.grant in self.running.values(), t.grant == self.last_grant[lane]))
 
-    def remove(self, grant_id: str, ticket: asyncio.Future) -> None:
-        queue = self.grants[grant_id]
+    def remove(self, ticket) -> None:
+        queue = self.grants[ticket.grant]
         queue.remove(ticket)
         self.waiting -= 1
         if not queue:
-            del self.grants[grant_id]
+            del self.grants[ticket.grant]
 
 
 class ServerGate:
     """Bound Books work per HTTPS origin and alternate among queued grants on the event loop."""
 
-    def __init__(self, max_running=1, max_waiting=24, max_waiting_per_grant=8):
+    def __init__(self, max_running=1, max_waiting=24, max_waiting_per_grant=8, read_lanes=0):
         if max_running < 1 or min(max_waiting, max_waiting_per_grant) < 0:
             raise ValueError("The gate needs a running slot and non-negative queue limits.")
         self.max_running = max_running
+        self.read_lanes = read_lanes
         self.max_waiting = max_waiting
         self.max_waiting_per_grant = max_waiting_per_grant
         self._origins: dict[str, _OriginTurns] = {}
 
-    async def run(self, origin: str, grant_id: str, work, *args, on_finished=lambda: None):
+    async def run(self, origin: str, grant_id: str, work, *args, on_finished=lambda: None, read=False):
         """Run admitted work and settle the caller's reservation on the event loop."""
         try:
-            await self._admit(origin, grant_id)
+            ticket = _Ticket(grant_id, read)
+            await self._admit(origin, ticket)
         except BaseException:
             on_finished()
             raise
@@ -837,10 +859,10 @@ class ServerGate:
         def run_if_needed():
             # An admitted call can still be waiting for an executor thread when it is cancelled.
             if not cancelled.is_set():
-                return work(*args)
+                return work(*args, ticket.lane) if read else work(*args)
 
         def finished(task):
-            self._release(origin)
+            self._release(origin, ticket.lane)
             if not task.cancelled():
                 task.exception()  # Retrieve errors even if the caller has gone away.
             on_finished()
@@ -853,54 +875,51 @@ class ServerGate:
             cancelled.set()
             raise
 
-    async def _admit(self, origin: str, grant_id: str) -> None:
+    async def _admit(self, origin: str, ticket: _Ticket) -> None:
         turns = self._origins.get(origin)
         if turns is None:
             turns = self._origins[origin] = _OriginTurns()
-        if turns.running < self.max_running and not turns.waiting:
-            turns.running += 1
-            turns.last_grant = grant_id
-            return
-        queue = turns.grants.get(grant_id)
+        # Release hands a free lane straight to a compatible waiter. If lane 2 is
+        # still free, every remaining waiter needs lane 1.
+        limit = self.read_lanes if ticket.read and self.read_lanes else self.max_running
+        for lane in range(1, limit + 1):
+            if lane not in turns.running:
+                return turns.take(lane, ticket)
+        queue = turns.grants.get(ticket.grant)
         if (turns.waiting >= self.max_waiting
                 or len(queue or ()) >= self.max_waiting_per_grant):
             # What to do, in the answer itself (naive customer-AI run + Astra A5, 2026-11-28): the
             # usual cause is the AI's own calls sent at the same time.
             raise Busy(BUSY_QUEUE)
-        ticket = asyncio.get_running_loop().create_future()
-        turns.grants.setdefault(grant_id, deque()).append(ticket)
+        turns.grants.setdefault(ticket.grant, deque()).append(ticket)
         turns.waiting += 1
         try:
             async with asyncio.timeout(WAIT_TIMEOUT):
-                await asyncio.shield(ticket)
+                await asyncio.shield(ticket.ready)
         except (TimeoutError, asyncio.CancelledError) as exc:
-            if ticket.done():
-                self._release(origin)  # Admission raced with the timeout or cancellation.
+            if ticket.lane:
+                self._release(origin, ticket.lane)  # Admission raced with cancellation.
             else:
-                turns.remove(grant_id, ticket)
+                turns.remove(ticket)
             if isinstance(exc, TimeoutError):
                 raise Busy(BUSY_WAITED) from None
             raise
 
-    def _release(self, origin: str) -> None:
+    def _release(self, origin: str, lane: int) -> None:
         turns = self._origins[origin]
-        turns.running -= 1
-        if turns.waiting:
-            grant_id = turns.next_grant()
-            ticket = turns.grants[grant_id][0]
-            turns.remove(grant_id, ticket)
-            if grant_id in turns.grants:
-                turns.grants.move_to_end(grant_id)
-            turns.running += 1
-            turns.last_grant = grant_id
-            ticket.set_result(None)
+        del turns.running[lane]
+        if ticket := turns.next_ticket(lane, lane > self.max_running):
+            if turns.grants[ticket.grant][0] is ticket:
+                turns.grants.move_to_end(ticket.grant)
+            turns.remove(ticket)
+            turns.take(lane, ticket)
         elif not turns.running:
             del self._origins[origin]
 
 
 # Reads take about a second: 30 of one person fit in WAIT_TIMEOUT. Reports are slow: a longer queue
 # would only end in the same Busy a minute later.
-SERVER_GATE = ServerGate(max_waiting=120, max_waiting_per_grant=30)
+SERVER_GATE = ServerGate(max_waiting=120, max_waiting_per_grant=30, read_lanes=2)
 REPORT_GATE = ServerGate()
 
 
@@ -1508,6 +1527,11 @@ def check_start(env) -> None:
         sys.stderr.write("ERROR: EBMCP_ISSUER_URL must be a valid HTTPS issuer. "
                          "Loopback HTTP requires EBMCP_HOSTED_DEV=yes.\n")
         raise SystemExit(2)
+    lanes = env.get("EBMCP_HOSTED_READ_LANES", "2")
+    if lanes not in ("1", "2"):
+        sys.stderr.write("ERROR: EBMCP_HOSTED_READ_LANES must be 1 or 2.\n")
+        raise SystemExit(2)
+    SERVER_GATE.read_lanes = int(lanes)
 
 
 def _redirect_entries(env) -> frozenset[str]:

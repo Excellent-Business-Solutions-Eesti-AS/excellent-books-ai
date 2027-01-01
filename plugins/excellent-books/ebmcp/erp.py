@@ -30,7 +30,7 @@ from http.client import HTTPException, IncompleteRead
 from io import BytesIO
 from threading import Event, Lock, Timer
 from typing import Callable, Iterator, Optional
-from weakref import WeakSet
+from weakref import WeakSet, WeakValueDictionary
 from xml.etree import ElementTree
 
 from .config import Config, ConfigError, _API_COMPANY_PATH, _company_code, _decode_company_code
@@ -1862,6 +1862,7 @@ class ReportRunning(TimeoutError):
 
 _report_locks = {}
 _report_locks_guard = Lock()
+_discovery_locks = WeakValueDictionary()
 
 
 def _report_lock(origin):
@@ -1916,6 +1917,11 @@ class HostedSession(Session):
                                    follow_redirects=follow_redirects, _file_check=_file_check)
         except _HOSTED_TRANSPORT_ERRORS as exc:
             error = _hosted_transport_error(exc)
+        finally:
+            if approved is not None and isinstance(self, MyStandardSession):
+                # A page already in flight can repopulate the list cleared before the save.
+                # Leave that page with the old list, even if the save's reply was lost.
+                self.kept_names = kept_names.KeptNames()
         # A suppressed context still carries the original error object. Raise after handling it.
         raise error
 
@@ -1964,6 +1970,9 @@ class MyStandardSession(HostedSession):
         from . import control
 
         self._root = self
+        self.normal = self
+        self.second_read = False            # the login of the second read lane
+        self.second_read_after = 0.0        # Books refused that login: not tried again before this time
         super().__init__(cfg)
         self.tokens = tokens
         self.guard = control.hosted_guard
@@ -1974,7 +1983,17 @@ class MyStandardSession(HostedSession):
         self._person_checked = False
         self._person: str | None = None
         self._hint_lock = Lock()
-        self.normal = self
+        # A successful listing belongs to the server and company, across grants.
+        with _report_locks_guard:
+            self.discovery_lock = _discovery_locks.setdefault(cfg.api_base, Lock())
+
+    @property
+    def kept_names(self):
+        return self.normal._kept_names
+
+    @kept_names.setter
+    def kept_names(self, value):
+        self.normal._kept_names = value
 
     def suspend_writes(self) -> None:
         super().suspend_writes()
@@ -2046,6 +2065,8 @@ class MyStandardSession(HostedSession):
 
     def login(self, *, initial: bool = False) -> None:
         self.cookie = None
+        if self.second_read and time.monotonic() < self.normal.second_read_after:
+            raise ReportLoginRefused("Excellent Books refused the second login.")
         url = self.cfg.api_base + "/CUVc?fields=Code&limit=1"
         token = None
         try:
@@ -2055,13 +2076,18 @@ class MyStandardSession(HostedSession):
                 token = (self.tokens.bearer() if token is None
                          else self.tokens.bearer(not_this=token))
                 if self._bearer_login(url, token):
+                    if not self.alive:  # Sign-out while Books was returning the new cookie.
+                        self.cookie = None
+                        raise SignInAgain("Sign in to Excellent Books again.")
                     return
                 if initial:
                     # A Books user outside a company can get the same refusal as an
                     # unknown login. Let the callback check the other listed companies
                     # with the fresh bearer before deciding whether to end the grant.
                     raise SignInAgain("Sign in to Excellent Books again.")
-            if self.normal is not self and self.normal.cookie:
+            if self.second_read:        # never ends the sign-in: the first lane may be renewing its login
+                self.normal.second_read_after = time.monotonic() + 15 * 60
+            if self.second_read or self.normal is not self and self.normal.cookie:
                 # The person keeps the sign-in. If it is over, their next read finds that out.
                 raise ReportLoginRefused("Excellent Books refused to open a session for reports. "
                                          "Reading records still works. Try the report again in some minutes.")
@@ -2215,7 +2241,13 @@ class MyStandardSession(HostedSession):
     def for_reports(self) -> MyStandardSession:
         """The same person's own Books login for reports. A report can run beside a read or a save (hosted.REPORT_GATE);
         with one login, a renewal by one of them would change the cookie and the build under the other."""
-        key = "reports", self.cfg.company        # never a company code
+        return self._separate_login("reports")
+
+    def for_second_read(self) -> MyStandardSession:
+        return self._separate_login("read")
+
+    def _separate_login(self, purpose: str) -> MyStandardSession:
+        key = purpose, self.cfg.company        # never a company code
         if key not in self._company_sessions:
             session = self.restored(self.cfg, self.tokens)
             session._root = self._root
@@ -2223,9 +2255,9 @@ class MyStandardSession(HostedSession):
             session._writes_suspended = self._writes_suspended
             session.read_lately = self.read_lately          # what was run and read counts for one chat
             session.report_retry = self.report_retry
-            session.kept_names = self.kept_names
-            session.normal = self
-            self._company_sessions[key] = session
+            session.normal = self.normal
+            session.second_read = purpose == "read"
+            return self._company_sessions.setdefault(key, session)
         return self._company_sessions[key]
 
 

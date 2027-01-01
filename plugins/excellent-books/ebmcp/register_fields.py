@@ -29,6 +29,7 @@ import os
 import re
 import threading
 import time
+from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
 from typing import Optional
@@ -496,7 +497,14 @@ def customer_registers(session, *, retry=False) -> Optional[dict]:
 
 
 def refresh(session, *, older_than=0) -> bool:
-    """Replace a held customer listing. Reserve the attempt before running the report."""
+    """Replace a held customer listing. Two reads at once: the second waits for the listing of the first."""
+    before = held(session)
+    with getattr(session, "discovery_lock", nullcontext()):
+        return held(session) is not before or _refresh(session, older_than)
+
+
+def _refresh(session, older_than) -> bool:
+    """Reserve the attempt before running the report."""
     if held(session) is None or _standard_only(session) or _paused(session):
         return False
     server = str(getattr(getattr(session, "cfg", None), "api_base", "") or "")
