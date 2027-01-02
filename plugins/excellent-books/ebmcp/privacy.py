@@ -498,6 +498,7 @@ PEOPLE_REPORTS = frozenset({
     "MCP/payment-reminders",        # who owes, with the e-mail address
     "MCP/vat-check",        # the customer or supplier of a document, by name
     "MCP/orders-to-invoice",        # the customer of each order, by name
+    "MCP/returns-without-credit",   # the customer of each return, by name
     "MCP/today",            # who owes, who waits, by name
     "MCP/month-close",      # the customer of an invoice, an order or a contract, by name
     "MCP/profit-change",    # the customers whose gross profit changed most, by name

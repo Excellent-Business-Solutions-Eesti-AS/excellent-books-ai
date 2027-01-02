@@ -2,15 +2,18 @@
 
 import re
 from collections import Counter
+from datetime import date
 from decimal import Decimal
 from xml.etree import ElementTree
 
 from . import approval, approvals, audit, changes, control, customer_lines, documents, erp, unfinished_write, write_outcome, year_check
-from .preview_texts import message
+from .preview_texts import message, quotation_nothing, render
 
 
 _NUMBER = re.compile("[1-9][0-9]*")
-_LINK = {"QTVc": "QuoteNr", "ORVc": "OrderNr", "IVVc": "CredInv"}
+_QUOTATION_INVOICE = ("QTVc", "IVVc")
+_LINK = {("QTVc", "ORVc"): "QuoteNr", _QUOTATION_INVOICE: "QTNr", ("IVVc", "IVVc"): "CredInv",
+         ("ORVc", "SHVc"): "OrderNr", ("ORVc", "IVVc"): "OrderNr"}
 _HEADER = ("CustCode", "CustName", "Addr0", "CurncyCode", "Sum4")
 _ROW = ("ArtCode", "Spec", "Quant", "UnitCode", "Ship", "Price", "vRebate", "Sum", "VATCode")
 _DELIVERY_COMPLETE = "Nothing to deliver on this order."
@@ -22,12 +25,16 @@ _UNCERTAIN = ("The new document could not be verified. Check the linked document
               "Excellent Books before planning another change.")
 
 
+class _Gone(changes.ChangeError):
+    """No such document: deleted, or never there."""
+
+
 def _document(session, register, number):
     if not documents._link_allowed(register):
         raise changes.ChangeError(f"Cannot read {register} to check the conversion.")
     reply = session.rest_get(f"/{register}/{number}")
     if reply.status == 404:
-        raise changes.ChangeError(f"No {register} record {number} was found.")
+        raise _Gone(f"No {register} record {number} was found.")
     root = erp.link_data(reply, session.company)
     records = erp.records_with_lines(reply.body, register)
     elements = root.findall(".//" + register)
@@ -35,7 +42,7 @@ def _document(session, register, number):
         raise changes.ChangeError(f"Could not identify {register} {number} in Excellent Books.")
     header, rows = records[0]
     # A repeated header field (or text that looks like one) is not evidence of identity.
-    for field in (*_HEADER, "SerNr", "OrderNr", "QuoteNr", "Closed", "Invalid", "Rejected",
+    for field in (*_HEADER, "SerNr", "OrderNr", "QuoteNr", "QTNr", "Closed", "Invalid", "Rejected",
                   "RejectedFlag", "OKFlag", "InvType", "CredInv", "InvoiceToCode", "OrgCust"):
         values = elements[0].findall(field)
         if len(values) > 1 or elements[0].findtext(field, "").strip() != header.get(field, ""):
@@ -90,16 +97,73 @@ def _credits(session, number):
     return tuple(sorted(credits))
 
 
-def _snapshot(session, source, number, target):
+def _quotation_links(session, number):
+    """QTNr is not indexed. Keep even invalidated numbers for the new-number check."""
+    links = {"ORVc": set(), "IVVc": set()}
+    for register, key, company in session.record_links("QTVc", number):
+        if register in links and company in ("", session.cfg.company):
+            if not _NUMBER.fullmatch(key):
+                raise changes.ChangeError("Invalid linked document number.")
+            links[register].add(key)
+    return {reg: tuple(sorted(keys)) for reg, keys in links.items()}
+
+
+def _made(session, register, field, number, keys):
+    """{key: header} of these documents that exist and name this quotation. A person can link any other document by hand."""
+    found = {}
+    if len(keys) > 20:
+        raise changes.ChangeError("Too many linked documents.")
+    for key in keys:
+        try:
+            header = _document(session, register, key)[0]
+        except _Gone:
+            continue
+        if header.get("Invalid", "0") != "1" and documents._number_key(header.get(field, "")) == number:
+            found[key] = header
+    return found
+
+
+def _own_invoices(session, number, links, rows):
+    """Books writes the invoice on the quotation's rows. Older ones have no link, and a row holds only the last invoice."""
+    on_rows = [key for r in rows.values() if _NUMBER.fullmatch(key := documents._number_key(r.get("Invoiced", "")))]
+    return _made(session, "IVVc", "QTNr", number, dict.fromkeys([*links["IVVc"], *on_rows]))
+
+
+def _check_quotation(session, number, orders, rows, language):
+    try:
+        links = _quotation_links(session, number)
+        invoices = _own_invoices(session, number, links, rows)
+        orders = [*_made(session, "ORVc", "QuoteNr", number, dict.fromkeys([*orders, *links["ORVc"]]))] if not invoices else ()
+    except (control.Stopped, erp.SignInAgain, erp.CompanyAccessError):
+        raise
+    except (changes.ChangeError, erp.ErpError, OSError) as exc:
+        raise changes.ChangeError(render(message("quotation_links", number=number), language)) from exc
+    reasons = []
+    for key, invoice in invoices.items():
+        kind = "quotation_confirmed" if invoice.get("OKFlag") == "1" else "quotation_draft"
+        reasons.append(render(message(kind, number=number, invoice=key), language))
+    if reasons:  # Never suggest invoicing an order when there is already an invoice.
+        raise changes.ChangeError(" ".join(reasons))
+    if orders:
+        why = render(message("quotation_order", number=number, order=orders[0]), language)
+        raise changes.ChangeError(f'{why} from_record="ORVc:{orders[0]}"')
+    if any(r.get("InvAfter", "") > date.today().isoformat() for r in rows.values()):      # Books leaves such rows out
+        raise changes.ChangeError(render(message("quotation_later", number=number), language))
+    return links
+
+
+def _snapshot(session, source, number, target, language=None):
     header, rows, digest = _document(session, source, number)
-    if source == "QTVc" and (orders := _orders(header)):
+    links = {"ORVc": ()} if source == "QTVc" else {}
+    if (source, target) == _QUOTATION_INVOICE:
+        links = _check_quotation(session, number, _orders(header), rows, language)
+    elif source == "QTVc" and (orders := _orders(header)):
         raise changes.ChangeError(f"Quotation {number} already has order {orders[0]}.")
     for field in ("Closed", "Invalid", "Rejected", "RejectedFlag"):
         if header.get(field, "0") != "0":
             if source == "QTVc" and field == "Rejected" and header[field] == "2":
-                raise changes.ChangeError(f"Quotation {number} has already been made into an order.")
+                continue        # accepted by the customer; an order made from it is in OrderNr, checked above
             raise changes.ChangeError(f"{source} {number} cannot be used because {field} is set.")
-    links = {"ORVc": ()} if source == "QTVc" else {}
     if source == "IVVc":
         if documents._number_key(header.get("InvType", "")) == "3":
             raise changes.ChangeError(f"Invoice {number} is itself a credit note.")
@@ -134,6 +198,12 @@ def _fields(values, names):
 
 def _customer_lines(session, source, number, register, header, preview):
     """What the plan says about the customer. A delivery and a credit note add no debt."""
+    if (source, register) == _QUOTATION_INVOICE:
+        # Books bills the payer on the quotation, never the one on the card, and does not check the credit limit.
+        lines = customer_lines.lines(session, register, header["CustCode"], None, payer=header.get("InvoiceToCode", ""),
+                                     from_order=True, total=customer_lines.document_total(header), preview=preview)
+        return [{**w, "msg": {"hold_from_order": "hold_from_quotation", "debt_limit_order": "debt_limit_with"}.get(w["msg"], w["msg"])}
+                for w in lines]
     if (source, register) not in (("ORVc", "IVVc"), ("QTVc", "ORVc")):
         return []
     invoice = register == "IVVc"
@@ -256,13 +326,10 @@ def plan(session, store, register, from_record, language):
 def draft(session, register, from_record, language):
     """One checked conversion, not issued yet."""
     source, _, number = from_record.partition(":")
-    if (source, register) == ("QTVc", "IVVc"):
-        raise changes.ChangeError("Books can make duplicate invoices from a quotation. Make the order "
-                                  "from the quotation, then the invoice from the order.")
     if (source, register) == ("POVc", "PUVc"):
         raise changes.ChangeError("For one purchase order use plan_goods_receipt with purchase_order. records plans the receipts of 2 to 10 orders.")
     if (source, register) not in erp.CONVERSIONS or not _NUMBER.fullmatch(number):
-        raise changes.ChangeError("Give QTVc:<number> for an ORVc order or ORVc:<number> for "
+        raise changes.ChangeError("Give QTVc:<number> for an ORVc order or IVVc invoice, ORVc:<number> for "
                                   "a SHVc delivery or IVVc invoice, or IVVc:<number> for a credit note in IVVc.")
     if session.system_version is None and not session.cookie:
         session.login()
@@ -281,7 +348,7 @@ def draft(session, register, from_record, language):
     if not changes._listing(session, register)[1]:
         raise changes.ChangeError(f"The field listing for {register} is unavailable.")
     try:
-        header, rows, digest, links = _snapshot(session, source, number, register)
+        header, rows, digest, links = _snapshot(session, source, number, register, language)
         if source == "ORVc":
             links = _order_links(session, number, register)
     except (control.Stopped, erp.SignInAgain, erp.CompanyAccessError):
@@ -291,7 +358,18 @@ def draft(session, register, from_record, language):
     if session.system_version != build:
         raise changes.ChangeError("The Books build changed. Plan the document again.")
 
-    warnings = [message("conversion_credit" if source == "IVVc" else "conversion")]
+    if (source, register) == _QUOTATION_INVOICE:
+        warnings = [message("quotation_invoice")]
+    else:
+        warnings = [message("conversion_credit" if source == "IVVc" else "conversion")]
+    if (source, register) == ("QTVc", "ORVc"):      # only a warning: an order can be wanted for the delivery
+        try:
+            warnings += [message("quotation_invoiced", number=number, invoice=key)
+                         for key in _own_invoices(session, number, _quotation_links(session, number), rows)]
+        except (control.Stopped, erp.SignInAgain, erp.CompanyAccessError):
+            raise
+        except (changes.ChangeError, erp.ErpError, OSError):
+            pass
     if source in ("ORVc", "QTVc"):
         review = approvals.review(session, source, number, False, language, conversion=True)
         if isinstance(review, dict):
@@ -309,7 +387,7 @@ def draft(session, register, from_record, language):
             for name, reg in (("deliveries", "SHVc"), ("invoices", "IVVc"))}))
     names = {}
     warnings += _customer_lines(session, source, number, register, header, names)
-    fields = [{"field": _LINK[source], "value": number}, *_fields(header, _HEADER)]
+    fields = [{"field": _LINK[source, register], "value": number}, *_fields(header, _HEADER)]
     if source == "IVVc":
         fields.append({"field": "InvType", "value": "3"})
     preview = {"status": "planned", "register": register, "action": "create",
@@ -342,6 +420,8 @@ def _reply(response):
 
 
 def _links_now(session, source, number, target):
+    if (source, target) == _QUOTATION_INVOICE:
+        return _quotation_links(session, number)[target]
     if source == "QTVc":
         return _orders(_document(session, source, number)[0])
     if source == "IVVc":
@@ -354,7 +434,7 @@ def _right_customer(session, source, target, original, header):
     Without a card for the payer Books invoices the order's customer."""
     billed, customer, payer, ordered = (value.casefold() for value in (
         header["CustCode"], original["CustCode"], original.get("InvoiceToCode", ""), header.get("OrgCust", "")))
-    if (source, target) != ("ORVc", "IVVc") or payer in ("", customer):
+    if target != "IVVc" or source == "IVVc" or payer in ("", customer):
         return billed == customer
     if billed == customer:
         return customer_lines.has_no_card(session, original["InvoiceToCode"])
@@ -364,15 +444,23 @@ def _right_customer(session, source, target, original, header):
 def _verify(session, source, number, target, original, before, sequence, response):
     """`created` needs the number in Books' own reply: a new link alone can be another user's document."""
     key, reason, measured = _reply(response)
+    quotation = (source, target) == _QUOTATION_INVOICE
     if not key:
         if _links_now(session, source, number, target) != before:
             raise ValueError("The links changed although Books reported no new document")
-        # A delivery diagnostic is never evidence about a credit note.
-        measured = not reason if source == "IVVc" else measured
+        # A delivery diagnostic is never evidence about a credit note or quotation invoice.
+        measured = not reason if source == "IVVc" or quotation else measured
         proven = measured and changes._unchanged_sequence(session, target, sequence)
         note = reason or _NOTHING
         if source == "IVVc":
             note = "Books made no credit note." if proven else reason or _UNCERTAIN
+        if quotation and not reason:
+            held = ", ".join(customer_lines.on_hold(session, dict.fromkeys(
+                filter(None, (original["CustCode"], original.get("InvoiceToCode")))))) if proven else ""
+            return {"status": "refused", "note": quotation_nothing(held, "en") if proven else _UNCERTAIN,
+                    **({"quotation_nothing": True} if proven else {}),
+                    **({"conversion_hold": held} if held else {}),
+                    "proof": write_outcome.WRITE_SEQUENCE_PROOF if proven else write_outcome.MESSAGE_PROOF}
         held = ""
         if (source, target) == ("ORVc", "IVVc") and not reason:
             held = ", ".join(customer_lines.on_hold(session, dict.fromkeys(
@@ -384,16 +472,18 @@ def _verify(session, source, number, target, original, before, sequence, respons
     if not _NUMBER.fullmatch(key) or key in before:
         raise ValueError("No unique new number")
     header, rows, _ = _document(session, target, key)
-    if (documents._number_key(header.get(_LINK[source], "")) != number
+    if (documents._number_key(header.get(_LINK[source, target], "")) != number
             or not _right_customer(session, source, target, original, header)
             or (header.get("OKFlag") or "0") != "0"):      # Books leaves a zero field out
         raise ValueError("Could not verify the new unconfirmed document")
-    if source == "IVVc":
-        if (header.get("InvType") != "3" or header.get("Invalid", "0") != "0"
+    if source == "IVVc" or quotation:
+        if (header.get("InvType") != ("1" if quotation else "3") or header.get("Invalid", "0") != "0"
+                or quotation and header.get("OrderNr", "0") not in ("", "0")
                 or header.get("CurncyCode") != original.get("CurncyCode")
                 or documents._decimal(header.get("Sum4", "0")) != documents._decimal(original.get("Sum4", "0"))):
-            raise ValueError("Could not verify the whole credit note")
+            raise ValueError("Could not verify the whole invoice or credit note")
     return {"status": "created", "record_id": key, "confirmed": False,
+            **({"warnings": [reason], "from_record": f"QTVc:{number}"} if quotation and reason else {}),
             "rows": [{"line": n, **{k: row[k] for k in _ROW if k in row}} for n, row in rows.items()],
             "total": header.get("Sum4"), "currency": header.get("CurncyCode"),
             "note": "The new document was read back from Excellent Books. It is not confirmed."}
@@ -429,10 +519,10 @@ def _convert(session, approved, plan, target):
                         **{k: review[k] for k in ("approval", "people", "next") if k in review}}
         # The order can change during the link searches. Read it last.
         order_links = _order_links(session, number, target) if source == "ORVc" else {}
-        header, _, digest, links = _snapshot(session, source, number, target)
+        header, _, digest, links = _snapshot(session, source, number, target, plan.payload["preview_language"])
         links.update(order_links)
     except Exception as exc:
-        if source == "IVVc" and isinstance(exc, changes.ChangeError):
+        if (source == "IVVc" or (source, target) == _QUOTATION_INVOICE) and isinstance(exc, changes.ChangeError):
             return {"status": "not_attempted", "note": f"{exc} Nothing was sent."}
         return {"status": "not_attempted", "note": "The source or its links could not be verified. "
                 "Nothing was sent. Plan the change again."}

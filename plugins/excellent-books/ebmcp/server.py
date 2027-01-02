@@ -89,7 +89,7 @@ _INSTRUCTIONS = """This connector works with data from Excellent Books. @@TOOLS@
 - With several companies, name it per reply or ask which, listing names.
 - HR and payroll are not available through this connector. Do not look for them through
   other registers or ledger lines. Say so and point the user to Excellent Books.
-- PERSONAL DATA: a result naming people carries a `notice` (their GDPR decision, @@ACCEPTED@@).
+- PERSONAL DATA: a result naming people carries a `notice` (GDPR, @@ACCEPTED@@).
   Relay `notice` once per conversation. Passwords, tokens and private keys are never shown;
   do not try to recover them. When you ask the person for a screenshot or file, add one
   sentence: hide personal and sensitive data first (GDPR). A reminder, not a reason to refuse.
@@ -99,13 +99,13 @@ _INSTRUCTIONS = """This connector works with data from Excellent Books. @@TOOLS@
 - Answer in the language of the question.@@GUIDE@@
 find_report first for: what needs me today;approvals;month results;why profit changed;object result;money ahead;what to pay;late payers, reminders;sales/purchases/gross profit by month;ledger/stock/assets vs account;year change, closing entry;
 month close, VAT check, late entries;postings: account, text, amount;e-invoices to enter;confirm purchase invoices;confirm goods receipts;received not invoiced;prices: below cost, rises, new;
-orders: status, to invoice, deliver;incoming goods;what to buy for open sales orders=MCP/open-orders-against-stock;
+orders: status, to invoice, deliver;uncredited returns;incoming goods;what to buy for open sales orders=MCP/open-orders-against-stock;
 item prices;item history, why stock is wrong;item table;customer table;supplier table;stock: free, unsold, to buy, runs out, drafts, left twice, settings;serials, expiry;quotations;stocktaking;can't confirm/change;
 contracts to invoice;card gaps. `next` = ready plans.
 Known record or document: find_records or show_documents directly.
 Unknown field? describe_register.
 One call at a time to Books.
-find_report(question): English keywords if needed. Use `run`, never guess a report id.
+find_report(question): English keywords OK. Use `run`, never guess a report id.
 run_report(id,spec): `language`, periods. where/sum/group_by: headings.
 @@HOSTED_REPORTS@@find_records(register, sort, range): balances, record details. where={key:[≤100]}. ARVc/APVc receivables/payables. RVal=OUTSTANDING, never turnover. Price lists PLDefVc max_rows=200.
 show_documents(register,numbers): 1-3, TRVc printed no. links=true.
@@ -1704,7 +1704,7 @@ async def find_report(question: Annotated[str, Field(description=(
     (before reminders); which purchase invoices are not confirmed, with the confirmation ready to plan; which goods receipts wait for confirmation, ready to plan;
     what to pay to suppliers this week or next, and what is overdue, with one payment draft ready to plan;
     received e-invoices that are not purchase invoices yet; received not invoiced, why the goods receipt account has a balance;
-    which quotations to chase and how many were won; accepted quotations; stocktaking differences;
+    returned goods without a credit note; which quotations to chase and how many were won; accepted quotations; stocktaking differences;
     why an invoice cannot be changed or un-confirmed;
     contracts due for invoicing; what is missing or double on item and customer cards; what the person can ask here.
 
@@ -3170,7 +3170,7 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     A purchase order needs VECode and rows of ArtCode and Quant: Books adds terms and prices.
     Several records with ONE approval: records=[...], all of one kind, without fields, rows and record_id:
     register="POVc", {"fields": {...}, "rows": [...]}: new purchase orders, up to 10.
-    register="IVVc", {"from_record": "ORVc:336"}: unconfirmed invoices from sales orders, up to 10.
+    register="IVVc", {"from_record": "ORVc:336"} or all {"from_record": "QTVc:322"}: up to 10 unconfirmed invoices.
     register="SHVc", {"from_record": "ORVc:336"}: unconfirmed deliveries from sales orders, up to 10.
     register="PUVc", {"from_record": "POVc:86"}: unconfirmed goods receipts of all that is still to come, up to 10.
     register="IVVc", "VIVc" or "PUVc", {"record_id": "858", "fields": {"OKFlag": "1"}}: confirm sales invoices, purchase invoices or
@@ -3181,7 +3181,8 @@ async def plan_record_change(register: Annotated[str, Field(description=(
     that Books refused, with nothing changed, the others go on.
 
     For the following linked, unconfirmed documents, use from_record without fields, rows, record_id or attach.
-    Order: register="ORVc", from_record="QTVc:322". Invoice a quotation through an order.
+    Order: register="ORVc", from_record="QTVc:322".
+    Invoice straight from a quotation: register="IVVc", from_record="QTVc:322".
     Delivery or invoice: register="SHVc" or "IVVc", from_record="ORVc:336".
     Whole credit note: register="IVVc", from_record="IVVc:724" (confirmed invoice, no prior credit).
 
@@ -3221,8 +3222,9 @@ async def plan_record_change(register: Annotated[str, Field(description=(
 
     On orders, quotations and purchase orders the visible planned ship date is PlanShip (YYYY-MM-DD, or a week number where the company keeps weeks); PlanShipDate alone does not update it.
     A discount goes on each line as vRebate (per cent); Books does not apply a whole-document
-    DiscPerc sent here. An approved (OK) sales order or sales invoice is changed in Excellent
-    Books (an invoice by a credit note).
+    DiscPerc sent here. Change an approved (OK) sales order in Excellent Books. With Books 8.5.56.1381
+    or newer, you can change only the contact person on a confirmed sales invoice (IVVc) here.
+    Give record_id and only ClientContact in fields (name or "" to clear). Correct amounts with a credit note.
     A new quotation gets a blank valid-until date unless the person names one: a date set here
     blocks later changes of that quotation, so the person sets it in Excellent Books.
 

@@ -61,7 +61,7 @@ import urllib.parse
 from collections import Counter
 from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from time import monotonic
 from typing import NamedTuple, Optional
@@ -227,11 +227,10 @@ CREDIT_NOTE_ROUTE = ("For a whole credit note in IVVc, use from_record=\"IVVc:<i
                      "invoice number and rows with positive quantities and prices. You can also use Create "
                      "Credit Note in the original invoice's Operations menu in Excellent Books.")
 
-# Measured on pkorea 2026-12-03 (write recipes section 15): Books' API answers 1102 to every change
+# Measured on pkorea 2026-12-03 (write recipes section 15): Books answers 1102 to every PATCH
 # of an OK'd sales invoice, its comment included, although the window lets the comment be changed
 # (Kaupo, 2026-12-03; IVVc 360 InvComment via the API: 1102).
-APPROVED_INVOICE_REFUSED = ("Sales invoice %s is confirmed. A confirmed invoice is not changed through "
-                            "the connector. An amount is corrected with a credit note. " + CREDIT_NOTE_ROUTE
+APPROVED_INVOICE_REFUSED = ("Sales invoice %s is confirmed. An amount is corrected with a credit note. " + CREDIT_NOTE_ROUTE
                             + " The comment can still be changed in the invoice window in Excellent Books. "
                             "Nothing was planned.")
 # Measured on pkorea 2026-12-03 (write recipes section 16): a VAT amount on a purchase invoice
@@ -848,9 +847,10 @@ def _check_names(session, entry, register: str, header: dict, lines: list, *, re
     return header, lines, entry
 
 
-def too_long(register: str, fields: dict) -> list:
+def too_long(register: str, fields: dict, *, limits=None) -> list:
     """[(field, length, limit)] for each value longer than `FIELD_LIMITS` allows, in order."""
-    limits = {k.casefold(): (k, n) for k, n in FIELD_LIMITS.get(register.casefold(), {}).items()}
+    limits = limits or FIELD_LIMITS.get(register.casefold(), {})
+    limits = {k.casefold(): (k, n) for k, n in limits.items()}
     return [(limits[k.casefold()][0], len(v), limits[k.casefold()][1])
             for k, v in fields.items()
             if k.casefold() in limits and len(v) > limits[k.casefold()][1]]
@@ -944,8 +944,8 @@ def _check_numbers_and_times(entry: dict, header: dict, lines: list) -> dict:
                                    if k != "line" and omitted((line_types or {}).get(k))}))}
 
 
-def _check_lengths(register: str, header: dict) -> None:
-    over = too_long(register, header)
+def _check_lengths(register: str, header: dict, *, limits=None) -> None:
+    over = too_long(register, header, limits=limits)
     if over:
         raise ChangeError("%s. Shorten it and plan again." % "; ".join(
             "%s is %d characters; %s holds %d" % (field, length, field, limit)
@@ -2324,6 +2324,14 @@ def _check_activity_task(current, language):
         raise ChangeError(page_texts.translated(language, "approval.task"))
 
 
+def _invoice_usercode(session, language):
+    from . import approval_decide
+    try:
+        return approval_decide._person(session)
+    except ValueError as exc:
+        raise ChangeError(page_texts.translated(language, "invoice.sign_in")) from exc
+
+
 def _draft(session, register, fields, rows, record_id, *, language, attach=None, from_record=None) -> Draft | dict:
     stopped = control.register_refusal(register, write=True)   # before the listing is read
     if stopped:
@@ -2504,6 +2512,7 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
     preview = {"status": "planned", "register": register,
                "action": "update" if record_id else "create"}
     before, line_before = {}, {}
+    invoice_usercode = None
     if record_id:
         if not (contact_reg_nr or is_activity):
             record_id, current, current_lines, current_raw = _find_whole(session, register, record_id)
@@ -2521,8 +2530,23 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
                               "it in Excellent Books itself. Nothing was planned." % (kind, record_id))
         if register.casefold() == "orvc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(APPROVED_ORDER_REFUSED % record_id)
-        if register.casefold() == "ivvc" and str(current.get("OKFlag", "")).strip() == "1":
-            raise ChangeError(APPROVED_INVOICE_REFUSED % record_id)
+        if is_invoice and str(current.get("OKFlag", "")).strip() == "1":
+            if set(header) != {"ClientContact"} or lines or attach:
+                others = [k for k in header if k != "ClientContact"]
+                others.extend(k for line in lines for k in line if k != "line")
+                if attach:
+                    others.append("attach")
+                why = APPROVED_INVOICE_REFUSED % record_id
+                if others != ["OKFlag"]:        # confirming it again is not a wish to change a field
+                    why += " " + page_texts.translated(language, "invoice.only_contact").format(
+                        fields=", ".join(others or ["rows"]))
+                raise ChangeError(why)
+            if not erp.supports_1381(getattr(session, "system_version", None)):
+                raise ChangeError(page_texts.translated(language, "invoice.build"))
+            if not re.fullmatch("[1-9][0-9]*", record_id) or current.get("SerNr") != record_id:
+                raise ChangeError(APPROVED_INVOICE_REFUSED % record_id)
+            _check_lengths(register, header, limits={"ClientContact": 60})
+            invoice_usercode = _invoice_usercode(session, language)
         if register.casefold() == "vivc" and str(current.get("OKFlag", "")).strip() == "1":
             raise ChangeError(APPROVED_PURCHASE_INVOICE_REFUSED % record_id)
         if register.casefold() == "expvc" and str(current.get("OKFlag", "")).strip() == "1":
@@ -2696,6 +2720,11 @@ def _draft(session, register, fields, rows, record_id, *, language, attach=None,
         "date_checks": date_checks,
         "zero_checks": zero_checks,
         **unfinished_write.plan_identity(session)}
+    if invoice_usercode:
+        payload["invoice_usercode"] = invoice_usercode
+        url = erp.invoice_contact_url(session.cfg, record_id, invoice_usercode)
+        write = ("POST", url.removeprefix(session.cfg.origin), erp.invoice_contact_body(header["ClientContact"]))
+        return Draft(preview, payload, (write,), fingerprint(current, current_lines, current_raw), False)
     if reversal_id:
         # A normal POST. The conversion executor reserves "from_record" for linked documents.
         payload["reversal_of"] = reversal_id
@@ -2721,7 +2750,8 @@ _NAME_ALL_SECONDS = 20              # how long a plan goes on after a record tha
 PRICE_FIELDS = {"PLVc": "ExVatPrice", "INVc": "UPrice1"}
 _BATCH = {                          # register: (its form, how many)
     "POVc": ('{"fields": {...}, "rows": [...]}', MAX_RECORDS),
-    "IVVc": ('{"from_record": "ORVc:<number>"} for a new invoice, or each {"record_id": "<invoice>", "fields": {"OKFlag": "1"}} to '
+    "IVVc": ('{"from_record": "ORVc:<number>"} or all {"from_record": "QTVc:<number>"} for new invoices, '
+             'or each {"record_id": "<invoice>", "fields": {"OKFlag": "1"}} to '
              'confirm an invoice', MAX_RECORDS),
     "VIVc": ('{"record_id": "<invoice>", "fields": {"OKFlag": "1"}} to confirm a purchase invoice', MAX_RECORDS),
     "SHVc": ('{"from_record": "ORVc:<number>"}', MAX_RECORDS),
@@ -2731,6 +2761,7 @@ _BATCH = {                          # register: (its form, how many)
     "INVc": ('{"record_id": "<item>", "fields": {"UPrice1": "12.90"}}', MAX_PRICES)}
 # The same words under every record are said once for the plan.
 _SAID_ONCE = {"price_list_edit": "price_list_edits", "conversion": "conversion", "receipts_stock": "receipts_stock",
+              "quotation_invoice": "quotation_invoice",
               **dict.fromkeys(("receipt_delivery", "receipt_deliveries", "receipt_many"), "receipts_deliveries")}
 
 
@@ -2739,7 +2770,8 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
     One record that cannot be planned refuses the whole plan; the answer names all such records."""
     register = next((name for name in _BATCH if name.casefold() == str(register or "").strip().casefold()), None)
     if register is None:
-        raise ChangeError("records plans several new purchase orders (POVc), deliveries (SHVc) or invoices (IVVc) from sales orders, goods receipts (PUVc) from purchase orders, "
+        raise ChangeError("records plans several new purchase orders (POVc), deliveries (SHVc) from sales orders, "
+                          "invoices (IVVc) from sales orders or quotations, goods receipts (PUVc) from purchase orders, "
                           "confirmations of sales invoices (IVVc), purchase invoices (VIVc) or goods receipts (PUVc), or price changes (PLVc, INVc). "
                           "Plan every other record on its own. "
                           "Nothing was planned.")
@@ -2753,6 +2785,8 @@ def plan_records(session, store: approval.PlanStore, register, records, *, langu
         checks = receipts_to_confirm.reader(session)
     one = (_draft_price if register in PRICE_FIELDS else _draft_confirmation if confirming else _draft_invoice if register == "IVVc"
            else _draft_delivery if register == "SHVc" else _draft_receipt if register == "PUVc" else _draft_order)
+    if one is _draft_invoice and isinstance(records[0], dict) and str(records[0].get("from_record")).startswith("QTVc:"):
+        one = partial(_draft_invoice, source="QTVc")
     drafts, seen, names, refused, started = [], {}, {}, [], monotonic()
     held = None
     for number, record in enumerate(records, 1):
@@ -2903,14 +2937,16 @@ def _draft_price(session, register, record, language) -> Draft | dict:
     return draft
 
 
-def _draft_invoice(session, register, record, language) -> Draft | dict:
+def _draft_invoice(session, register, record, language, *, source="ORVc") -> Draft | dict:
     from . import conversions
 
     if (not isinstance(record, dict) or record.keys() != {"from_record"}
-            or not re.fullmatch("ORVc:[1-9][0-9]*", str(record["from_record"]))):
-        raise ChangeError("Give only from_record, as ORVc:<number>: each one is an invoice from a sales order.")
+            or not re.fullmatch(source + ":[1-9][0-9]*", str(record["from_record"]))):
+        raise ChangeError(f"Give only from_record, as {source}:<number> for each invoice.")
     draft = conversions.draft(session, register, record["from_record"], language)
-    if not isinstance(draft, dict) and (stop := _warned(draft, "hold_from_order", "debt_closed", "conversion_empty")):
+    if not isinstance(draft, dict) and (stop := _warned(draft, "hold_from_order", "hold_from_quotation", "debt_closed", "conversion_empty")):
+        if source == "QTVc":
+            raise ChangeError(preview_texts.render(stop, language))
         raise ChangeError("%s Leave this order out." % preview_texts.english_message(stop))
     return draft
 
@@ -3020,6 +3056,8 @@ def _batch_title(register, drafts, confirming=False) -> dict:
     if register == "INVc":
         return message("item_prices_title", items=count)
     if register == "IVVc":
+        if drafts[0].payload["from_record"].startswith("QTVc:"):
+            return message("quotation_invoices_title", invoices=count)
         return message("invoices_title", invoices=count)
     if register == "PLVc":
         lists = {str(d.payload["document_header"].get("PLCode")) for d in drafts}
@@ -3506,6 +3544,9 @@ def _before_writing(session, planned: dict, envelope: approval.Envelope,
     writing_fields = not planned.get("attach") or bool(header or planned["lines"])
     if writing_fields and register.casefold() == "ivvc":
         _check_contact(session, register, header, planned["document_header"])
+    if code := planned.get("invoice_usercode"):
+        if code != _invoice_usercode(session, planned["preview_language"]):
+            raise ChangeError(page_texts.translated(planned["preview_language"], "invoice.sign_in"))
     if key := planned.get("reversal_of"):
         language = planned["preview_language"]
         _, _, _, digest, _ = _reversal_source(session, "TRVc:" + key, language)
@@ -3825,6 +3866,10 @@ def records_next(outcome) -> str:
         return PRICES_NEXT
     if "updated" in outcome:
         return _of_receipts(register, CONFIRM_NEXT)
+    if register == "IVVc" and any(row.get("from_record", "").startswith("QTVc:")
+                                  for bucket in RECORD_BUCKETS for row in outcome.get(bucket, ())):
+        return ("Check the linked invoices in Excellent Books. Plan only quotations with no new invoice. "
+                "Never plan a quotation in created again.")
     return {"IVVc": INVOICES_NEXT, "SHVc": DELIVERIES_NEXT, "PUVc": RECEIPTS_NEXT}.get(register, RECORDS_NEXT)
 
 
@@ -3953,13 +3998,46 @@ def _purchase_items(session, header):
         return None
 
 
+def _contact_result(session, approved, planned, response):
+    from . import approval_decide, approval_send
+    number = planned["record_id"]
+    result = {"register": "IVVc", "record_id": number}
+    try:
+        # A single read omits an empty name. Reject duplicate fields and unrelated invoices.
+        stored, = approval_decide._rows(session, "IVVc", "SerNr,ClientContact", number=number)
+        if stored["SerNr"] != number:
+            raise ValueError
+        name = stored["ClientContact"]
+        if name == dict(planned["header"])["ClientContact"]:
+            result.update(status="updated")
+        elif (name.strip() == dict(planned["before"])["ClientContact"].strip()
+                and (reason := approval_send._reply(response)[0])):
+            result.update(status="refused", proof=write_outcome.READ_BACK_PROOF, why=reason)
+            # A missing right names the register, in every language of the server. Anything else is the invoice's own fault.
+            if ElementTree.fromstring(response.body)[0].get("errstr").strip().endswith(" IVVc"):
+                result.update(why=page_texts.translated(planned["preview_language"], "invoice.right"),
+                              refused_field="ClientContact")
+            else:
+                result["erp_explanations"] = {"ClientContact": reason}
+    except approval_decide._ERRORS:
+        pass
+    if "status" not in result:
+        return _unverified("IVVc", "", "contact_unverified", 0, approved=approved)
+    audit.record("apply_record_change", register="IVVc", lines=0,
+                 outcome="ok" if result["status"] == "updated" else "refused",
+                 document=number if isinstance(session, erp.HostedSession) else None,
+                 **audit.approval_facts(approved))
+    return result
+
+
 def _execute_record(session, approved, plan, still_allowed, forms, replies=None) -> dict:
     planned, envelope = plan.payload, plan.envelope
     register, record_id = planned["register"], planned["record_id"]
     created_with_files = not record_id and bool(planned.get("attach"))
     header = dict(planned["header"])
     lines = [(number, dict(fields)) for number, fields in planned["lines"]]
-    headers = {"Content-Type": erp.FORM_CONTENT_TYPE}
+    contact = planned.get("invoice_usercode")
+    headers = {"Content-Type": "application/json" if contact else erp.FORM_CONTENT_TYPE}
     # One record, up to three bound variants of its create (TEXT_DATES): the next is sent only
     # after the previous reply matches the strict refusal shape (write_outcome.refused_on).
     # When a baseline is available, the write sequence must still match. The rest are passed
@@ -4019,7 +4097,7 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
                             "record_id": record_id, "note": review["why"],
                             **{k: review[k] for k in ("approval", "people", "next") if k in review}}
                 response = session.request(session.cfg.origin + path,
-                                           form_body.encode("ascii"), headers,
+                                           form_body.encode("utf-8" if contact else "ascii"), headers,
                                            method=method, approved=approved)
             except erp.WriteConnectionLost as exc:
                 # Books that still answers on this sign-in did not restart: no block.
@@ -4045,6 +4123,8 @@ def _execute_record(session, approved, plan, still_allowed, forms, replies=None)
                             "note": write_outcome.not_sent_why(exc)}
                 # A timeout after the request left: it may have been written.
                 return _unverified(register, "", "no_reply", len(lines), approved=approved)
+            if contact:
+                return _contact_result(session, approved, planned, response)
             if replies is not None:
                 replies.append(response)
             reply = response.text

@@ -16,7 +16,7 @@ from . import (accruals, card_gaps, confirm_check, contracts_due, deliver_today,
                late_entries, month_overview, order_status, quotations, stock_answers, stock_ledger, stock_settings, stock_twice,
                unconfirmed_payments)
 from . import buy_for_orders, goods_way, money_ahead, order_counters, stock_lasts, stocktaking
-from . import orders_to_invoice
+from . import orders_to_invoice, returns_credit
 from . import payment_habits
 from . import payment_reminders
 from . import purchase_rises
@@ -59,6 +59,7 @@ _CLOSE[purchase_rises.ID] = purchase_rises
 _CLOSE[new_sales_prices.ID] = new_sales_prices
 _CLOSE[vat_check.ID] = vat_check
 _CLOSE[orders_to_invoice.ID] = orders_to_invoice
+_CLOSE[returns_credit.ID] = returns_credit
 _CLOSE[today.ID] = today
 _CLOSE[approval_answer.ID] = approval_answer
 _CLOSE[month_close.ID] = month_close
@@ -1257,6 +1258,10 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
                 match = reports._prepare_where(where)
                 if len({row[header[6]] for row in rows if match(row)}) > 1:
                     raise reports.SpecError(say(language, "cmp.wait.no_sum"))
+            if rid == returns_credit.ID and sums:
+                match = reports._prepare_where(where)
+                if reader.unread or any(r[header[8]] == "" and match(r) for r in rows):
+                    sums = [field for field in sums if field != header[8] and not reader.unread]
             answer = reports.postprocess(rows, select, where, sums, group_by, len(rows) if full_table else max_rows,
                                          prepared_where=match)
             if rid == postings.ID and spec.get("text"):
@@ -1264,6 +1269,8 @@ def _table_run(doc, session, spec, select, where, sums, group_by, max_rows, lang
             if not full_table and "budget_note" in reports.fit_budget(answer):
                 notes.append(answer.pop("budget_note"))
             answer.update(id=rid, spec=spec, title=title, header=header, notes=notes, empty=not answer["row_count_total"])
+            if rid == returns_credit.ID and reader.unread:
+                answer.update(not_read=reader.unread, partial=True, empty=False)
             if rid in (customer_overview.ID, supplier_overview.ID, object_result.ID, item_prices.ID,
                        stocktaking.ID, year_close.ID, *_QUOTATIONS) and reader.unread:
                 answer.update(not_read=reader.unread, partial=True)

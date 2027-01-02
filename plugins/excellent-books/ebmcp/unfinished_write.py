@@ -201,7 +201,8 @@ def verified(plan, outcome: dict) -> bool:
     status = outcome.get("status")
     if status is not None:
         if status == write_outcome.REFUSED:
-            if plan.envelope.kind == "record_change" and plan.payload.get("approval") == "send":
+            if plan.envelope.kind == "record_change" and (
+                    plan.payload.get("approval") == "send" or plan.payload.get("invoice_usercode")):
                 return outcome.get("proof") == write_outcome.READ_BACK_PROOF
             return (plan.envelope.kind in ("record_change", "goods_receipt")
                     and outcome.get("proof") == write_outcome.WRITE_SEQUENCE_PROOF)

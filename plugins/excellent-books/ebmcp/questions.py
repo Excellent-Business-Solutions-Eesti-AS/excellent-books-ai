@@ -16,7 +16,7 @@ GROUPS = {
     "customers": {"owes": None, "pays_late": "payment-habits", "remind": "payment-reminders", "customer": None, "compare": "customer-overview", "not_invoiced": "customers-without-invoices",
                   "quotations": "quotations-to-follow-up", "won": "quotation-results", "contracts": "contracts-due"},
     "stock": {"deliver": "deliver-today", "to_invoice": "orders-to-invoice", "order": "order-status", "late": "order-status", "free": "item-stock", "item": "item-overview",
-              "history": "item-stock", "item_prices": "item-prices",
+              "history": "item-stock", "item_prices": "item-prices", "returns": "returns-without-credit",
               "stocktaking": "stocktaking-differences",
               "buy": "open-orders-against-stock", "run_out": "stock-lasts", "unsold": "stock-without-sales",
               "documents": "unconfirmed-stock-documents", "confirm": "confirm-check", "twice": "stock-twice",
@@ -36,7 +36,7 @@ GROUPS = {
               "year": "new-year-check", "year_close": "year-close"},
     "cards": {"items": "card-gaps", "contacts": "card-gaps"},
     "files": {"excel": None, "pdf": None},
-    "changes": {"order_from_quotation": None, "invoice": None, "receive": None, "price": None},
+    "changes": {"order_from_quotation": None, "invoice_from_quotation": None, "invoice": None, "receive": None, "price": None},
     "help": {"credit": None, "vat": None},
 }
 
@@ -83,6 +83,7 @@ TEXTS = {
     "ask.group.stock": ("Orders and stock", "Tellimused ja ladu"),
     "ask.deliver": ("What can I deliver today?", "Mida saan täna välja saata?"),
     "ask.to_invoice": ("Which delivered orders are not invoiced?", "Millised lähetatud tellimused on arveldamata?"),
+    "ask.returns": ("Which returned goods are not credited yet?", "Millised tagastused on krediteerimata?"),
     "ask.order": ("Where is sales order 301 stuck?", "Kus on müügitellimus 301 kinni?"),
     "ask.late": ("Which sales orders are late?", "Millised müügitellimused on hiljaks jäänud?"),
     "ask.free": ("How many of item 2007 are free to sell?", "Kui palju artiklit 2007 saab veel müüa?"),
@@ -149,6 +150,7 @@ TEXTS = {
         "You see a preview first. Nothing is saved before you approve it. The person who connected Excellent Books chooses whether changes are allowed.",
         "Kõigepealt näete eelvaadet. Midagi ei salvestata enne, kui olete selle heaks kiitnud. Kas muudatused on lubatud, otsustab see, kes Excellent Booksi ühendas."),
     "ask.order_from_quotation": ("Make a sales order from quotation 322.", "Tee pakkumisest 322 müügitellimus."),
+    "ask.invoice_from_quotation": ("Make a sales invoice from quotation 353.", "Koosta pakkumisest 353 müügiarve."),
     "ask.invoice": (
         "Make a sales invoice for customer 1010: 3 hours of consulting at 80 euros.",
         "Tee kliendile 1010 müügiarve: 3 tundi konsultatsiooni, 80 eurot tund."),

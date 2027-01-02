@@ -482,7 +482,9 @@ def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywor
         first = None
     elif supplier and supplier_prepayments.ID in eligible:
         first = supplier_prepayments.ID
-    if (credit := _credit_target(exact)) in eligible:
+    if comparisons.returns_credit.ID in eligible:
+        first = comparisons.returns_credit.ID
+    elif (credit := _credit_target(exact)) in eligible:
         first = credit
     if "SO/order-status" in eligible and _SEVERAL_ORDERS.search(exact):
         first = "SO/order-status"

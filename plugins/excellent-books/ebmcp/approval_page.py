@@ -1752,6 +1752,11 @@ def _chat_confirmation_text(envelope, register, language, *, company, for_approv
         if not headed:
             record = data.get("record_id") or copy["chat_new_record"]
             parts.append(f"{copy['chat_record']}: {_chat_value(record)}")
+        if register == "IVVc" and any(f.get("field") == "ClientContact" for f in data.get("fields", ())):
+            current = data.get("document_now", {}).get("header", {})
+            if current.get("OKFlag") == "1":
+                parts.extend(_chat_pairs({k: current[k] for k in ("CustCode", "Addr0", "CustName") if current.get(k)},
+                                         register, language))
         parts.extend(_chat_fields(_named_fields(display), register, language))
         parts.extend(_chat_pairs(data.get("price_terms", {}), register, language))
         if envelope.operation == "decide" and not for_approval:

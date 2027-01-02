@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 
-from . import accruals, contracts_due, fixed_assets, late_entries, ledger_check, orders_to_invoice, records, stock_answers, stock_ledger, vat_check, year_check
+from . import accruals, contracts_due, fixed_assets, late_entries, ledger_check, orders_to_invoice, records, returns_credit, stock_answers, stock_ledger, vat_check, year_check
 from .comparison_texts import amount_text, say
 from .today import _Day, _Found, _look, _some, _waiting
 from .year_check import _read, _show, _valid
@@ -162,6 +162,21 @@ def _orders(day, reader):
                   _some(rows, lambda r: f"{r[0]}: {r[2]}" + (f" ({day.money(r[5])})" if r[5] != "" else "")))
 
 
+def _returns(day, reader):
+    from .comparisons import _last_year
+
+    end = date.fromisoformat(day.last)
+    rows, notes = day.rows(returns_credit, reader, {"from": _last_year(end), "days": max(0, (day.today - end).days)})
+    if reader.unread:
+        return _not_read([day.word("cmp.year.rate_unread", name=reader.unread[0])])
+    known = [Decimal(str(r[8])) for r in rows if r[8] != ""]
+    total = sum(known, _ZERO) if len(known) == len(rows) else None
+    examples = _some(rows, lambda r: f"{r[0]}: {r[4] or r[3]}" + (f" ({day.money(r[8])})" if r[8] != "" else ""))
+    if known and total is None:
+        examples.append(notes[0])  # The first note labels the subtotal and counts the missing amounts.
+    return _Found(len(rows), total, examples)
+
+
 def _contracts(day, reader):
     rows = day.rows(contracts_due, reader, {"date": day.last})[0]
     due, check = ([r for r in rows if r[2] == day.word("cmp.contract." + state)] for state in ("due", "check"))
@@ -273,6 +288,7 @@ _TOPICS = (
     _Topic("payments", _payments, None, "", 3),
     _Topic("einvoices", _einvoices, "MCP/e-invoices-not-entered", "cmp.today.topic.einvoices", 8),
     _Topic("orders", _orders, orders_to_invoice.ID, "cmp.today.topic.invoice", 9),
+    _Topic("returns", _returns, returns_credit.ID, "cmp.returns.name", 16),
     _Topic("contracts", _contracts, contracts_due.ID, "cmp.today.topic.contracts", 4),
     _Topic("documents", _documents, "MCP/unconfirmed-stock-documents", "cmp.goods.waiting", 5),
     _Topic("accruals", _accruals, "MCP/accruals-due", "cmp.accrual.title", 6),

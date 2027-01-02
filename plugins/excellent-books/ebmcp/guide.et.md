@@ -253,6 +253,7 @@ Näiteid:
 - Salvesta müügiarve nr 728 PDF-failina.
 - Mida on tarnija 50 märkmetes kirjas tarneaegade ja miinimumtellimuse kohta?
 - Salvesta kõik tasumata müügiarved Exceli failina.
+- Millised tagastused on krediteerimata? Näita viimase 12 kuu tagastuste koguseid ja summasid ilma käibemaksuta.
 - Kuu lõpu kontroll detsembri kohta: näita kinnitamata müügiarveid, ostuarveid, lähetusi, laosissetulekuid, laekumisi, tasumisi ja kuluaruandeid. Näita ka tellimusi, mis on lähetatud, aga arveldamata, ning kaupa, mis on saabunud ostuarveta.
 
 Exceli failis on kõik päringule vastavad read või rühmad, isegi kui vestluses näete ainult kolme esimest rida. Kui ridu on liiga palju, ütleb ühendus seda ja faili ei tee: küsige lühema perioodi kohta.
@@ -290,7 +291,7 @@ Kui dokument ootab teie kooskõlastust, paluge AI-l avada see kooskõlastamiseks
 
 Kui müügiarve, ostuarve või müügitellimus on kooskõlastamiseks saatmata, ootab kooskõlastust või on tagasi lükatud, ei saa seda ühenduse kaudu kinnitada. Kui ühendus hoiatab, et kooskõlastust ei saanud kontrollida, kontrollige dokumenti enne jätkamist Booksis. Kui otsuse salvestamine jäi ebaselgeks, kontrollige tulemust Booksis enne uut katset.
 
-Kui müügitellimus vajab veel kooskõlastust või on tagasi lükatud, ei saa ühenduse kaudu sellest arvet ega lähetust koostada. Sama kehtib müügitellimuse koostamisel pakkumisest, mis vajab veel kooskõlastust või on tagasi lükatud. Ka Books keeldub sellisel juhul uut dokumenti koostamast.
+Kui müügitellimus vajab veel kooskõlastust või on tagasi lükatud, ei saa ühenduse kaudu sellest arvet ega lähetust koostada. Sama kehtib müügitellimuse või arve koostamisel pakkumisest, mis vajab veel kooskõlastust või on tagasi lükatud. Ka Books keeldub sellisel juhul uut dokumenti koostamast.
 
 ## Mida kinnitamine teeb
 
@@ -309,9 +310,11 @@ Kinnitamine võib teha rohkem kui kirje salvestamine. Dokumendi kinnitamine (OK)
 ## Igapäevased muudatused
 
 - „Koosta pakkumise nr 322 põhjal müügitellimus.“ Kui kiidate eelvaate heaks, koostab Books kinnitamata müügitellimuse ja seob selle pakkumisega.
+- „Koosta pakkumisest 353 müügiarve.“ Selleks vajate Excellent Booksi versiooni 8.5.56.1381 või uuemat. Books koostab kogu pakkumise kohta kinnitamata arve. Kui pakkumisest on juba koostatud tellimus, aga arvet veel pole, paluge arve koostada sellest tellimusest. Kui pakkumisega on seotud arve, mida pole tühistatud, ei saa uut arvet koostada.
 - „Võta ostutellimuse nr 86 ülejäänud kaup lattu PL.“ Enne laosissetuleku kinnitamist kontrollige koguseid ja hindu.
 - „Kinnita tänased laosissetulekud.“ Eelvaates on iga laosissetulek koos ridadega. Ühe kinnitusega saab kinnitada kuni 10 laosissetulekut, vanemad enne, ja kaup läheb lattu.
 - **Kreeditarve**: paluge kreeditarvet mõnele arvele. Tehisintellekt koostab selle arve numbriga ning positiivsete koguste ja hindadega. Ühendus kontrollib, et arve on kinnitatud ja kuulub samale kliendile, ning hoiatab, kui krediteeritakse rohkem, kui arvel oli või on veel tasumata. Kinnitatud kreeditarvet parandatakse Excellent Booksis.
+- **Kinnitatud müügiarve kontaktisik**: „Pane arvele 818 kontaktisikuks Mari Maasikas.“ Muud kinnitatud arvel muuta ei saa. Selleks on vaja Excellent Booksi versiooni 8.5.56.1381 või uuemat ja kasutajagrupi õigust „Excellent Portal - näita arveid“.
 - **Laekumine pangatasuga**: andke summa, mille klient tegelikult maksis, ja pangatasu, mitte kontole jõudnud netosumma. Books kirjendab tasu pangakuludesse.
 - **Kulutus tšekkide järgi**: andke tehisintellektile tšekkide fotod või PDF-failid. Ta koostab ühe kulutuse, kus iga tšekk on eraldi real: käibemaksuga summa, käibemaks, kuupäev, tarnija ja dokumendi number. Konto ja käibemaksukoodi võtab ühendus varasematest kinnitatud kulutustest, töötaja aga MyStandardi sisselogimisest. Eelvaade näitab, kust iga väärtus pärineb. Kui töötaja jääb selgusetuks, küsib tehisintellekt tema nime. Kui varasematest kulutustest ei selgu, mida valida, küsib tehisintellekt Teilt. Valige algdokumentide failid kinnituslehel; need lisatakse kulutusele. Eri valuutas tšekkide jaoks on vaja eraldi kulutusi. Kui tšeki asemel on ettevõtte nimele esitatud arve, küsib tehisintellekt, kes selle maksis. Kinnitatud kulutust ühenduse kaudu ei muudeta.
 - **Tegevus (kõne, kohtumine, ülesanne)**: andke tegevuse tüüp, klient ja kellaaeg 24-tunnisena, näiteks 14:30. Tegevuse tehtuks märkimine on lõplik: Books ei luba tehtud tegevust muuta ega uuesti avada.

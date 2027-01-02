@@ -300,12 +300,14 @@ def supports_person_lookup(version) -> bool:
 # These action names are writes even though Books requires GET. Never add them to
 # READ_SUB_ACTIONS. The same constructor binds the preview and checks the raw wire URL.
 SEND_FOR_APPROVAL = "sendforapproval"
+UPDATE_CONFIRMED = "updateconfirmedrecord"
 DECISION_ACTIONS = {"approve": "approveactivity", "reject": "rejectactivity"}
 DECISION_REGISTERS = frozenset({"IVVc", "VIVc", "ORVc", "QTVc", "POVc", "PUVc"})
 # Payments stay drafts. Only these documents also have a verifiable approval state.
 SEND_REGISTERS = APPROVAL_STATUS_REGISTERS - {"OPVc"}
 CONVERSIONS = {
     ("QTVc", "ORVc"): "createsalesorderfromquotation",
+    ("QTVc", "IVVc"): "createslinvoicefromquotation",
     ("ORVc", "SHVc"): "createdeliveryfromorder",
     ("ORVc", "IVVc"): "createslinvoicefromorder",
     ("IVVc", "IVVc"): "createslcreditinvoicefrominvoice",
@@ -340,6 +342,18 @@ def decision_url(cfg, decision, activity, person):
     query = dict(action="action", register=DECISION_ACTIONS[decision], id=activity,
                  compno=cfg.company, usercode=person)
     return cfg.server_root + "/WebExcellentAPI.hal?" + urllib.parse.urlencode(query)
+
+
+def invoice_contact_url(cfg, number, person):
+    query = dict(action="action", register=UPDATE_CONFIRMED, regname="IVVc", id=number,
+                 usercode=person, compno=cfg.company)
+    return cfg.server_root + "/WebExcellentAPI.hal?" + urllib.parse.urlencode(query)
+
+
+def invoice_contact_body(name):
+    # Books stores JSON Unicode escapes literally. Bind the actual text to the approval.
+    return json.dumps({"content": {"fields": [{"field": "ClientContact", "value": name}]}},
+                      ensure_ascii=False, separators=(",", ":"))
 
 
 def _conversion_target(cfg, url, query):
@@ -410,7 +424,8 @@ def _web_gate(url: str, method: str, server_root: str, company: str | None = Non
                 and _download_register(params) == download_register)
     read = (web and parts.path == web_path and method in ("GET", "POST")
             and len(actions) == 1 and (download or _read_action(actions[0], params))
-            and not any(name in CONVERSIONS.values() or name == SEND_FOR_APPROVAL or name in DECISION_ACTIONS.values()
+            and not any(name in CONVERSIONS.values() or name in (SEND_FOR_APPROVAL, UPDATE_CONFIRMED)
+                        or name in DECISION_ACTIONS.values()
                         for name in params.get("register", ()))
             and company is not None and compnos == [company] and named == ["compno"])
     if read and actions == ["action"] and params["register"] == ["getattachlist"]:
@@ -528,8 +543,12 @@ _UNSENT_WRITE = "_ebmcp_unsent_write"
 def write_register(write, api_base: str) -> Optional[str]:
     """Target for the plan's policy check and local recovery marker."""
     method, path, body = write
+    parts = urllib.parse.urlsplit(path)
+    if (method == "POST" and parts.path.endswith("/WebExcellentAPI.hal")
+            and urllib.parse.parse_qs(parts.query).get("register") == [UPDATE_CONFIRMED]):
+        return "IVVc"
     if method == "GET":
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        query = urllib.parse.parse_qs(parts.query)
         if query.get("register", [""])[0] in DECISION_ACTIONS.values():
             return "ActVc"
         if query.get("register") == [SEND_FOR_APPROVAL]:
@@ -1291,7 +1310,7 @@ class Session:
         origin than the configured one (by scheme, host and port, so `host.` and the IP literal
         are other origins); a GET with a body; a header other than Content-Type (the approval
         covers method, path, query and body, not a Content-Length that cuts the body); any
-        WebExcellentAPI call outside the read list, exact conversion GETs and doupload POST,
+        WebExcellentAPI call outside the read list, exact action GETs, invoice contact and upload POSTs,
         and any write without the live approval of exactly these bytes.
         """
         method = (method or ("POST" if body is not None else "GET")).upper()
@@ -1315,7 +1334,18 @@ class Session:
         approval_register = None
         download_register = None
         conversion = None
+        contact = False
         report_transaction = False
+        if method == "POST" and parts.path.endswith("/WebExcellentAPI.hal"):
+            query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+            if query.get("register") == [UPDATE_CONFIRMED]:
+                number = query.get("id", [""])[0]
+                code = query.get("usercode", [""])[0]
+                if (re.fullmatch("[1-9][0-9]*", number) and valid_approvers([code])
+                        and url == invoice_contact_url(self.cfg, number, code)
+                        and headers == {"Content-Type": "application/json"} and type(body) is bytes):
+                    contact = True
+                    conversion = "IVVc"   # Same build, control, no redirect and no retry as other actions.
         if method == "GET" and parts.path.endswith("/WebExcellentAPI.hal"):
             query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
             download_register = _download_register(query)
@@ -1355,8 +1385,7 @@ class Session:
             policy_url = self.cfg.api_base + "/" + download_register
         if report_transaction:
             policy_url = self.cfg.api_base + "/TRVc"
-        # Control classifies REST writes by method and register. Give it the equivalent
-        # create, while approval and the actual request always use the exact GET.
+        # Control classifies writes by method and register. Approval retains the exact request.
         policy_method = method
         if conversion:
             policy_method, policy_url = "POST", self.cfg.api_base + "/" + conversion
@@ -1419,8 +1448,16 @@ class Session:
                 raise WritePolicyRefused(reason)
             # REST forms are ASCII. Upload approvals map each UTF-8 byte to one
             # Latin-1 character, including when a caller supplies raw wire bytes.
-            form = "" if conversion else None
-            if upload and type(body) is str:
+            form = "" if conversion and not contact else None
+            if contact:
+                if matching_approval():
+                    planned = approved._store.get(approved.plan_id).payload
+                    fields = dict(planned.get("header", ()))
+                    if (planned.get("invoice_usercode") == code and planned.get("record_id") == number
+                            and fields.keys() == {"ClientContact"}):
+                        expected = invoice_contact_body(fields["ClientContact"])
+                        form = expected if body == expected.encode("utf-8") else None
+            elif upload and type(body) is str:
                 form = body
             elif isinstance(body, bytes):
                 try:
@@ -1527,9 +1564,9 @@ class Session:
                 # Consumed LAST, after every check that can refuse, so a refusal leaves the entry
                 # unsent and the approval's counter where it was; after it only the socket can
                 # fail (Astra recheck, NEW MUST; recheck of 3485c9a, NEW MUST 2).
-                if conversion == "ActVc":
+                if conversion == "ActVc" or contact:
                     from .approval_answer import person as signed_in_code
-                    if (approved.envelope.operation != "decide" or not self.cookie
+                    if (approved.envelope.operation != ("update" if contact else "decide") or not self.cookie
                             or query["usercode"] != [signed_in_code(self)]):
                         raise UnapprovedWrite("The approval does not match this sign-in.")
                 matched = matching_approval()

@@ -39,6 +39,8 @@ _PAIRS = (
     ({"SHVc", "IVVc"}, _CUSTOMER, (),
      f"Delivered orders that are not invoiced yet, with the sum and ready invoices, in one call: run_report {orders_to_invoice.ID}{{spec}}."),
     ({"VIVc", "OPVc"}, _SUPPLIER, (), _PAY),
+    ({"RetVc", "IVVc"}, {"CustCode"}, (),
+     f"Returned goods without a credit note, with quantities and amounts: run_report {cmp.returns_credit.ID}{{spec}}."),
     ({"APVc", "OPVc"}, _SUPPLIER, (), _PAY),
     ({"ARVc", "IPVc"}, _CUSTOMER, (),
      f"Which customers to remind about overdue invoices, and whom not because of an unconfirmed receipt, in one call: run_report {payment_reminders.ID}{{spec}}."),

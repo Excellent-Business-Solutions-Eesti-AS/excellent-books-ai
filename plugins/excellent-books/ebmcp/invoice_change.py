@@ -1,7 +1,7 @@
-"""Why a confirmed invoice cannot be changed, and what to do instead.
+"""What can be changed on a confirmed invoice and what prevents removing confirmation.
 
-Rules: docs/research/2026-12-25-quotations-invoices-contracts-rules.md, section 2. The API changes no
-confirmed invoice. Stock and a ledger transaction are probable reasons, never a fact.
+Rules: docs/research/2026-12-25-quotations-invoices-contracts-rules.md, section 2.
+Stock and a ledger transaction are probable reasons, never a fact.
 """
 import re
 from functools import partial
@@ -221,7 +221,7 @@ def run(reader, spec, language, hr_gate, today):
     named = "; ".join(label[0].lower() + label[1:] + (f" ({n})" if n else "") for _, n, label, *_ in reasons)
     verdict = "sure" if sure else "probable" if probable else "free"
     said = text("unsure", names=names) if unsure else text(verdict, **({"reasons": named} if reasons else {}))
-    notes = [text("confirmed", number=number) + " " + said]
+    notes = [text("confirmed_sale" if sales else "confirmed", number=number) + " " + said]
     if sales:
         notes.append(text("still_open"))
     way = ("way_is_credit" if credit_of != "0" else "way_credited" if done else "way_credit_open" if undone

@@ -108,6 +108,8 @@ _COMMON = {
 
 _OVERRIDES = {
     ("orvc", "quotenr"): ("Quotation number", "Pakkumise number"),
+    ("ivvc", "qtnr"): ("Quotation number", "Pakkumise number"),
+    ("ivvc", "clientcontact"): ("Contact person", "Kontaktisik"),
     ("shvc", "ship"): ("Quantity delivered", "Lähetatud kogus"),
     ("opvc", "item_name"): ("Supplier and invoice", "Tarnija ja arve"),
     ("actvc", "okflag"): ("Done", "Tehtud"),
@@ -174,6 +176,10 @@ _OVERRIDES = {
     ("pldefvc", "code"): ("Price list code", "Hinnakirja kood"),
     ("plvc", "custcode"): ("Customer this price applies to", "Klient, kellele hind kehtib"),
     ("puvc", "transdate"): ("Goods receipt date", "Laosissetuleku kuupäev"),
+    ("retvc", "ordnr"): ("Order number", "Tellimuse number"),
+    ("retvc", "transdate"): ("Return date", "Tagastuse kuupäev"),
+    ("retvc", "shnr"): ("Delivery number", "Lähetuse number"),
+    ("retvc", "ordrow"): ("Order row (from 0)", "Tellimuse rida (alates 0)"),
     ("retvc", "shrow"): ("Delivery row (from 0)", "Lähetuse rida (alates 0)"),
     ("puvc", "ordrow"): ("Order row (from 0)", "Tellimuse rida (alates 0)"),
     ("puvc", "ordered"): ("Ordered", "Tellitud"),
@@ -253,6 +259,7 @@ _RECORD_TYPES = {
     "trvc": ("Transaction", "Kanne"),
     "povc": ("Purchase order", "Ostutellimus"),
     "shvc": ("Delivery", "Lähetus"),
+    "retvc": ("Customer return", "Tagastatud kaubad"),
 }
 _BOOKS_VALUES = {("ivvc", "invtype"): {"3": ("Credit note", "Kreeditarve")}}
 EXCEL_INVOICE_TYPES = {"1": ("Invoice", "Arve"), "2": ("Cash note", "Sularahaarve"),
@@ -616,13 +623,28 @@ def outcome_summary(outcome, register, language, *, record_id=None):
     return summary
 
 
+def quotation_nothing(contact, language):
+    text = render(message("quotation_nothing"), language)
+    if contact:
+        text += " " + render(message("hold_from_quotation", contact=contact), language)
+    return text
+
+
 def _conversion_reason(outcome, language):
-    """Why Books made no document from the source, or what is new on it after a lost reply."""
+    """A warning, a refusal, or what is new on the source after a lost reply."""
     if outcome.get("from_record") and outcome.get("approval") in ("not_sent", "waiting", "rejected"):
         source, _, number = outcome["from_record"].partition(":")
         return f"{record_type(source, {}, language)} {number}. " + translated(language, "approval." + outcome["approval"])
     if found := outcome.get("conversion_found"):
         return render(message("conversion_found", numbers=", ".join(found)), language)
+    if outcome.get("quotation_nothing"):
+        return quotation_nothing(outcome.get("conversion_hold"), language)
+    if outcome.get("warnings") and outcome.get("from_record", "").startswith("QTVc:"):
+        from . import erp
+        warning = outcome["warnings"][0]
+        if warning == erp.WITHHELD:
+            warning = render(message("quotation_warning"), language)
+        return f"{page_texts.page_copy(language)['warning']}: {warning}"
     if contact := outcome.get("conversion_hold"):
         return render(message("conversion_hold", contact=contact), language)
     if outcome.get("conversion_nothing"):
@@ -685,6 +707,10 @@ def _record_summary(outcome, register, language, record_id):
         return "\n".join(sentences) or copy["unsaved"]
     number = outcome.get("record_id") or outcome.get("document") or record_id
     target = " ".join(str(part) for part in (name, number) if part)
+    if status == "refused" and outcome.get("refused_field") == "ClientContact":
+        return f"{target}. {copy['unsaved']} " + translated(language, "invoice.right")
+    if status == "refused" and "ClientContact" in (outcome.get("erp_explanations") or {}):
+        return f"{target}. {copy['unsaved']}"      # Books' own reason stands next to it
     if status == "updated" and outcome.get("decision") in ("approve", "reject"):
         key = "approval.you_approved" if outcome["decision"] == "approve" else "approval.you_rejected"
         result = translated(language, key).format(document=target.lower())
@@ -925,6 +951,37 @@ _CUSTOMER_LINES = {
 _MESSAGES = {
     **_PLAN_LINES,
     **_CUSTOMER_LINES,
+    "quotation_warning": ("Open the invoice in Books to read the message.", "Teate lugemiseks avage arve Booksis."),
+    "quotation_invoice": (
+        "The invoice covers the whole quotation and stays unconfirmed.",
+        "Arve hõlmab kogu pakkumist ja jääb kinnitamata."),
+    "quotation_invoices_title": (
+        "Books will create {invoices} unconfirmed sales invoices from quotations.",
+        "Books koostab pakkumistest {invoices} kinnitamata müügiarvet."),
+    "quotation_order": (
+        "Quotation {number} already has order {order}. Make the invoice from that order.",
+        "Pakkumisest {number} on juba koostatud tellimus {order}. Koostage arve sellest tellimusest."),
+    "quotation_draft": (
+        "Quotation {number} already has invoice {invoice}. Change or confirm that one.",
+        "Pakkumisest {number} on juba koostatud arve {invoice}. Muutke või kinnitage see arve."),
+    "quotation_confirmed": (
+        "Quotation {number} already has confirmed invoice {invoice}.",
+        "Pakkumisest {number} koostatud arve {invoice} on juba kinnitatud."),
+    "quotation_later": (
+        "Quotation {number} has rows that are to be invoiced later. Make this invoice in Books.",
+        "Pakkumisel {number} on ridu, mille arve koostatakse hiljem. Koostage see arve Booksis."),
+    "quotation_invoiced": (
+        "Quotation {number} already has invoice {invoice}. If you invoice the new order too, the customer gets two invoices.",
+        "Pakkumisest {number} on juba koostatud arve {invoice}. Kui koostate arve ka uuest tellimusest, saab klient kaks arvet."),
+    "quotation_nothing": (
+        "Books made no invoice and gave no reason.",
+        "Books ei koostanud arvet ega öelnud põhjust."),
+    "hold_from_quotation": (
+        "{contact} is on hold in Books. Remove the hold before invoicing the quotation.",
+        "Kontakt {contact} on Booksis ootel. Enne pakkumisest arve koostamist eemaldage märge „Ootel“."),
+    "quotation_links": (
+        "Books could not verify all orders and invoices linked to quotation {number}.",
+        "Books ei saanud kontrollida kõiki pakkumisega {number} seotud tellimusi ja arveid."),
     "conversion": (
         "The customer, rows and total shown are from the source document. Excellent Books "
         "chooses the rows and quantities and creates an unconfirmed document. "

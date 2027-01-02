@@ -253,6 +253,7 @@ Examples:
 - Save sales invoice 728 as a PDF.
 - What do the notes on supplier 50 say about delivery times and the minimum order?
 - Give me all unpaid sales invoices in Excel.
+- Which returned goods are not credited yet? Show the quantities and amounts without VAT for the last 12 months.
 - Month-end check for December: list the sales invoices, purchase invoices, deliveries, goods receipts, receipts, payments and expense claims that are not confirmed. Then the orders that are delivered but not invoiced, and the goods received without a purchase invoice.
 
 The Excel file contains all matching rows or groups, even when the chat shows only the first three. If there are too many rows, the connector says so and makes no file: ask for a shorter period.
@@ -290,7 +291,7 @@ To decide on a document assigned to you, ask the AI to open it for approval. You
 
 The connector blocks confirmation of a sales invoice, purchase invoice or sales order if approval is pending, missing or rejected. If you see a warning that approval could not be checked, check the document in Books before you continue. If the result of a decision is uncertain, check in Books before trying again.
 
-If a sales order still needs approval or was rejected, the connector refuses to create an invoice or delivery from it. The same applies to creating a sales order from a quotation that still needs approval or was rejected. Books also refuses these conversions.
+If a sales order still needs approval or was rejected, the connector refuses to create an invoice or delivery from it. The same applies to creating a sales order or invoice from a quotation that still needs approval or was rejected. Books also refuses these conversions.
 
 ## What approving does
 
@@ -309,9 +310,11 @@ Approving can do more than save a record. Approving (OK) a document does what ap
 ## Everyday changes
 
 - “Make a sales order from quotation 322.” After you approve the preview, Books creates an unconfirmed order linked to the quotation.
+- “Make a sales invoice from quotation 353.” This requires Books 8.5.56 build 1381 or newer. Books creates an unconfirmed invoice for the whole quotation. If the quotation already has an order and no invoice, ask for the invoice from that order. A linked invoice blocks a second invoice unless you have invalidated it.
 - “Receive the rest of purchase order 86 into location PL.” Check the quantities and prices before you approve the stock increase.
 - “Confirm today's goods receipts.” The preview lists each receipt with its rows. One approval confirms up to 10 receipts, oldest first, and the goods go into stock.
 - **Credit note**: ask for a credit note for an invoice. The AI plans it with the invoice number and positive quantities and prices. The connector checks that the invoice is approved and belongs to the same customer, and warns when the credit is more than was invoiced or is still open. An approved credit note is corrected in Excellent Books.
+- **Contact person on a confirmed sales invoice**: “Change the contact person on invoice 818 to Mari Maasikas.” Nothing else can change on a confirmed invoice. This requires Books 8.5.56 build 1381 or newer and the access right to show invoices in Excellent Portal.
 - **Payment with a bank fee**: give the full amount the customer paid and the fee the bank kept, not the net amount that reached the account. Books books the fee to bank costs.
 - **Expense claim from receipts**: give the AI photos or PDFs of the receipts. It prepares one claim with a line per receipt: amount including VAT, VAT, date, supplier and receipt number. The connector fills in the account and VAT code from earlier confirmed claims, and the employee from the MyStandard sign-in. The preview says where each came from. If the connector cannot tell the employee, the AI asks. If earlier claims give no clear answer, the AI asks you. Choose the original files on the approval page; they are attached to the claim. Receipts in different currencies need separate claims. If a receipt is an invoice made out to the company, the AI asks who paid it. An approved claim is not changed through the connector.
 - **Activity (call, meeting, to-do)**: give the activity type, the customer and times in 24-hour form, such as 14:30. Marking an activity done is final: Books does not let a done activity be changed or reopened.
