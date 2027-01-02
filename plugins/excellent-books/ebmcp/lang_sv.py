@@ -316,11 +316,31 @@ TEXTS: dict[str, str] = {
     "cmp.status.several": "Leveranser och fakturor är utelämnade, eftersom Books inte skriver ut alla när flera order körs samtidigt. Fråga efter en order för att se dem.",
     "cmp.order.title": "Status för försäljningsorder",
     "cmp.order.question": "Var har ordern fastnat? Vilka order är försenade? Hur långt har vi kommit med våra öppna order?",
-    "cmp.order.spec.order": "Ett försäljningsordernummer utan andra val",
+    "cmp.order.spec.order": "Ett nummer visar detaljer, upp till 100 nummer eller ett intervall visar en tabell. Använd separat",
+    "cmp.order.spec.from": "Första orderdatum, även stängda order",
+    "cmp.order.spec.to": "Sista orderdatum (idag som standard)",
+    "cmp.order.spec.salesman": "Säljarkod",
+    "cmp.list.dates": "Använd ÅÅÅÅ-MM-DD och ange tidigaste datum först.",
+    "cmp.list.salesman": "Ange en säljarkod.",
+    "cmp.list.counter": "Räknaren i Books visar att order {numbers} inte har fakturerats, men de anges på fakturorna i tabellen. Utgå från fakturorna.",
+    "cmp.list.limit": "Fler än 2 000 order. Leveranser, fakturor och belopp läses inte in. Ange en period, en kund eller en säljare.",
+    "cmp.list.missing": "Det gick inte att hitta följande order: {numbers}.",
+    "cmp.list.billed": "Fakturerat utan moms",
+    "cmp.list.unpaid": "Obetalt",
+    "cmp.list.currency": "Belopp i ordervalutan",
+    "cmp.list.count": "Valda order ({n}).",
+    "cmp.list.no_sum": "Utelämna sum: anmärkningarna visar redan summorna per valuta.",
+    "cmp.list.drafts": "Books räknar även en faktura som inte är godkänd som fakturerad, men den ingår inte i beloppen här.",
+    "cmp.list.left_out.one": "Fakturerat eller obetalt belopp saknas för {count} order. Det ingår inte i summan.",
+    "cmp.list.left_out.few": "Fakturerat eller obetalt belopp saknas för {count} order. De ingår inte i summan.",
+    "cmp.list.left_out.many": "Fakturerat eller obetalt belopp saknas för {count} order. De ingår inte i summan.",
+    "cmp.list.failed": "Kunde inte läsa uppgifter för order {numbers} ({what}).",
+    "cmp.list.collective": "Varje order visar hela restbeloppet på samlingsfakturorna {numbers}. Varje faktura räknas en gång i summan.",
+    "cmp.list.total": "Totalt ({currency}). Order utan moms {amount}, fakturerat utan moms {billed}, obetalt med moms {unpaid}.",
     "cmp.order.spec.customer": "Kundkod för översikten",
     "cmp.order.spec.late": "Visa bara försenade order i översikten",
-    "cmp.order.combine": "Ange bara ordernumret. Använd customer och late bara i översikten.",
-    "cmp.order.number": "Ange numret på en försäljningsorder.",
+    "cmp.order.combine": "Ange ordernumren utan andra filter.",
+    "cmp.order.number": "Ange upp till 100 ordernummer eller ett intervall som 484:560.",
     "cmp.order.code": "Ange en kundkod.",
     "cmp.order.boolean": "Ange yes eller no för late.",
     "cmp.order.no_sum": "Här går det inte att summera antal för olika artiklar.",
@@ -3236,8 +3256,9 @@ TEXTS: dict[str, str] = {
         "minne. Den raderas när servern startar om.\n- Books sparar ändringen under ditt användarnamn.\n\n"
         "## Det här registrerar Excellent\n\n- För varje förfrågan: tidpunkt, verktyg, resultat, "
         "varaktighet, version, typ av AI-app, din Books-server och företagskod, en beteckning för "
-        "anslutningen, rapporten, registret eller hjälpsidan, antalet läsningar från Books och hur "
-        "lång tid de tog samt antalet poster.\n- För varje godkänd ändring: tidpunkt, en beteckning "
+        "anslutningen, rapporten, registret eller hjälpsidan, namnen på de fält som användes för att söka, filtrera, sortera, gruppera eller summera, antalet "
+        "angivna värden, antalet läsningar från Books och hur lång tid de tog, antalet poster samt "
+        "svarets antal rader och storlek.\n- För varje godkänd ändring: tidpunkt, en beteckning "
         "för anslutningen, register, åtgärd, en referens till godkännandet, väntetid, hur du loggade "
         "in, resultat, varaktighet, antalet poster och rader, om en lagerrörelse skedde samt "
         "dokumentnummer.\n- För varje inloggning: tidpunkt, en beteckning för anslutningen, dina val "

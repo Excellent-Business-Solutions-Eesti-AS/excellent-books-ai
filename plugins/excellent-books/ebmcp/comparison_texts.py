@@ -3050,12 +3050,53 @@ TEXTS = {
     "cmp.order.title": ("Sales order status", "Müügitellimuse seis"),
     "cmp.order.question": ("Where is an order stuck? Which orders are late? What stage are open orders at?",
                            "Kus on tellimus kinni? Millised tellimused on hiljaks jäänud? Mis seisus on müügitellimused?"),
-    "cmp.order.spec.order": ("One sales order number, used alone", "Ühe müügitellimuse number, ilma muude valikuteta"),
+    "cmp.order.spec.order": ("One number for details, up to 100 numbers (484,486) or a span (484:560) for the table. Use alone",
+                              "Üks number näitab tellimuse ridu. Kuni 100 numbrit (484,486) või vahemik (484:560) näitab tabelit. Kasuta eraldi"),
+    "cmp.order.spec.from": ("First order date, including closed orders",
+                             "Esimene tellimuse kuupäev, ka suletud tellimused"),
+    "cmp.order.spec.to": ("Last order date (default today)",
+                           "Tellimuse lõppkuupäev (vaikimisi täna)"),
+    "cmp.order.spec.salesman": ("Salesperson code",
+                                 "Müüja kood"),
+    "cmp.list.dates": ("Use YYYY-MM-DD and put the earlier date first.",
+                        "Kasuta vormingut AAAA-KK-PP ja sisesta varasem kuupäev esimesena."),
+    "cmp.list.salesman": ("Give one salesperson code.",
+                           "Sisesta ühe müüja kood."),
+    "cmp.list.counter": ("Books' own counter shows nothing invoiced on orders {numbers}, but the invoices in the table name them. Go by the invoices.",
+                          "Booksi enda loenduri järgi on tellimused {numbers} arveldamata, kuid tabelis olevad arved nimetavad neid. Lähtu arvetest."),
+    "cmp.list.limit": ("More than 2,000 orders: deliveries, invoices and sums are not read. Give a period, a customer or a salesperson.",
+                        "Üle 2000 tellimuse. Lähetusi, arveid ja summasid ei loeta. Määra periood, klient või müüja."),
+    "cmp.list.missing": ("Orders {numbers} were not found.", "Tellimusi {numbers} ei leitud."),
+    "cmp.list.billed": ("Invoiced without VAT",
+                         "Arveldatud käibemaksuta"),
+    "cmp.list.unpaid": ("Unpaid",
+                         "Tasumata"),
+    "cmp.list.currency": ("Amounts in the order currency",
+                           "Summad tellimuse valuutas"),
+    "cmp.list.count": ("Orders in the selection ({n}).",
+                        "Valitud tellimusi kokku {n}."),
+    "cmp.list.no_sum": ("Leave out sum: the notes already total the amounts for each currency.",
+                        "Jäta sum ära: märkustes on summad valuutade kaupa juba kokku liidetud."),
+    "cmp.list.drafts": ("Books already counts a draft invoice as invoiced. The amounts here do not.",
+                        "Booksi loenduris on kinnitamata arve juba arveldatud, siinsetes summades seda ei ole."),
+    "cmp.list.left_out.one": ("An invoiced or unpaid amount is empty for {count} order. The totals leave it out.",
+                             "{count} tellimusel on arveldatud või tasumata summa tühi. Kokkuvõte seda ei sisalda."),
+    "cmp.list.left_out.few": ("An invoiced or unpaid amount is empty for {count} orders. The totals leave those out.",
+                             "{count} tellimusel on arveldatud või tasumata summa tühi. Kokkuvõte neid ei sisalda."),
+    "cmp.list.left_out.many": ("An invoiced or unpaid amount is empty for {count} orders. The totals leave those out.",
+                             "{count} tellimusel on arveldatud või tasumata summa tühi. Kokkuvõte neid ei sisalda."),
+    "cmp.list.failed": ("Could not read {what} for orders {numbers}.",
+                         "Tellimuste {numbers} andmeid ei saanud lugeda ({what})."),
+    "cmp.list.collective": ("Each order shows the whole unpaid balance of collective invoices {numbers}. The total counts each invoice once.",
+                             "Koondarvete {numbers} kogu tasumata summa on näha igal seotud tellimusel. Kokkuvõttes läheb iga arve arvesse üks kord."),
+    "cmp.list.total": ("{currency} total. Orders without VAT {amount}, invoiced without VAT {billed}, unpaid including VAT {unpaid}.",
+                        "Kokku ({currency}). Tellimused käibemaksuta {amount}, arveldatud käibemaksuta {billed}, tasumata koos käibemaksuga {unpaid}."),
     "cmp.order.spec.customer": ("Customer code for the overview", "Kliendi kood ülevaate jaoks"),
     "cmp.order.spec.late": ("Only late orders in the overview", "Ülevaates ainult hilinenud tellimused"),
-    "cmp.order.combine": ("Give the order number alone. Use customer and late only for the overview.",
-                          "Sisesta ainult tellimuse number. Valikud customer ja late on ülevaate jaoks."),
-    "cmp.order.number": ("Give one sales order number.", "Sisesta ühe müügitellimuse number."),
+    "cmp.order.combine": ("Use order numbers without other filters.",
+                           "Sisesta tellimuste numbrid ilma muude valikuteta."),
+    "cmp.order.number": ("Give up to 100 order numbers or a range like 484:560.",
+                          "Sisesta kuni 100 tellimuse numbrit või vahemik, näiteks 484:560."),
     "cmp.order.code": ("Give one customer code.", "Sisesta ühe kliendi kood."),
     "cmp.order.boolean": ("Set late to yes or no.", "Vali late väärtuseks yes või no."),
     "cmp.order.no_sum": ("Quantities of different items cannot be added up here.",
@@ -5016,7 +5057,7 @@ def order_notes(language, o, unread, update):
     return notes
 
 
-def order_overview(language, orders, counts, steps, total, no_late):
+def order_overview(language, orders, counts, steps, total, no_late, open_only):
     from collections import Counter
 
     def text(key):
@@ -5028,7 +5069,9 @@ def order_overview(language, orders, counts, steps, total, no_late):
     table = []
     for o in orders:
         h, stage, inv = o["h"], o["stage"], o["invoice"]
-        if inv == "zero" and "credit_possible" in steps:
+        if o.get("counter_mismatch"):
+            inv = None
+        elif inv == "zero" and "credit_possible" in steps:
             inv = "zero_quantity"
         day = h.get("OrdDate", "")
         plan = ", ".join(filter(None, [o["first"], *o["texts"]]))
@@ -5038,8 +5081,8 @@ def order_overview(language, orders, counts, steps, total, no_late):
         remaining = (float(sum(left.values())) if len(left) <= 1 else
                      ", ".join(f"{code}: {qty}" for code, qty in left.items()))
         table.append([o["n"], h.get("Addr0") or h.get("CustCode", ""), day, plan, text(stage),
-                      text(inv) if inv else "", remaining, o["late"] or ""])
-    summary = counted("open", total)
+                      text(inv) if inv else "", remaining, o["late"] or "", *o["details"]])
+    summary = counted("open", total) if open_only else say(language, "cmp.list.count", n=total)
     stages = ("closed", "empty", "none", "pending", "partial", "unbilled", "done", "unknown")
     for parts in ([counted(key, counts[key]) if key == "unbilled" else f"{text(key)} {counts[key]}"
                    for key in stages if counts[key]],
@@ -5055,8 +5098,6 @@ def order_overview(language, orders, counts, steps, total, no_late):
             notes.append(text(step) + ". " + text("open_one" if step == "partial" else "step." + step))
     if "credit_possible" in steps:
         notes.append(text("credit_possible"))
-    if steps.intersection(("none", "pending")):
-        notes.append(text("check_returns"))
     return table, notes
 
 

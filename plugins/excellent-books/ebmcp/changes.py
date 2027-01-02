@@ -276,7 +276,7 @@ DATE_TYPE = "M4Date"            # register_fields type of a real date field (sen
 DERIVED = {
     "puvc": {"approve": ("LocOKNr",)},          # a counter of the warehouse, write recipes section 26
     "ivvc": {
-        "approve": ("OKBy", "Prntdf", "RegTime"),
+        "approve": ("CalcFinRef", "OKBy", "Prntdf", "RegTime", "TransTime"),
         "approve_if_blank": ("RefStr",),
         "line_change": {"when": ("Quant",),
                         "header": ("BaseSum4", "CalcFinRef", "RetValue", "RetnValue", "Sum1",

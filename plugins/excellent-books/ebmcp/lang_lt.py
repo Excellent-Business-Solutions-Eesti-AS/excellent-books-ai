@@ -317,11 +317,31 @@ TEXTS: dict[str, str] = {
     "cmp.status.several": "Siuntos ir sąskaitos nerodomos, nes „Books“ neišspausdina jų visų, kai užklausiami keli užsakymai iš karto. Norėdami jas matyti, užklauskite vieną užsakymą.",
     "cmp.order.title": "Pardavimo užsakymo būklė",
     "cmp.order.question": "Kuriame etape užsakymas įstrigo? Kurie užsakymai vėluoja? Kuriame etape yra atviri užsakymai?",
-    "cmp.order.spec.order": "Vieno pardavimo užsakymo numeris be kitų parinkčių",
+    "cmp.order.spec.order": "Vienas numeris rodo išsamius duomenis, iki 100 numerių arba intervalas rodo lentelę. Naudokite atskirai",
+    "cmp.order.spec.from": "Pirmoji užsakymo data, įskaitant uždarytus užsakymus",
+    "cmp.order.spec.to": "Paskutinė užsakymo data (numatytoji – šiandien)",
+    "cmp.order.spec.salesman": "Pardavėjo kodas",
+    "cmp.list.dates": "Naudokite formatą MMMM-MM-DD ir pirmiausia įveskite ankstesnę datą.",
+    "cmp.list.salesman": "Nurodykite vieno pardavėjo kodą.",
+    "cmp.list.counter": "„Books“ skaitiklis rodo, kad užsakymams {numbers} sąskaitos neišrašytos, tačiau šie užsakymai nurodyti lentelėje pateiktose sąskaitose. Vadovaukitės sąskaitomis.",
+    "cmp.list.limit": "Daugiau nei 2 000 užsakymų. Pristatymų, sąskaitų ir sumų duomenys neskaitomi. Nurodykite laikotarpį, klientą arba pardavėją.",
+    "cmp.list.missing": "Užsakymų {numbers} nerasta.",
+    "cmp.list.billed": "Sąskaitose be PVM",
+    "cmp.list.unpaid": "Neapmokėta",
+    "cmp.list.currency": "Sumos užsakymo valiuta",
+    "cmp.list.count": "Atrinkti užsakymai ({n}).",
+    "cmp.list.no_sum": "Nenurodykite sum: pastabose jau yra bendros sumos pagal valiutas.",
+    "cmp.list.drafts": "„Books“ nepatvirtintą sąskaitą jau laiko išrašyta, tačiau į čia pateiktas sumas ji neįtraukta.",
+    "cmp.list.left_out.one": "Sąskaitų arba neapmokėta suma nežinoma {count} užsakymui. Į bendrą sumą ji neįtraukta.",
+    "cmp.list.left_out.few": "Sąskaitų arba neapmokėta suma nežinoma {count} užsakymams. Į bendrą sumą ji neįtraukta.",
+    "cmp.list.left_out.many": "Sąskaitų arba neapmokėta suma nežinoma {count} užsakymams. Į bendrą sumą ji neįtraukta.",
+    "cmp.list.failed": "Nepavyko nuskaityti užsakymų {numbers} duomenų ({what}).",
+    "cmp.list.collective": "Prie kiekvieno užsakymo rodoma visa bendrų sąskaitų {numbers} skola. Į bendrą sumą kiekviena sąskaita įtraukta vieną kartą.",
+    "cmp.list.total": "Iš viso ({currency}). Užsakymai be PVM {amount}, sąskaitose be PVM {billed}, neapmokėta su PVM {unpaid}.",
     "cmp.order.spec.customer": "Pirkėjo kodas apžvalgai",
     "cmp.order.spec.late": "Apžvalgoje rodyti tik vėluojančius užsakymus",
-    "cmp.order.combine": "Nurodykite tik užsakymo numerį. Parametrus customer ir late naudokite tik apžvalgai.",
-    "cmp.order.number": "Nurodykite vieno pardavimo užsakymo numerį.",
+    "cmp.order.combine": "Nurodykite užsakymų numerius be kitų filtrų.",
+    "cmp.order.number": "Nurodykite iki 100 užsakymų numerių arba intervalą, pvz., 484:560.",
     "cmp.order.code": "Nurodykite vieno pirkėjo kodą.",
     "cmp.order.boolean": "Lauke late nurodykite yes arba no.",
     "cmp.order.no_sum": "Čia negalima sudėti skirtingų prekių kiekių.",
@@ -3263,7 +3283,7 @@ TEXTS: dict[str, str] = {
         "Books išsaugo pakeitimą Jūsų vartotojo vardu.\n\n## Ką registruoja Excellent\n\n- Apie kiekvieną "
         "užklausą: laiką, įrankį, rezultatą, trukmę, versiją, dirbtinio intelekto programėlės tipą, "
         "Jūsų Books serverį ir įmonės kodą, jungties žymą, ataskaitą, registrą arba pagalbos puslapį, "
-        "duomenų nuskaitymų iš Books skaičių ir trukmę bei įrašų skaičių.\n- Apie kiekvieną "
+        "ieškant, filtruojant, rikiuojant, grupuojant ir sumuojant naudotų laukų pavadinimus, nurodytų reikšmių skaičių, duomenų nuskaitymų iš Books skaičių ir trukmę, įrašų skaičių, atsakymo eilučių skaičių ir dydį.\n- Apie kiekvieną "
         "patvirtintą pakeitimą: laiką, jungties žymą, registrą, veiksmą, patvirtinimo "
         "identifikatorių, laukimo laiką, prisijungimo būdą, rezultatą, trukmę, įrašų ir eilučių "
         "skaičių, ar buvo atsargų judėjimas, ir dokumento numerį.\n- Apie kiekvieną prisijungimą: "

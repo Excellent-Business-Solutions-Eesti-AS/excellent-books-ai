@@ -312,11 +312,31 @@ TEXTS: dict[str, str] = {
     "cmp.status.several": "Toimitukset ja laskut on jätetty pois, koska Books ei tulosta niitä kaikkia, kun haetaan monta tilausta kerralla. Hae yksi tilaus, niin näet ne.",
     "cmp.order.title": "Myyntitilauksen tila",
     "cmp.order.question": "Mihin tilaus on pysähtynyt? Mitkä tilaukset ovat myöhässä? Missä vaiheessa avoimet tilaukset ovat?",
-    "cmp.order.spec.order": "Yhden myyntitilauksen numero ilman muita valintoja",
+    "cmp.order.spec.order": "Yksi numero näyttää tiedot, enintään 100 numeroa tai numeroväli taulukon. Käyttäkää erikseen",
+    "cmp.order.spec.from": "Ensimmäinen tilauspäivä, myös suljetut tilaukset",
+    "cmp.order.spec.to": "Viimeinen tilauspäivä (oletuksena tänään)",
+    "cmp.order.spec.salesman": "Myyjän koodi",
+    "cmp.list.dates": "Käyttäkää muotoa VVVV-KK-PP ja antakaa aiempi päivä ensin.",
+    "cmp.list.salesman": "Antakaa yhden myyjän koodi.",
+    "cmp.list.counter": "Booksin laskurin mukaan tilauksia {numbers} ei ole laskutettu, mutta ne mainitaan taulukon laskuissa. Käyttäkää laskujen tietoja.",
+    "cmp.list.limit": "Yli 2 000 tilausta. Toimituksia, laskuja ja summia ei lueta. Antakaa ajanjakso, asiakas tai myyjä.",
+    "cmp.list.missing": "Tilauksia {numbers} ei löytynyt.",
+    "cmp.list.billed": "Laskutettu ilman ALV:tä",
+    "cmp.list.unpaid": "Maksamatta",
+    "cmp.list.currency": "Summat tilauksen valuutassa",
+    "cmp.list.count": "Valittuja tilauksia {n}.",
+    "cmp.list.no_sum": "Jätä sum pois: huomautuksissa on jo summat valuutoittain.",
+    "cmp.list.drafts": "Books laskee hyväksymättömän laskun jo laskutetuksi, mutta tämän taulukon summissa sitä ei ole.",
+    "cmp.list.left_out.one": "Laskutettu tai maksamaton summa puuttuu {count} tilaukselta. Yhteissumma ei sisällä sitä.",
+    "cmp.list.left_out.few": "Laskutettu tai maksamaton summa puuttuu {count} tilaukselta. Yhteissumma ei sisällä niitä.",
+    "cmp.list.left_out.many": "Laskutettu tai maksamaton summa puuttuu {count} tilaukselta. Yhteissumma ei sisällä niitä.",
+    "cmp.list.failed": "Tilausten {numbers} tietoja ei voitu lukea ({what}).",
+    "cmp.list.collective": "Jokaisella tilauksella näkyy koontilaskujen {numbers} koko avoin saldo. Yhteissummaan kukin lasku lasketaan kerran.",
+    "cmp.list.total": "Yhteensä ({currency}). Tilaukset ilman ALV:tä {amount}, laskutettu ilman ALV:tä {billed}, maksamatta ALV mukaan lukien {unpaid}.",
     "cmp.order.spec.customer": "Asiakaskoodi yleiskatsausta varten",
     "cmp.order.spec.late": "Yleiskatsauksessa vain myöhässä olevat tilaukset",
-    "cmp.order.combine": "Antakaa pelkkä tilausnumero. Käyttäkää valintoja customer ja late vain yleiskatsauksessa.",
-    "cmp.order.number": "Antakaa yhden myyntitilauksen numero.",
+    "cmp.order.combine": "Antakaa tilausnumerot ilman muita rajauksia.",
+    "cmp.order.number": "Antakaa enintään 100 tilausnumeroa tai väli, esimerkiksi 484:560.",
     "cmp.order.code": "Antakaa yhden asiakkaan koodi.",
     "cmp.order.boolean": "Antakaa kentän late arvoksi yes tai no.",
     "cmp.order.no_sum": "Eri tuotteiden määriä ei voi laskea tässä yhteen.",
@@ -3250,8 +3270,9 @@ TEXTS: dict[str, str] = {
         "palvelimen muistissa. Se poistuu, kun palvelin käynnistyy uudelleen.\n- Books tallentaa "
         "muutoksen käyttäjätunnuksellanne.\n\n## Mitä Excellent tallentaa\n\n- Jokaisesta pyynnöstä: "
         "ajankohta, työkalu, tulos, kesto, versio, tekoälysovelluksen tyyppi, Books-palvelimenne ja "
-        "yrityksenne koodi, yhteyden tunniste, raportti, rekisteri tai ohjesivu, Booksista tehtyjen "
-        "tiedonhakujen määrä ja kesto sekä tietueiden määrä.\n- Jokaisesta hyväksytystä muutoksesta: "
+        "yrityksenne koodi, yhteyden tunniste, raportti, rekisteri tai ohjesivu, haussa, suodatuksessa, järjestämisessä, ryhmittelyssä ja "
+        "yhteenlaskussa käytettyjen kenttien nimet, annettujen arvojen määrä, Booksista tehtyjen "
+        "tiedonhakujen määrä ja kesto, tietueiden määrä sekä vastauksen rivien määrä ja koko.\n- Jokaisesta hyväksytystä muutoksesta: "
         "ajankohta, yhteyden tunniste, rekisteri, toiminto, hyväksynnän viite, odotusaika, "
         "kirjautumistapa, tulos, kesto, tietueiden ja rivien määrä, tieto siitä, syntyikö "
         "varastotapahtuma, sekä asiakirjanumero.\n- Jokaisesta kirjautumisesta: ajankohta, yhteyden "

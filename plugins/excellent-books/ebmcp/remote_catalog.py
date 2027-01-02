@@ -392,15 +392,30 @@ def _load_register_fields(address: str, build: str) -> tuple[Optional[dict], str
     return registers, "fetched"
 
 
-_standard_names: frozenset = frozenset()
+_standard_names: dict[str, frozenset[str]] = {}
 
 
 def held_standard_register(name: str) -> bool:
     """Check the names already in memory, without fetching or reading the cache."""
-    if name in _standard_names:
+    catalogue = held()
+    if name in _standard_names or catalogue is not None and name in catalogue.registers:
         return True
     with _field_listings_lock:
         return any(fields is not None and name in fields for fields, _ in _field_listings.values())
+
+
+def _field_names(entry):
+    return frozenset(entry.get("header") or ()) | frozenset(entry.get("lines") or ())
+
+
+def held_standard_fields(register: str) -> frozenset[str]:
+    """Only signed listings already in memory, never a customer's own listing."""
+    names = _standard_names.get(register, frozenset())
+    with _field_listings_lock:
+        for listing, _ in _field_listings.values():
+            if listing and register in listing:
+                names |= _field_names(listing[register])
+    return names
 
 
 def register_fields(build: str) -> Optional[dict]:
@@ -615,7 +630,7 @@ def warm():
 
 
 def warm_standard_registers():
-    """Hosted: hold the standard register names, so that the usage log can name them. A normal
+    """Hosted: hold standard register and field names for the usage log. A normal
     session never loads a listing, and most register reads stayed unnamed. Only the names, and
     apart from register_fields(): a tool that needs the listing must not find it claimed."""
     from . import control
@@ -627,7 +642,7 @@ def warm_standard_registers():
             try:
                 build = control.policy().builds_verified[-1]    # the names hardly differ between builds
                 registers, _ = _load_register_fields(config.register_fields_url(build), build)
-                _standard_names = frozenset(registers)
+                _standard_names = {name: _field_names(entry) for name, entry in registers.items()}
                 return
             except Exception:
                 continue                # no control file or no answer yet: the log only lacks names

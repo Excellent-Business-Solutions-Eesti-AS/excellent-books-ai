@@ -843,7 +843,8 @@ def _evidence(evidence, register, language, copy):
         sentences.append(", ".join(names))
     if fields := evidence.get("changed_after_write"):
         template = write_outcome.CHANGED_AFTER_WRITE.replace("%s", "{fields}")
-        sentences.append(page_texts.translated(language, "outcome.changed", (template, template))
+        sentences.append(page_texts.translated(language, "outcome.changed",
+                                               (template, page_texts.CHANGED_AFTER_WRITE_ET))
                          .format(fields=", ".join(fields)))
     for code, reason in (evidence.get("erp_explanations") or {}).items():
         sentences.append(_reason(code, reason or code, language))

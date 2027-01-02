@@ -50,7 +50,7 @@ Use the Claude Desktop extension on your computer and the hosted connector on yo
 
 #### What Excellent records
 
-- For each request: the time, the tool, the result, the duration, the version, the type of AI app, your Books server and company code, a connection label, the report, register or help page, the number and duration of reads from Books, and the number of records.
+- For each request: the time, the tool, the result, the duration, the version, the type of AI app, your Books server and company code, a connection label, the report, register or help page, the names of the fields used to search, filter, sort, group or add up, the number of values given, the number and duration of reads from Books, and the number of records, rows and kilobytes in the answer.
 - For each approved change: the time, a connection label, the register, the action, an approval reference, the waiting time, how you signed in, the result, the duration, the number of records and lines, whether stock moved, and the document number.
 - For each sign-in: the time, a connection label, your choices, and the name and return address of the AI app.
 - For each web request: the time, the network address, the page and usually the browser or app name.

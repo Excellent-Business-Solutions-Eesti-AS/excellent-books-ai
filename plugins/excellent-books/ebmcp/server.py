@@ -884,7 +884,8 @@ NO_ERP_HOSTED = (
 # is sent back there, never to a `.env` they cannot reach.
 SIGN_IN_AGAIN = (
     "Sign in to Excellent Books again. A sign-in ends when the person signs out, after 30 days "
-    "without use, or when MyStandard refuses access. In the AI app, the person opens the list "
+    "without use, when MyStandard refuses access, or when Excellent has changed the personal data "
+    "text, which the person then reads and accepts once. In the AI app, the person opens the list "
     "where they added Excellent Books (Plugins, or Connectors in older layouts). They disconnect "
     "Excellent Books, connect it again and sign in with MyStandard on the Excellent Books "
     "sign-in page. No Books password is needed.\n\n"
@@ -3998,26 +3999,41 @@ def _registered_client_label(store, client_id: str) -> str | None:
     return None
 
 
+_REGISTER_READS = ("find_records", "show_documents", "download_file", "describe_register")
+
+
 def _usage_subject(tool, kwargs, result, outcome):
     """Log only known reports, standard registers or product_help's first public page."""
-    catalogue = remote_catalog.held()
     if tool == "run_report":
+        catalogue = remote_catalog.held()
         value = kwargs.get("id")
         if isinstance(value, str) and value.startswith("MCP/"):
             known = value in comparisons.ENTRIES
         else:
             known = catalogue is not None and value in catalogue.reports
-    elif tool in ("find_records", "show_documents", "download_file", "describe_register"):
+    elif tool in _REGISTER_READS:
         value = kwargs.get("register")
         value = value.strip() if isinstance(value, str) else None
-        known = (catalogue is not None and value in catalogue.registers
-                 or remote_catalog.held_standard_register(value))
+        known = remote_catalog.held_standard_register(value)
     elif tool == "product_help" and isinstance(result, dict):
         value = result.get("first_url")
         known = True
     else:
         return None
     return value if known and usage.valid_subject(value) else None
+
+
+def _usage_metadata(tool, kwargs, result, outcome):
+    """The subject and, hosted only, the names of the fields used. The answer never depends on it."""
+    try:
+        subject = _usage_subject(tool, kwargs, result, outcome)
+        if not _hosted():
+            return subject, None
+        if subject is None and (tool == "run_report" or tool in _REGISTER_READS and kwargs.get("register")):
+            subject = "other"
+        return subject, usage.request_fields(tool, subject, kwargs)
+    except Exception:
+        return None, None
 
 
 def _track_session_usage(select):
@@ -4062,7 +4078,7 @@ def _calling_client():
         return None
 
 
-def _count(tool, outcome, seconds, subject=None, result=None):
+def _count(tool, outcome, seconds, subject=None, result=None, request=None, error=None):
     try:
         client = _calling_client()
         actor = None
@@ -4110,6 +4126,12 @@ def _count(tool, outcome, seconds, subject=None, result=None):
             if (tool in ("download_file", "find_records", "run_report")
                     and isinstance(result, dict) and "download" in result):
                 facts.update(file_count=1, file_kb=result["download"]["kb"])
+            facts.update(request or {"used": [], "values": 0})
+            answer = error if error is not None else result
+            if answer is not None:
+                # Count the compact UTF-8 answer once, even when MCP also sends structured content.
+                body = answer.encode("utf-8") if isinstance(answer, str) else to_json(answer, fallback=str)
+                facts.update(rows=usage.answer_rows(answer), answer_kb=(len(body) + 1023) // 1024)
         else:
             build = getattr(used[-1] if used else _session, "system_version", None)
         if not isinstance(build, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", build):
@@ -4121,7 +4143,7 @@ def _count(tool, outcome, seconds, subject=None, result=None):
 
 
 _hosted_call_outcome = ContextVar("hosted_call_outcome", default=None)
-_hosted_call_subject = ContextVar("hosted_call_subject", default=None)
+_hosted_call_metadata = ContextVar("hosted_call_metadata", default=(None, None))
 
 
 def _counted(tool_fn):
@@ -4131,6 +4153,7 @@ def _counted(tool_fn):
         started = perf_counter()
         outcome = "internal_error"
         subject = None
+        request = None
         result = None
         # Hosted call_tool keeps its counters through result conversion and counting.
         usage_token = _usage_sessions.set([]) if _hosted_call_outcome.get() is None else None
@@ -4147,10 +4170,6 @@ def _counted(tool_fn):
             # Only a code-shaped word: never a Books message or text a person typed.
             if not (isinstance(outcome, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", outcome)):
                 outcome = "error"
-            try:
-                subject = _usage_subject(tool_fn.__name__, kwargs, result, outcome)
-            except Exception:
-                subject = None
             return result
         except asyncio.CancelledError:
             outcome = "cancelled"       # a client's cancel is not an error (review N4)
@@ -4172,16 +4191,19 @@ def _counted(tool_fn):
                     return {"error": outcome, "why": BOOKS_UNREACHABLE}
             return {"error": "internal_error", "why": "The hosted connector could not finish this read."}
         finally:
+            # Hosted: a call that failed or was cancelled names its fields too.
+            if result is not None or _hosted():
+                subject, request = _usage_metadata(tool_fn.__name__, kwargs, result, outcome)
             if usage_token is not None:
                 try:
-                    _count(tool_fn.__name__, outcome, perf_counter() - started, subject, result)
+                    _count(tool_fn.__name__, outcome, perf_counter() - started, subject, result, request)
                 finally:
                     if books_token is not None:
                         erp_mod.books_usage.reset(books_token)
                     _usage_sessions.reset(usage_token)
             else:
                 _hosted_call_outcome.set(outcome)
-                _hosted_call_subject.set(subject)
+                _hosted_call_metadata.set((subject, request))
 
     return counted
 
@@ -4279,19 +4301,19 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
         started = perf_counter()
         if credentials.contains_config(arguments):
             result = _config_refusal(name)
-            _count(name, result["error"], perf_counter() - started)
+            _count(name, result["error"], perf_counter() - started, result=result)
             return _compact_answer(result, structured=result)
 
         if name == "show_documents" and arguments.get("download"):
             result = {"error": "moved",
                       "why": "Files have their own tool now: download_file(register, number, file)."}
-            _count(name, result["error"], perf_counter() - started)
+            _count(name, result["error"], perf_counter() - started, result=result)
             return _compact_answer(result, structured=result)
 
         # Count after FastMCP converts the result. A conversion failure is a server error even
         # when the tool body finished successfully.
         token = _hosted_call_outcome.set("invalid_arguments")
-        subject_token = _hosted_call_subject.set(None)
+        metadata_token = _hosted_call_metadata.set((None, None))
         usage_token = _usage_sessions.set([])
         books_token = erp_mod.books_usage.set(erp_mod.BooksUsage())
         result = None
@@ -4312,11 +4334,11 @@ def _configure_hosted_tool_calls(mcp_server) -> None:
                              "why": "The hosted connector could not format this read's result."}
         finally:
             outcome = _hosted_call_outcome.get()
-            subject = _hosted_call_subject.get()
+            subject, request = _hosted_call_metadata.get()
             _hosted_call_outcome.reset(token)
-            _hosted_call_subject.reset(subject_token)
+            _hosted_call_metadata.reset(metadata_token)
             try:
-                _count(name, outcome, perf_counter() - started, subject, result)
+                _count(name, outcome, perf_counter() - started, subject, result, request, error)
             finally:
                 erp_mod.books_usage.reset(books_token)
                 _usage_sessions.reset(usage_token)

@@ -50,7 +50,7 @@ Kasutage arvutis Claude Desktopi laiendust ja telefonis majutatud ühendust. Kui
 
 #### Mida Excellent salvestab
 
-- Iga päringu kohta: aeg, tööriist, tulemus, kestus, versioon, tehisintellekti rakenduse liik, Teie Booksi server ja ettevõtte kood, ühenduse nimetus, aruanne, register või abileht, Booksi tehtud päringute arv ja kestus ning kirjete arv.
+- Iga päringu kohta: aeg, tööriist, tulemus, kestus, versioon, tehisintellekti rakenduse liik, Teie Booksi server ja ettevõtte kood, ühenduse nimetus, aruanne, register või abileht, otsimisel, filtreerimisel, järjestamisel, rühmitamisel ja liitmisel kasutatud väljade nimed, antud väärtuste arv, Booksi tehtud päringute arv ja kestus ning kirjete arv, vastuse ridade arv ja maht.
 - Iga kinnitatud muudatuse kohta: aeg, ühenduse nimetus, register, toiming, kinnitusviide, ooteaeg, sisselogimise viis, tulemus, kestus, kirjete ja ridade arv, laoseisu muutumine ja dokumendi number.
 - Iga sisselogimise kohta: aeg, ühenduse nimetus, Teie valikud ning tehisintellekti rakenduse nimi ja tagasisuunamisaadress.
 - Iga veebipäringu kohta: aeg, võrguaadress, leht ja enamasti ka brauseri või rakenduse nimi.

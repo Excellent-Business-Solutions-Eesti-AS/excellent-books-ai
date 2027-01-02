@@ -253,7 +253,9 @@ def _agreement_en(package: str) -> str:
         blocks.extend(("## What Excellent records", _bullets(
             "For each request: the time, the tool, the result, the duration, the version, the type "
             "of AI app, your Books server and company code, a connection label, the report, register "
-            "or help page, the number and duration of reads from Books, and the number of records.",
+            "or help page, the names of the fields used to search, filter, sort, group or add up, "
+            "the number of values given, the number and duration of reads from Books, and the number "
+            "of records, rows and kilobytes in the answer.",
             "For each approved change: the time, a connection label, the register, the action, an "
             "approval reference, the waiting time, how you signed in, the result, the duration, "
             "the number of records and lines, whether stock moved, and the document number.",
@@ -335,7 +337,9 @@ def _agreement_et(package: str) -> str:
         blocks.extend(("## Mida Excellent salvestab", _bullets(
             "Iga päringu kohta: aeg, tööriist, tulemus, kestus, versioon, tehisintellekti rakenduse "
             "liik, Teie Booksi server ja ettevõtte kood, ühenduse nimetus, aruanne, register või "
-            "abileht, Booksi tehtud päringute arv ja kestus ning kirjete arv.",
+            "abileht, otsimisel, filtreerimisel, järjestamisel, rühmitamisel ja liitmisel kasutatud "
+            "väljade nimed, antud väärtuste arv, Booksi tehtud päringute arv ja kestus ning kirjete "
+            "arv, vastuse ridade arv ja maht.",
             "Iga kinnitatud muudatuse kohta: aeg, ühenduse nimetus, register, toiming, kinnitusviide, "
             "ooteaeg, sisselogimise viis, tulemus, kestus, kirjete ja ridade arv, laoseisu muutumine "
             "ja dokumendi number.",

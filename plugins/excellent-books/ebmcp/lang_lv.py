@@ -317,11 +317,31 @@ TEXTS: dict[str, str] = {
     "cmp.status.several": "Piegādes un rēķini nav parādīti, jo Books neizdrukā tos visus, ja reizē pieprasa vairākus pasūtījumus. Pieprasiet vienu pasūtījumu, lai tos redzētu.",
     "cmp.order.title": "Klienta pasūtījuma statuss",
     "cmp.order.question": "Kurā posmā pasūtījums ir iestrēdzis? Kuri pasūtījumi kavējas? Kāds ir atvērto pasūtījumu statuss?",
-    "cmp.order.spec.order": "Viena klienta pasūtījuma numurs bez citām izvēlēm",
+    "cmp.order.spec.order": "Viens numurs rāda detaļas, līdz 100 numuriem vai intervāls rāda tabulu. Lietojiet atsevišķi",
+    "cmp.order.spec.from": "Pirmais pasūtījuma datums, arī slēgtie pasūtījumi",
+    "cmp.order.spec.to": "Pēdējais pasūtījuma datums (pēc noklusējuma šodien)",
+    "cmp.order.spec.salesman": "Pārdevēja kods",
+    "cmp.list.dates": "Lietojiet formātu GGGG-MM-DD un vispirms ievadiet agrāko datumu.",
+    "cmp.list.salesman": "Norādiet viena pārdevēja kodu.",
+    "cmp.list.counter": "Books skaitītājs rāda, ka pasūtījumiem {numbers} rēķini nav izrakstīti, taču šie pasūtījumi ir norādīti tabulā redzamajos rēķinos. Vadieties pēc rēķiniem.",
+    "cmp.list.limit": "Vairāk nekā 2 000 pasūtījumu. Piegādes, rēķini un summas netiek nolasīti. Norādiet periodu, klientu vai pārdevēju.",
+    "cmp.list.missing": "Pasūtījumi {numbers} nav atrasti.",
+    "cmp.list.billed": "Rēķinos bez PVN",
+    "cmp.list.unpaid": "Nesamaksāts",
+    "cmp.list.currency": "Summas pasūtījuma valūtā",
+    "cmp.list.count": "Atlasītie pasūtījumi ({n}).",
+    "cmp.list.no_sum": "Izlaidiet sum: piezīmēs jau ir kopsummas katrai valūtai.",
+    "cmp.list.drafts": "Books neapstiprinātu rēķinu jau uzskata par izrakstītu, bet šeit norādītajās summās tas nav iekļauts.",
+    "cmp.list.left_out.one": "Rēķinos iekļautā vai nesamaksātā summa nav zināma {count} pasūtījumam. Kopsummā tā nav ieskaitīta.",
+    "cmp.list.left_out.few": "Rēķinos iekļautā vai nesamaksātā summa nav zināma {count} pasūtījumiem. Kopsummā tā nav ieskaitīta.",
+    "cmp.list.left_out.many": "Rēķinos iekļautā vai nesamaksātā summa nav zināma {count} pasūtījumiem. Kopsummā tā nav ieskaitīta.",
+    "cmp.list.failed": "Neizdevās nolasīt pasūtījumu {numbers} datus ({what}).",
+    "cmp.list.collective": "Pie katra pasūtījuma redzams viss kopējo rēķinu {numbers} atlikums. Kopsummā katrs rēķins ieskaitīts vienreiz.",
+    "cmp.list.total": "Kopā ({currency}). Pasūtījumi bez PVN {amount}, rēķinos bez PVN {billed}, nesamaksāts ar PVN {unpaid}.",
     "cmp.order.spec.customer": "Klienta kods pārskatam",
     "cmp.order.spec.late": "Pārskatā rādīt tikai kavētos pasūtījumus",
-    "cmp.order.combine": "Norādiet tikai pasūtījuma numuru. Parametrus customer un late lietojiet tikai pārskatam.",
-    "cmp.order.number": "Norādiet viena klienta pasūtījuma numuru.",
+    "cmp.order.combine": "Norādiet pasūtījumu numurus bez citiem filtriem.",
+    "cmp.order.number": "Norādiet līdz 100 pasūtījumu numuriem vai intervālu, piemēram, 484:560.",
     "cmp.order.code": "Norādiet viena klienta kodu.",
     "cmp.order.boolean": "Laukā late norādiet yes vai no.",
     "cmp.order.no_sum": "Šeit nevar saskaitīt dažādu artikulu daudzumus.",
@@ -3253,8 +3273,9 @@ TEXTS: dict[str, str] = {
         "tikai servera atmiņā. Restartējot serveri, tās tiek dzēstas.\n- Books saglabā izmaiņas ar "
         "Jūsu lietotāja kontu.\n\n## Ko reģistrē Excellent\n\n- Par katru pieprasījumu: laiku, rīku, "
         "rezultātu, ilgumu, versiju, mākslīgā intelekta lietotnes veidu, Jūsu Books serveri un "
-        "uzņēmuma kodu, savienojuma apzīmējumu, atskaiti, reģistru vai palīdzības lapu, no programmas "
-        "Books veikto datu nolasīšanas reižu skaitu un ilgumu, kā arī ierakstu skaitu.\n- Par katru "
+        "uzņēmuma kodu, savienojuma apzīmējumu, atskaiti, reģistru vai palīdzības lapu, meklēšanā, filtrēšanā, kārtošanā, grupēšanā un summēšanā izmantoto lauku nosaukumus, norādīto "
+        "vērtību skaitu, no programmas Books veikto datu nolasīšanas reižu skaitu un ilgumu, ierakstu "
+        "skaitu, kā arī atbildes rindu skaitu un apjomu.\n- Par katru "
         "apstiprināto izmaiņu: laiku, savienojuma apzīmējumu, reģistru, darbību, atsauci uz "
         "apstiprinājumu, gaidīšanas laiku, pieslēgšanās veidu, rezultātu, ilgumu, ierakstu un rindu "
         "skaitu, to, vai notikusi krājumu kustība, un dokumenta numuru.\n- Par katru pieslēgšanos: "

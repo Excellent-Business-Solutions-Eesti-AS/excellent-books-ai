@@ -178,13 +178,6 @@ def _prepayment_card(card, text, today):
         spec.update(sStartDate=records.LOWEST_DATE, sEndDate=str(today))
 
 
-# The status answer takes one order number. The report prints a run of them, line by line.
-_SEVERAL_ORDERS = re.compile(
-    r"^(?!.*(?:\bpurchase|ostutellimus|\b(?:create|make|change|confirm|loo|muuda|kinnita)\b))"
-    r"(?=.*(?:\b(?:status|stock|deliver\w*|outstanding|rows?|lines?)\b|\b(?:seis|lao|lähet|tarni|täitm|rida|read)))"
-    r".*(?:\borders?|tellimus\w*)\D{0,12}\d+\s*(?:-|–|:|,|\bto\b|\bkuni\b|\band\b|\bja\b)\s*\d+", re.I | re.S)
-
-
 def _credit_target(text):
     if re.search(_CREDIT, text):
         if re.search(r"\b(?:customer " + _CREDIT + r"|kreeditarv\w* klient\w*)", text):
@@ -486,8 +479,12 @@ def rank(catalogue: remote_catalog.Catalogue, question: str, module: str, keywor
         first = comparisons.returns_credit.ID
     elif (credit := _credit_target(exact)) in eligible:
         first = credit
-    if "SO/order-status" in eligible and _SEVERAL_ORDERS.search(exact):
-        first = "SO/order-status"
+    if first != comparisons.returns_credit.ID and comparisons.SEVERAL_ORDERS.search(exact):
+        goods = re.search(r"\b(stock|rows?|lines?|outstanding(?!\s+(?:balances?|invoices?)\b)|to (?:be )?deliver\w*|"
+                          r"lao\w*|(?:artikli)?(?:rida\w*|read)|lähetamata|tarnimata)\b", exact)
+        target = "SO/order-status" if goods else comparisons.ORDER_STATUS
+        if target in eligible:
+            first = target
 
     # A caller can request a card for an id from more, with the same gates.
     first = next((rid for rid in eligible if rid.casefold() == exact), first)

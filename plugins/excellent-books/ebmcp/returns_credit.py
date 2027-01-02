@@ -1,7 +1,6 @@
 """Confirmed customer returns for which the invoiced quantity still exceeds net deliveries."""
 import re
 from collections import Counter, defaultdict, namedtuple
-from contextlib import suppress
 from datetime import date
 from decimal import Decimal
 from functools import partial
@@ -10,7 +9,7 @@ from . import orders_to_invoice as orders, purchase_rises, questions, reports, s
 from .comparison_texts import amount_text, decimal_sign, plural, say
 from .ledger_check import _value
 from .orders_to_invoice import _factor, _mixed, _on, _row, _sum
-from .payment_reminders import _spans
+from .order_documents import Unread as _Unread, collective, grouped, parts_by_order
 from .quotations import _days
 from .year_check import _read, _valid, time_limit
 
@@ -170,10 +169,6 @@ def _amount(head, items, quantities, base, discount, rates):
     return round(total * factor, 2)
 
 
-class _Unread(Exception):
-    pass
-
-
 def run(reader, spec, language, hr_gate, today):
     from .comparisons import _last_year
 
@@ -192,22 +187,7 @@ def run(reader, spec, language, hr_gate, today):
             raise _Unread(say(language, "cmp." + key))
         return rows
 
-    def several(key, reg, fields, numbers, lines, failed=None):
-        index = fields.split()[0]
-        for span in _spans(numbers):
-            try:
-                for rows in read(key, reg, fields, span, lines):
-                    # All these ranges start above zero. A missing key would silently discard a document.
-                    number = rows[0].get(index, "")
-                    if not number.isdecimal() or not int(number):
-                        raise _Unread(say(language, "cmp." + key))
-                    if number in numbers:
-                        yield rows
-            except _Unread:
-                if failed is None:
-                    raise
-                low, high = map(int, span.split(":"))
-                failed.update(n for n in numbers if low <= int(n) <= high)
+    several = partial(grouped, read, language)
 
     def goods(counts):
         return "; ".join(f"{code}: {decimal_sign(language, stock_answers._number(q))}" for code, q in counts.items() if q)
@@ -226,14 +206,11 @@ def run(reader, spec, language, hr_gate, today):
         notes = several("change.check_credits", "IVVc", "CredInv SerNr OrderNr InvDate InvType OKFlag Invalid", sales.keys() - originals, lines)
         credits.update({d[0]["SerNr"]: d for d in notes if not _on(d[0], "Invalid") and d[0].get("InvType") == "3"})
         for serial, rows in sales.items():
-            parts = defaultdict(list)
-            for r in rows:
-                n = r.get("OrdNr", "")
-                if not (n.isdecimal() and int(n)):
-                    n = r.get("OrderNr") if wanted is None else None
-                if n and r.get("ArtCode"):
-                    owners[serial, r["ArtCode"].casefold()].add(n)
-                parts[n].append(r)
+            parts = parts_by_order(rows, wanted is None)
+            for n, part in parts.items():
+                for r in part:
+                    if n and r.get("ArtCode"):
+                        owners[serial, r["ArtCode"].casefold()].add(n)
             targets = wanted if wanted is not None else {rows[0]["OrderNr"]}
             for n in parts.keys() & targets:
                 originals[serial].add(n)
@@ -267,21 +244,11 @@ def run(reader, spec, language, hr_gate, today):
         setting = (read("toinvoice.read_setting", "OrdSettBlock", "CredIVUpdateOR") or [{}])[0] if found else {}
         updated = setting.get("CredIVUpdateOR") == "1"
         balances = calculate()
-        payers, newest = defaultdict(dict), defaultdict(tuple)
-        for n, b in balances.items():
-            h = found[n][0]
-            payer = h.get("InvoiceToCode") or h.get("CustCode")
-            if not b.ambiguous and b.possible != b.left and payer and _valid(h.get("OrdDate")):
-                payers[payer][n] = h["OrdDate"]
-                latest = max((d[0]["TransDate"], int(d[0]["SerNr"])) for d in by_order[n])
-                newest[payer] = max(newest[payer], latest)
+        gaps = {n: max((d[0]["TransDate"], int(d[0]["SerNr"])) for d in by_order[n])
+                for n, b in balances.items() if not b.ambiguous and b.possible != b.left}
         with time_limit(reader, min(60, reader.remaining() / 2)):
-            for payer in sorted(payers, key=newest.get, reverse=True)[:5]:
-                wanted = payers[payer]
-                with suppress(_Unread):  # Keep the original gap for manual review.
-                    collect(read("twice.read_invoices", "IVVc", "InvDate SerNr InvType OKFlag Invalid",
-                                 f"{min(wanted.values())}:{today}", sale_lines, {"filter.CustCode": payer}), wanted)
-        if payers:
+            collective(read, collect, {n: found[n][0] for n in gaps}, gaps, today, sale_lines)
+        if gaps:
             balances = calculate()
         uncertain = {n for n, b in balances.items() if b.ambiguous}
         # A credit note older than a return may belong to an earlier one: outside the period, closed or linked to its note.

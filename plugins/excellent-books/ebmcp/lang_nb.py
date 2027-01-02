@@ -316,11 +316,31 @@ TEXTS: dict[str, str] = {
     "cmp.status.several": "Leveranser og fakturaer er utelatt, fordi Books ikke skriver ut alle når flere ordrer kjøres samtidig. Spør om én ordre for å se dem.",
     "cmp.order.title": "Status for salgsordrer",
     "cmp.order.question": "Hvor har ordren stoppet opp? Hvilke ordrer er forsinket? Hvor langt har de åpne ordrene kommet?",
-    "cmp.order.spec.order": "Ett salgsordrenummer uten andre valg",
+    "cmp.order.spec.order": "Ett nummer viser detaljer, opptil 100 numre eller et intervall viser en tabell. Bruk alene",
+    "cmp.order.spec.from": "Første ordredato, også lukkede ordrer",
+    "cmp.order.spec.to": "Siste ordredato (i dag som standard)",
+    "cmp.order.spec.salesman": "Selgerkode",
+    "cmp.list.dates": "Bruk ÅÅÅÅ-MM-DD og oppgi tidligste dato først.",
+    "cmp.list.salesman": "Angi én selgerkode.",
+    "cmp.list.counter": "Telleren i Books viser at ordrene {numbers} ikke er fakturert, men fakturaene i tabellen viser til disse ordrene. Bruk opplysningene på fakturaene.",
+    "cmp.list.limit": "Mer enn 2 000 ordrer. Leveranser, fakturaer og beløp blir ikke lest. Angi en periode, en kunde eller en selger.",
+    "cmp.list.missing": "Fant ikke ordrene {numbers}.",
+    "cmp.list.billed": "Fakturert uten mva.",
+    "cmp.list.unpaid": "Ubetalt",
+    "cmp.list.currency": "Beløp i ordrevaluta",
+    "cmp.list.count": "Valgte ordrer ({n}).",
+    "cmp.list.no_sum": "Utelat sum: merknadene viser allerede totalene for hver valuta.",
+    "cmp.list.drafts": "Books regner også en faktura som ikke er godkjent, som fakturert, men den er ikke med i beløpene her.",
+    "cmp.list.left_out.one": "Fakturert eller ubetalt beløp mangler for {count} ordre. Totalen omfatter det ikke.",
+    "cmp.list.left_out.few": "Fakturert eller ubetalt beløp mangler for {count} ordrer. Totalen omfatter dem ikke.",
+    "cmp.list.left_out.many": "Fakturert eller ubetalt beløp mangler for {count} ordrer. Totalen omfatter dem ikke.",
+    "cmp.list.failed": "Kunne ikke lese data for ordrer {numbers} ({what}).",
+    "cmp.list.collective": "Hver ordre viser hele restbeløpet på samlefakturaene {numbers}. Hver faktura telles én gang i totalen.",
+    "cmp.list.total": "Totalt ({currency}). Ordrer uten mva. {amount}, fakturert uten mva. {billed}, ubetalt med mva. {unpaid}.",
     "cmp.order.spec.customer": "Kundekode for oversikten",
     "cmp.order.spec.late": "Vis bare forsinkede ordrer i oversikten",
-    "cmp.order.combine": "Angi bare ordrenummeret. Bruk customer og late bare i oversikten.",
-    "cmp.order.number": "Angi nummeret på én salgsordre.",
+    "cmp.order.combine": "Angi ordrenumrene uten andre filtre.",
+    "cmp.order.number": "Angi opptil 100 ordrenumre eller et intervall som 484:560.",
     "cmp.order.code": "Angi én kundekode.",
     "cmp.order.boolean": "Sett late til yes eller no.",
     "cmp.order.no_sum": "Her kan du ikke summere antall for ulike artikler.",
@@ -3233,8 +3253,9 @@ TEXTS: dict[str, str] = {
         "slettes når serveren starter på nytt.\n- Books lagrer endringen på brukeren din.\n\n## Dette "
         "registrerer Excellent\n\n- For hver forespørsel: tidspunkt, verktøy, resultat, varighet, "
         "versjon, type KI-app, Books-serveren og firmakoden din, en betegnelse på tilkoblingen, "
-        "rapporten, registeret eller hjelpesiden, antall lesinger fra Books og hvor lenge de varte, "
-        "og antall poster.\n- For hver godkjent endring: tidspunkt, en betegnelse på tilkoblingen, "
+        "rapporten, registeret eller hjelpesiden, navnene på feltene som ble brukt til å søke, filtrere, sortere, gruppere eller summere, antall "
+        "verdier som ble oppgitt, antall lesinger fra Books og hvor lenge de varte, antall poster, og "
+        "antall rader i svaret og hvor stort det var.\n- For hver godkjent endring: tidspunkt, en betegnelse på tilkoblingen, "
         "register, handling, en referanse til godkjenningen, ventetid, hvordan du logget inn, "
         "resultat, varighet, antall poster og linjer, om det var en lagerbevegelse, og "
         "dokumentnummer.\n- For hver innlogging: tidspunkt, en betegnelse på tilkoblingen, valgene "

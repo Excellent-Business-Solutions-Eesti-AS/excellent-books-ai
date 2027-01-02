@@ -1,4 +1,4 @@
-"""Local, counts-only JSON lines for MCP tool usage."""
+"""JSON lines for MCP tool usage, with catalogue field names in hosted mode."""
 
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from . import audit, config
 
 _HOSTED_FIELDS = ("actor", "server", "subject", "company", "books_reads", "books_seconds",
-                  "records_read", "writes_applied")
+                  "records_read", "writes_applied", "used", "values", "rows", "answer_kb")
 FIELDS = ("at", "tool", "outcome", "seconds", "version", "build", "client", *_HOSTED_FIELDS)
 _MAX_TEXT = 128
 _HOST_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
@@ -108,7 +108,123 @@ _SUBJECT = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}/[a-z0-9][a-z0-9-]{0,80}"
 
 
 def valid_subject(value) -> bool:
-    return isinstance(value, str) and len(value) <= _MAX_TEXT and bool(_SUBJECT.fullmatch(value))
+    return isinstance(value, str) and len(value) <= _MAX_TEXT and (
+        value == "other" or bool(_SUBJECT.fullmatch(value)))
+
+
+_PARTS = {
+    "find_records": ("sort", "range", "match", "where", "sum", "group_by", "fields"),
+    "run_report": ("spec", "where", "sum", "group_by", "periods"),
+    "show_documents": ("links", "files"),
+}
+_NAMED = {"find_records": {"sort", "match", "where", "sum", "group_by"}, "run_report": {"spec"}}
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]+\])?")
+_MAX_WORDS = 20
+
+
+def _known_fields(tool, subject):
+    from . import remote_catalog
+
+    if not subject or subject == "other":
+        return ()
+    if tool == "find_records":
+        from . import register_fields
+        fields = remote_catalog.held_standard_fields(subject)
+        return fields.union(register_fields.ORDER_CALCULATED) if subject == "ORVc" else fields
+    if tool == "run_report":
+        if subject.startswith("MCP/"):
+            from . import comparisons
+            reports = comparisons.ENTRIES
+        else:
+            held = remote_catalog.held()
+            reports = held.reports if held else {}
+        return reports.get(subject, {}).get("spec") or {}
+    return ()
+
+
+def valid_used(tool, words, *, known=None):
+    """The offline reader checks shape. The writer also requires exact catalogue membership."""
+    if type(words) is not list or len(words) > _MAX_WORDS:
+        return False
+    for word in words:
+        if type(word) is not str or len(word) > _MAX_TEXT:
+            return False
+        part, colon, name = word.partition(":")
+        if part not in _PARTS.get(tool, ()):
+            return False
+        if part in _NAMED.get(tool, ()):
+            if not _NAME.fullmatch(name) or (known is not None and name != "other" and name not in known):
+                return False
+        elif colon:
+            return False
+    return True
+
+
+def _value_count(part, key, value):
+    if isinstance(value, list):
+        return len(value)
+    if isinstance(value, str):
+        if part == "spec" and key in ("item", "order"):
+            return sum(1 + (":" in item) for item in value.split(",") if item.strip())
+        if part in ("range", "spec") and ":" in value:
+            return 2
+    return 1
+
+
+def answer_rows(answer):
+    """Count the rows shown, excluding omitted lines and totals for earlier pages. A grouped
+    answer without rows counts its groups, one for several periods its comparison or each period."""
+    if not isinstance(answer, dict):
+        return 0
+    count = next((len(answer[key]) for key in ("rows", "groups", "comparison")
+                  if isinstance(answer.get(key), list) and answer[key]), 0)
+    if not count and isinstance(answer.get("periods"), list):
+        count = sum(answer_rows(period) for period in answer["periods"])
+    documents = answer.get("documents")
+    if isinstance(documents, list):
+        count += sum(len(doc["rows"]) for doc in documents
+                     if isinstance(doc, dict) and isinstance(doc.get("rows"), list))
+    return count
+
+
+def request_fields(tool, subject, arguments):
+    """Count all inputs even when the line has room for only the first twenty names."""
+    used = []
+    values = 0
+    known = _known_fields(tool, subject)
+    cases = {name.casefold(): name for name in known}
+
+    for part in _PARTS.get(tool, ()):
+        arg = arguments.get(part)
+        if not arg:
+            continue
+        if part in ("match", "where", "spec"):
+            values += sum(_value_count(part, key, value) for key, value in arg.items())
+        elif part in ("range", "periods"):
+            values += _value_count(part, None, arg)
+        if len(used) >= _MAX_WORDS:
+            continue
+        if part not in _NAMED.get(tool, ()):
+            used.append(part)
+            continue
+        if part == "sort":
+            names = [arg]
+        elif part == "group_by":
+            names = (re.sub(r":(month|year)$", "", field.strip()) for field in arg.split(","))
+        else:
+            names = arg  # The keys of match, where or spec, or the fields in sum.
+        for name in names:
+            if (type(name) is not str or len(name) + len(part) + 1 > _MAX_TEXT
+                    or not _NAME.fullmatch(name) or name not in known):
+                name = cases.get(name.casefold(), "other") if type(name) is str else "other"
+            used.append(f"{part}:{name}")
+            if len(used) == _MAX_WORDS:
+                break
+    if tool == "show_documents":
+        values = len(arguments.get("numbers") or [])
+    elif tool == "download_file":
+        values = int(arguments.get("number") is not None)
+    return {"used": used, "values": values}
 
 
 def valid_company(value) -> bool:
@@ -162,11 +278,13 @@ def _entry(tool: str, facts: dict) -> dict:
         del facts["company"]
     if tool != "apply_approved":
         facts.pop("writes_applied", None)
-    for field in ("books_reads", "books_seconds", "records_read", "writes_applied"):
-        value = facts.get(field)
-        if not (type(value) is int or field == "books_seconds" and type(value) is float) or value < 0:
+    for field in ("books_reads", "books_seconds", "records_read", "writes_applied", "values", "rows", "answer_kb"):
+        if not valid_count(field, facts.get(field)):
             facts.pop(field, None)
+    words = facts.pop("used", None)
     entry = {field: facts[field] for field in FIELDS if _short_scalar(facts.get(field))}
+    if words is not None and valid_used(tool, words, known=_known_fields(tool, entry.get("subject"))):
+        entry["used"] = words.copy()
     if (tool in ("show_documents", "download_file", "run_report", "find_records", "file_download")
             and config.mode() == "hosted"):
         for field in ("file_count", "file_kb"):
@@ -176,6 +294,9 @@ def _entry(tool: str, facts: dict) -> dict:
         entry.update(audit.attachment_fields(tool, facts))
         register = facts.get("register")
         if isinstance(register, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,40}", register):
+            from . import remote_catalog
+            if config.mode() == "hosted" and not remote_catalog.held_standard_register(register):
+                register = "other"
             entry["register"] = register
     return entry
 

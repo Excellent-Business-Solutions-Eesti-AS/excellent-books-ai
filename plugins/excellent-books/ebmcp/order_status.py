@@ -4,8 +4,9 @@ from collections import Counter
 from datetime import date
 from decimal import Decimal
 
-from . import money, records, reports
+from . import money, order_list, records, reports
 from .comparison_texts import order_notes, order_overview, say
+from .payment_reminders import _spans
 from .year_check import _valid
 
 _DOCUMENTS = {
@@ -17,26 +18,81 @@ _TYPES = {"1": "invoice", "2": "cash", "3": "credit", "4": "interest", "5": "pre
 _STAGES = ("closed", "empty", "none", "pending", "partial", "full", "unknown")
 
 
+def single(spec):
+    return "order" in spec and bool(re.fullmatch(r"[1-9][0-9]*", str(spec["order"]).strip()))
+
+
+def _numbers(value):
+    return [str(n).strip() for n in (value if isinstance(value, list) else str(value).split(","))]
+
+
+def _span(value):
+    return re.fullmatch(r"([1-9][0-9]*)\s*[:-]\s*([1-9][0-9]*)", str(value).strip())
+
+
 def source(spec):
     head = "SerNr OSFlag" if "order" in spec else "OSFlag SerNr"
-    head += " Closed CustCode Addr0 OrdDate PlanShip PlanShipDate"
-    if "order" in spec:
-        head += " InvoiceToCode PRCode"
+    head += " Closed CustCode Addr0 OrdDate PlanShip PlanShipDate InvoiceToCode"
+    if single(spec):
+        head += " PRCode"
+    else:
+        head += " SalesMan Sum1 Sum3 InclVAT CurncyCode"
+        if "from" in spec or "to" in spec:
+            head = "OrdDate " + head.replace(" OrdDate ", " ")
     return "ORVc", head.split(), "ArtCode Spec Quant Shipd1 Shipd2 Invd PlanShipRow PlanShipRowDate".split()
+
+
+def read_orders(read, spec, today):
+    if "order" in spec:
+        value = spec["order"]
+        if single(spec):
+            return read(str(value).strip(), {})
+        if span := _span(value):
+            return read(":".join(span.groups()), {})
+        wanted = set(_numbers(value))
+        orders = []
+        for span in _spans(wanted):
+            rows = read(span, {})
+            if isinstance(rows, dict):
+                return rows
+            orders.extend(doc for doc in rows if doc[0]["SerNr"] in wanted)
+        return orders
+    filters = {"filter.CustCode": spec["customer"].strip()} if "customer" in spec else {}
+    if "from" in spec or "to" in spec:
+        period = f"{spec.get('from', '')}:{spec.get('to', today)}"
+    else:
+        period, filters["filter.Closed"] = "1", "0"
+    rows = read(period, filters)
+    if "salesman" in spec and isinstance(rows, list):
+        code = spec["salesman"].strip().casefold()
+        rows = [doc for doc in rows if code in {c.strip().casefold() for c in doc[0].get("SalesMan", "").split(",")}]
+    return rows
 
 
 def headings(language, single):
     keys = ("item name ordered on delivered invoiced left" if single else
             "order customer date plan stage invoiced left days")
-    return [say(language, "cmp.order." + k) for k in keys.split()]
+    header = [say(language, "cmp.order." + k) for k in keys.split()]
+    return header if single else header + order_list.headings(language)
 
 
-def check_spec(spec, language):
+def check_spec(spec, language, today):
     if "order" in spec:
         if len(spec) != 1:
             raise reports.SpecError(say(language, "cmp.order.combine"))
-        if not re.fullmatch(r"[1-9][0-9]*", str(spec["order"]).strip()):
+        value = spec["order"]
+        if span := _span(value):
+            valid = (len(span[1]), span[1]) <= (len(span[2]), span[2])
+        else:
+            numbers = _numbers(value)
+            valid = 1 <= len(numbers) <= 100 and all(re.fullmatch(r"[1-9][0-9]*", n) for n in numbers)
+        if not valid:
             raise reports.SpecError(say(language, "cmp.order.number"))
+    if (any(k in spec and not _valid(spec[k]) for k in ("from", "to"))
+            or spec.get("from", "") > spec.get("to", today.isoformat())):
+        raise reports.SpecError(say(language, "cmp.list.dates"))
+    if "salesman" in spec and (not isinstance(spec["salesman"], str) or not spec["salesman"].strip()):
+        raise reports.SpecError(say(language, "cmp.list.salesman"))
     if "customer" in spec and (not isinstance(spec["customer"], str) or not spec["customer"].strip()):
         raise reports.SpecError(say(language, "cmp.order.code"))
     if str(spec.get("late", False)).strip().lower() not in ("yes", "no", "true", "false", "1", "0", "on", "off"):
@@ -197,8 +253,13 @@ def _to_invoice(o, read, unread, setting):
     return ["still"] if any(r["done"] > r["inv"] for r in o["items"]) or setting("MainStockBlock", "AllowInvBeforeShip") else []
 
 
-def _overview(orders, today, dated, only_late, language, update):
-    orders.sort(key=lambda o: (-o["late"], _STAGES.index(o["stage"]), o["h"].get("OrdDate", ""), int(o["n"])))
+def _overview(reader, orders, today, dated, language, update, spec, hr_gate):
+    only_late = reports._typed(spec.get("late"), "boolean")
+    open_only = not {"order", "from", "to"}.intersection(spec)
+    if open_only:
+        orders.sort(key=lambda o: (-o["late"], _STAGES.index(o["stage"]), o["h"].get("OrdDate", ""), int(o["n"])))
+    else:
+        orders.sort(key=lambda o: int(o["n"]))
     counts, steps, shown = Counter(), set(), []
     for o in orders:
         stage, inv, day = o["stage"], o["invoice"], o["h"].get("OrdDate", "")
@@ -217,14 +278,18 @@ def _overview(orders, today, dated, only_late, language, update):
             steps.add("credit_possible")
         if not only_late or o["late"]:
             shown.append(o)
-    return order_overview(language, shown, counts, steps, len(orders), only_late and dated is False)
+    extra, amounts = order_list.details(reader, shown, language, hr_gate, today, _TYPES)
+    if all(o.get("counter_mismatch") for o in shown if o["invoice"] == "zero"):
+        steps.discard("zero")
+    table, notes = order_overview(language, shown, counts, steps, len(orders), only_late and dated is False, open_only)
+    return table, notes + extra, amounts
 
 
 def run(reader, orders, spec, language, hr_gate, today):
     from . import comparisons as cmp
 
-    single, unread = "order" in spec, set()
-    header = headings(language, single)
+    detail, unread = single(spec), set()
+    header = headings(language, detail)
 
     def read(reg, head, lines=(), span=None, filters=None):
         names = head + list(lines)
@@ -247,8 +312,8 @@ def run(reader, orders, spec, language, hr_gate, today):
     results = [_analyse(rows, auto, dated, today) for rows in orders]
     if auto:
         # Detail checks each counted row against deliveries. Only moved rows can decide a partial stage.
-        needed = [o for o in results if single or o["stage"] == "unknown"]
-        codes = {r["code"] for o in needed for r in o["items"] if single or r["done"] > 0}
+        needed = [o for o in results if detail or o["stage"] == "unknown"]
+        codes = {r["code"] for o in needed for r in o["items"] if detail or r["done"] > 0}
         types = {}
         for code in sorted(codes) if len(codes) <= 50 else [None]:
             if "INVc" in unread:
@@ -263,7 +328,8 @@ def run(reader, orders, spec, language, hr_gate, today):
                 item["goods"] = types.get(item["code"].upper())
             if o["stage"] == "unknown":
                 o["stage"] = _moved_stage(o["items"])
-    if single:
+    if detail:
+        amounts = {}
         o = results[0]
         _documents(o, orders[0], read, unread, update)
         o["to_invoice"] = _to_invoice(o, read, unread, setting)
@@ -271,6 +337,14 @@ def run(reader, orders, spec, language, hr_gate, today):
         table = [[r["code"], r["name"], *(float(r[k]) for k in ("q", "on", "done", "inv", "left"))]
                  for r in o["items"]]
     else:
-        table, notes = _overview(results, today, dated, reports._typed(spec.get("late"), "boolean"), language, update)
+        table, notes, amounts = _overview(reader, results, today, dated, language, update, spec, hr_gate)
+        if "order" in spec:
+            span = _span(spec["order"])
+            wanted = _numbers(spec["order"]) if not span else [span[1]] if span[1] == span[2] else []
+            missing = set(wanted) - {o["n"] for o in results}
+            if len(missing) == 1:
+                notes.append(say(language, "cmp.order.missing", n=next(iter(missing))))
+            elif missing:
+                notes.append(say(language, "cmp.list.missing", numbers=order_list.note_numbers(language, missing)))
         notes.extend(say(language, "cmp.order.unread", reg=reg) for reg in sorted(unread))
-    return header, [dict(zip(header, row)) for row in table], notes
+    return header, [dict(zip(header, row)) for row in table], notes, amounts

@@ -21,6 +21,8 @@ _REFUSAL_CHECK_ET = ("Tavaliselt ei salvesta Excellent Books sel juhul midagi, k
                      "kas muudatus salvestati.")
 ACCESS_REFUSED_ET = ("Excellent Books lükkas muudatuse tagasi. Teie kasutajal pole selleks õigust. "
                      + _REFUSAL_CHECK_ET)
+CHANGED_AFTER_WRITE_ET = ("Books või teine kasutaja muutis pärast salvestamist neid välju: {fields}. "
+                          "Kontrollige neid Booksis.")
 QUOTATION_UPDATE_REFUSED_ET = (
     "Excellent Books lükkas muudatuse tagasi (viga 1142), sest pakkumise senist kehtivuskuupäeva "
     "loetakse vormingus, mis muutub päevast päeva. " + _REFUSAL_CHECK_ET
